@@ -1,0 +1,14 @@
+nut:
+  host: ups.example.com
+  port: 3493
+  ups: ups
+  authenticate: false
+poll_seconds: 5
+machines:
+  desktop:
+    method: powershell
+    dry_run: true
+    battery_below: 25
+    runtime_below_seconds: 300
+    on_battery_seconds: null
+    delay_seconds: 60

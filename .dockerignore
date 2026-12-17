@@ -1,0 +1,7 @@
+**
+!client/
+!client/**/*
+!requirements.txt
+!config.example.yaml
+**/__pycache__/
+.env*

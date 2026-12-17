@@ -1,0 +1,14 @@
+services:
+  client:
+    image: windows-nut-client:local
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file: .env
+    volumes:
+      - ./config:/config
+      # - ./keys:/keys:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
