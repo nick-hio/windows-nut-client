@@ -31,6 +31,9 @@ jobs:
           docker build -t windows-nut-client:test .
           docker run --rm windows-nut-client:test python -c 'import client.app; from pathlib import Path; Path("config.example.yaml").read_text()'
       - run: docker run --rm windows-nut-client:test ssh -V
+      - name: Exercise two PowerShell agents against a simulated UPS
+        shell: pwsh
+        run: ./tests/integration.ps1
   publish:
     if: github.event_name == 'push'
     needs: [linux, windows]

@@ -61,7 +61,7 @@ try {
 $power
 ```
 
-If you use .NET `File.ReadAllText`, Windows can report a sharing violation (error 32) while the agent replaces the file. Wait 25 ms and retry once. If the retry fails, treat the state as unknown.
+During replacement, Windows can briefly report a missing file or sharing violation (error 32). This can affect both PowerShell `Get-Content` and .NET `File.ReadAllText`. Treat the state as unknown until the next successful read.
 
 | Field | Meaning |
 | --- | --- |
@@ -82,5 +82,14 @@ See the [YAML reference](CONFIGURATION.md) for every property, timing, credentia
 ## Development
 
 Use Python 3.14. Run `python -m pip install -r requirements.txt pytest httpx2`, `python -m pytest -q`, and `pwsh -File tests/agent.ps1`. Windows CI also exercises installation and removal on a disposable runner. Tests never request a real shutdown.
+
+To run the short integration test from PowerShell with Docker in Linux container mode, use a local test image.
+
+```powershell
+docker build -t windows-nut-client:test .
+.\tests\integration.ps1
+```
+
+The test runs two temporary agents against a simulated UPS. It checks separate thresholds, countdown cancellation, low battery, malformed and stalled replies, and recovery after the container stops and starts. It uses a loopback port and replaces the shutdown executable in each test copy with a recorder. No administrator access or live UPS is required.
 
 Compose builds locally. After successful checks on a push to main, the workflow publishes a Linux amd64 image to GitHub Container Registry under the repository path with `latest` and commit SHA tags. Check package visibility before relying on anonymous pulls.
