@@ -13,7 +13,8 @@ try {
 } finally {
     $probe.Stop()
 }
-& .\windows\InstallMonitor.ps1 -Port $port
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1 -Port $port
+if ($LASTEXITCODE) { throw "Boot installer failed with exit code $LASTEXITCODE" }
 $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 try {
     $task = Get-ScheduledTask -TaskName WindowsNUTMonitor

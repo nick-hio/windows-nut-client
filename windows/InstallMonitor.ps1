@@ -1,10 +1,11 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param(
-    [string]$Binary = "$PSScriptRoot\..\target\release\windows-nut-client.exe",
+    [string]$Binary,
     [ValidateRange(1, 65535)][int]$Port = 8080
 )
 $ErrorActionPreference = 'Stop'
+if (!$Binary) { $Binary = Join-Path $PSScriptRoot '..\target\release\windows-nut-client.exe' }
 $name = 'WindowsNUTMonitor'
 $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 $exe = Join-Path $dir 'windows-nut-client.exe'
