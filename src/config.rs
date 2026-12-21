@@ -1,12 +1,6 @@
 use anyhow::{Context, Result, ensure};
-use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{HashMap, HashSet},
-    env, fs,
-    io::Write,
-    path::Path,
-};
+use std::{collections::HashMap, env, fs, io::Write, path::Path};
 use tempfile::NamedTempFile;
 
 #[derive(Deserialize, Serialize)]
@@ -15,7 +9,7 @@ pub struct Config {
     pub nut: Nut,
     #[serde(default = "interval")]
     pub poll_seconds: u64,
-    pub machines: IndexMap<String, Machine>,
+    pub shutdown: Shutdown,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -31,27 +25,7 @@ pub struct Nut {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Ssh {
-    pub host: String,
-    #[serde(default = "ssh_port")]
-    pub port: u16,
-    pub user: String,
-}
-
-#[derive(Copy, Clone, Default, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Method {
-    Local,
-    #[default]
-    PowerShell,
-    Ssh,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Machine {
-    #[serde(default)]
-    pub method: Method,
+pub struct Shutdown {
     #[serde(default = "dry_run")]
     pub dry_run: bool,
     pub battery_below: Option<u8>,
@@ -59,14 +33,10 @@ pub struct Machine {
     pub on_battery_seconds: Option<u64>,
     #[serde(default = "delay")]
     pub delay_seconds: u64,
-    pub ssh: Option<Ssh>,
 }
 
 fn nut_port() -> u16 {
     3493
-}
-fn ssh_port() -> u16 {
-    22
 }
 fn interval() -> u64 {
     5
@@ -105,8 +75,11 @@ impl Secrets {
         }
         values.extend(env::vars_os().filter_map(|(k, v)| {
             let key = k.to_str()?.to_ascii_uppercase();
-            (key.starts_with("WNC_") || key.starts_with("NUT_"))
-                .then(|| (key, v.to_string_lossy().into_owned()))
+            matches!(
+                key.as_str(),
+                "WNC_ADMIN_TOKEN" | "NUT_USERNAME" | "NUT_PASSWORD"
+            )
+            .then(|| (key, v.to_string_lossy().into_owned()))
         }));
         Ok(Self(values))
     }
@@ -119,15 +92,10 @@ impl Secrets {
     pub fn test() -> Self {
         Self(HashMap::from([
             ("WNC_ADMIN_TOKEN".into(), "A".repeat(32)),
-            ("WNC_AGENT_DESKTOP".into(), "B".repeat(32)),
             ("NUT_USERNAME".into(), "monitor".into()),
             ("NUT_PASSWORD".into(), "a\"b".into()),
         ]))
     }
-}
-
-pub fn agent_key(name: &str) -> String {
-    format!("WNC_AGENT_{}", name.to_ascii_uppercase())
 }
 
 fn valid(value: &str, max: usize, extra: &str) -> bool {
@@ -167,59 +135,19 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
         (1..=60).contains(&config.poll_seconds),
         "poll_seconds must be 1–60"
     );
+    let rules = &config.shutdown;
     ensure!(
-        (1..=64).contains(&config.machines.len()),
-        "Configure 1–64 machines"
+        rules.battery_below.unwrap_or(0) <= 100
+            && rules.delay_seconds <= 604800
+            && rules.on_battery_seconds.unwrap_or(0) <= 604800
+            && rules.runtime_below_seconds.unwrap_or(0) <= 604800,
+        "Invalid shutdown threshold or delay"
     );
-    let mut keys = vec!["WNC_ADMIN_TOKEN".to_owned()];
-    let mut local = false;
-    for (id, m) in &config.machines {
-        ensure!(
-            valid(id, 48, "_")
-                && id.as_bytes()[0].is_ascii_lowercase()
-                && !id.contains(|c: char| c.is_ascii_uppercase()),
-            "Invalid machine ID {id}"
-        );
-        ensure!(
-            m.battery_below.unwrap_or(0) <= 100
-                && m.delay_seconds <= 604800
-                && m.on_battery_seconds.unwrap_or(0) <= 604800
-                && m.runtime_below_seconds.unwrap_or(0) <= 604800,
-            "Invalid threshold or delay for {id}"
-        );
-        ensure!(
-            (m.method == Method::Ssh) == m.ssh.is_some(),
-            "Only SSH machines require an ssh section"
-        );
-        if let Some(ssh) = &m.ssh {
-            ensure!(
-                host(&ssh.host)
-                    && ssh.port != 0
-                    && valid(&ssh.user, 64, "_.-")
-                    && !ssh.user.starts_with(['.', '-']),
-                "Invalid SSH settings for {id}"
-            );
-        }
-        if m.method == Method::Local {
-            ensure!(!local, "Only one machine can use local shutdown");
-            local = true;
-        }
-        if m.method == Method::PowerShell {
-            keys.push(agent_key(id));
-        }
-    }
-    let mut tokens = HashSet::new();
-    for key in keys {
-        let token = secrets.get(&key);
-        ensure!(
-            token.len() >= 32 && token.bytes().all(|b| b.is_ascii_alphanumeric()),
-            "Set {key} to at least 32 alphanumeric characters"
-        );
-        ensure!(
-            tokens.insert(token),
-            "Use a distinct token for each machine and administrator"
-        );
-    }
+    let token = secrets.get("WNC_ADMIN_TOKEN");
+    ensure!(
+        token.len() >= 32 && token.bytes().all(|b| b.is_ascii_alphanumeric()),
+        "Set WNC_ADMIN_TOKEN to at least 32 alphanumeric characters"
+    );
     Ok(config)
 }
 
@@ -249,32 +177,46 @@ mod tests {
     fn validate_yaml_and_credentials() {
         let example = include_str!("../config.example.yaml");
         let mut secrets = Secrets::test();
+        assert!(parse(example, &secrets).unwrap().shutdown.dry_run);
+        let minimal = "nut: {host: localhost, ups: ups}\nshutdown: {}";
+        assert!(parse(minimal, &secrets).unwrap().shutdown.dry_run);
         for bad in [
             "extra: true",
             "poll_seconds: 1",
-            "  spare: {method: ssh}",
-            "  bad-name: {}",
-            "  second: {method: local}",
-            "  desktop: {}",
-            "  missing_token: {}",
-            "  other: {method: local, battery_below: 101}",
+            "  dry_run: false",
+            "  method: ssh",
+            "  ssh: {host: pc}",
+            "  method: powershell",
+            "machines: {pc: {method: local}}",
         ] {
             assert!(
                 parse(&format!("{example}\n{bad}"), &secrets).is_err(),
                 "{bad}"
             );
         }
-        let old = example.replace("method: local", "");
-        assert!(parse(&old, &secrets).unwrap().machines["desktop"].method == Method::PowerShell);
-        assert!(
-            parse(
-                &old.replace("battery_below: 25", "battery_below: &setting 25")
-                    .replace("delay_seconds: 60", "delay_seconds: *setting"),
-                &secrets
-            )
-            .is_err()
-        );
-        secrets.0.insert("WNC_ADMIN_TOKEN".into(), "B".repeat(32));
-        assert!(parse(&old, &secrets).is_err());
+        for old in [
+            "{method: powershell}",
+            "{method: ssh}",
+            "{method: local}",
+            "{dry_run: false}",
+        ] {
+            assert!(
+                parse(
+                    &format!("nut: {{host: localhost, ups: ups}}\nmachines: {{pc: {old}}}"),
+                    &secrets
+                )
+                .is_err()
+            );
+        }
+        for bad in [
+            "battery_below: 101",
+            "delay_seconds: 604801",
+            "dry_run: no",
+            "battery_below: &setting 25, delay_seconds: *setting",
+        ] {
+            assert!(parse(&minimal.replace("{}", &format!("{{{bad}}}")), &secrets).is_err());
+        }
+        secrets.0.remove("WNC_ADMIN_TOKEN");
+        assert!(parse(example, &secrets).is_err());
     }
 }

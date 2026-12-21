@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-let token, timer, edit, machine, lastRows, lastStatus;
+let token, timer, edit, editingRules, lastStatus;
 const zone = $("timezone");
 const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
 zone.add(new Option(`Local (${local})`, ""));
@@ -13,7 +13,6 @@ try {
   // Storage may be disabled in this browser.
 }
 zone.onchange = () => {
-  lastRows = undefined;
   show(lastStatus);
   try {
     localStorage.setItem("wnc.timeZone", zone.value);
@@ -21,11 +20,11 @@ zone.onchange = () => {
     // Keep the selection for this page only.
   }
 };
-function formatDate(timestamp, timeStyle = "medium") {
+function formatDate(timestamp) {
   return new Date(timestamp).toLocaleString(undefined, {
     timeZone: zone.value || undefined,
     dateStyle: "short",
-    timeStyle,
+    timeStyle: "medium",
   });
 }
 const labels = {
@@ -36,11 +35,9 @@ const labels = {
   unknown: "Unknown",
   idle: "Idle",
   pending: "Pending",
-  waiting: "Waiting for remote machines",
   shutdown: "Shutdown requested",
   dry_run: "Would shut down",
   sent: "Sent",
-  ssh_error: "SSH failed",
   local_error: "Shutdown failed",
 };
 async function api(path, body) {
@@ -79,36 +76,11 @@ function show(data) {
       : seconds < 60
         ? seconds + " sec"
         : Math.floor(seconds / 60) + " min";
-  const rows = JSON.stringify(data.machines);
-  if (rows === lastRows) return;
-  lastRows = rows;
-  $("count").textContent = Object.keys(data.machines).length;
-  $("machines").replaceChildren();
-  for (const [name, m] of Object.entries(data.machines)) {
-    const row = $("row").content.cloneNode(true);
-    row.querySelector("b").textContent = name;
-    row.querySelector("small").title = m.last_seen
-      ? formatDate(m.last_seen, "long")
-      : "";
-    row.querySelector("small").textContent =
-      m.method === "ssh"
-        ? "SSH"
-        : m.method === "local"
-          ? "This PC"
-          : "PowerShell · " +
-            (m.last_seen
-              ? "Last seen " + formatDate(m.last_seen)
-              : "Awaiting agent");
-    row.querySelector(".mode").textContent = m.dry_run ? "Dry run" : "Live";
-    row.querySelector(".mode").classList.toggle("live", !m.dry_run);
-    row.querySelector(".action").textContent =
-      labels[m.action] +
-      (m.action === "pending"
-        ? " · " + Math.ceil(m.remaining_seconds) + "s"
-        : "");
-    row.querySelector("button").onclick = () => openEditor(name);
-    $("machines").append(row);
-  }
+  $("mode").textContent = data.dry_run ? "Dry run" : "Live";
+  $("mode").classList.toggle("live", !data.dry_run);
+  $("action").textContent =
+    labels[data.action] +
+    (data.action === "pending" ? " · " + Math.ceil(data.remaining_seconds) + "s" : "");
 }
 async function refresh() {
   try {
@@ -133,29 +105,29 @@ $("login").onsubmit = async (event) => {
   }
 };
 $("logout").onclick = () => location.reload();
-$("settings").onclick = () => openEditor(null);
+$("settings").onclick = () => openEditor(false);
+$("rules").onclick = () => openEditor(true);
 $("cancel").onclick = $("close").onclick = () => $("editor").close();
-async function openEditor(name) {
+async function openEditor(rulesOnly) {
   try {
     edit = await api("config");
   } catch (error) {
     $("notice").textContent = error.message;
     return;
   }
-  machine = name;
+  editingRules = rulesOnly;
   $("problem").textContent = "";
-  $("title").textContent = name ? "Shutdown rules · " + name : "Configuration";
+  $("title").textContent = rulesOnly ? "Shutdown rules" : "Configuration";
   const fields = $("fields");
   fields.replaceChildren();
-  if (!name) {
+  if (!rulesOnly) {
     const area = document.createElement("textarea");
     area.setAttribute("aria-label", "Configuration YAML");
     area.spellcheck = false;
     area.value = edit.yaml;
     fields.append(area);
   } else {
-    const rules = edit.config.machines[name];
-    if (!rules) return refresh();
+    const rules = edit.config.shutdown;
     for (const [key, label] of [
       ["battery_below", "Battery at or below (%)"],
       ["runtime_below_seconds", "Runtime at or below (s)"],
@@ -189,10 +161,10 @@ async function openEditor(name) {
 $("edit").onsubmit = async (event) => {
   event.preventDefault();
   const body = { revision: edit.revision };
-  if (machine) {
+  if (editingRules) {
     body.config = edit.config;
     for (const input of $("fields").querySelectorAll("input")) {
-      body.config.machines[machine][input.name] =
+      body.config.shutdown[input.name] =
         input.type === "checkbox"
           ? input.checked
           : input.value === ""

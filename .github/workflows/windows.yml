@@ -25,20 +25,18 @@ jobs:
           if ([Text.Encoding]::ASCII.GetString($bytes) -match 'VCRUNTIME[0-9_]+\.dll') {
             throw 'The executable requires a separate Visual C++ runtime'
           }
-      - name: Exercise the executable and two agents against a simulated UPS
+      - name: Exercise the local monitor against a simulated UPS
         run: ./tests/integration.ps1 ./target/release/windows-nut-client.exe
-      - name: Check state updates and startup on battery
+      - name: Check boot installation and battery settings
         shell: powershell
-        run: |
-          .\tests\agent.ps1
-          .\tests\install.ps1
+        run: .\tests\install.ps1
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: windows-nut-client-x64
           path: |
             target/release/windows-nut-client.exe
-            windows/*.ps1
+            windows/InstallMonitor.ps1
             README.md
             CONFIGURATION.md
             config.example.yaml

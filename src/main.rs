@@ -6,14 +6,14 @@ mod nut;
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{Html, Response},
     routing::get,
 };
 use clap::Parser;
-use config::{Config, Method, Secrets};
+use config::{Config, Secrets};
 use monitor::Live;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -69,8 +69,8 @@ impl Server {
         }
     }
 
-    fn authorize(&self, headers: &HeaderMap, key: &str) -> Result<(), ApiError> {
-        let expected = format!("Bearer {}", self.secrets.get(key));
+    fn authorize(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        let expected = format!("Bearer {}", self.secrets.get("WNC_ADMIN_TOKEN"));
         if headers
             .get(header::AUTHORIZATION)
             .is_some_and(|value| bool::from(value.as_bytes().ct_eq(expected.as_bytes())))
@@ -102,47 +102,23 @@ async fn power(State(app): State<Shared>) -> Json<nut::Sample> {
     Json(server.live.lock().unwrap().current(&server.config))
 }
 
-async fn poll(State(app): State<Shared>, Path(name): Path<String>, headers: HeaderMap) -> Reply {
-    let server = app.lock().await;
-    if !server
-        .config
-        .machines
-        .get(&name)
-        .is_some_and(|m| m.method == Method::PowerShell)
-    {
-        return Err((StatusCode::NOT_FOUND, "Unknown agent".into()));
-    }
-    server.authorize(&headers, &config::agent_key(&name))?;
-    let mut live = server.live.lock().unwrap();
-    live.seen.insert(name.clone(), nut::timestamp());
-    let sample = live.current(&server.config);
-    let mut reply = json!(sample);
-    let decision = live.decision(&name, &sample);
-    reply["action"] = json!(decision.action);
-    reply["remaining_seconds"] = json!(decision.remaining_seconds);
-    Ok(Json(reply))
-}
-
 async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     let server = app.lock().await;
-    server.authorize(&headers, "WNC_ADMIN_TOKEN")?;
+    server.authorize(&headers)?;
     let live = server.live.lock().unwrap();
     let sample = live.current(&server.config);
-    let mut machines = json!({});
-    for (name, m) in &server.config.machines {
-        let decision = live.decision(name, &sample);
-        machines[name] = json!({"method":m.method,"dry_run":m.dry_run,"last_seen":live.seen.get(name),
-            "action":decision.action,"remaining_seconds":decision.remaining_seconds});
-    }
+    let decision = live.decision(&sample);
     let nut = &server.config.nut;
-    Ok(Json(
-        json!({"state":sample,"nut_error":live.error,"machines":machines,"host":nut.host,"ups":nut.ups}),
-    ))
+    Ok(Json(json!({
+        "state":sample, "nut_error":live.error, "host":nut.host, "ups":nut.ups,
+        "dry_run":server.config.shutdown.dry_run, "action":decision.action,
+        "remaining_seconds":decision.remaining_seconds
+    })))
 }
 
 async fn load(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     let server = app.lock().await;
-    server.authorize(&headers, "WNC_ADMIN_TOKEN")?;
+    server.authorize(&headers)?;
     Ok(server.document())
 }
 
@@ -167,7 +143,7 @@ async fn save(State(app): State<Shared>, headers: HeaderMap, Json(edit): Json<Ed
 
 async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     let mut server = app.lock().await;
-    server.authorize(&headers, "WNC_ADMIN_TOKEN")?;
+    server.authorize(&headers)?;
     let invalid = |msg| (StatusCode::UNPROCESSABLE_ENTITY, msg);
     let raw = match (edit.yaml, edit.config) {
         (Some(raw), _) => config::normalize(&raw),
@@ -249,7 +225,6 @@ fn router(server: Server) -> Router {
         .route("/api/power", get(power))
         .route("/api/status", get(status))
         .route("/api/config", get(load).put(save))
-        .route("/api/agent/{name}", get(poll))
         .layer(middleware::from_fn(headers))
         .with_state(Arc::new(AsyncMutex::new(server)))
 }
@@ -315,7 +290,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
                     log::record(
                         dir,
                         format_args!(
-                            "Dashboard and agents unavailable on port {}: {err}. Retrying.",
+                            "Dashboard unavailable on port {}: {err}. Retrying.",
                             args.port
                         ),
                     );
