@@ -2,6 +2,10 @@
 
 Monitor a Network UPS Tools (NUT) server from a Linux container and shut down one or more Windows PCs during a power outage. Use the dashboard to edit shutdown rules or manage the same configuration in YAML.
 
+![Dashboard showing UPS charge, runtime, load and three Windows machines](docs/screenshots/overview.png)
+
+Use **Time zone** to change the dates and times shown for **Updated** and **Last seen**. The dashboard defaults to your browser’s local time and remembers your choice in that browser. State files stay in UTC.
+
 | Method | Windows setup | Local power file |
 | --- | --- | --- |
 | PowerShell | A startup task polls the container every five seconds. Works on the Docker host or a remote PC. | Yes |
@@ -78,6 +82,8 @@ Loss of the API or UPS connection produces `unknown` and no shutdown request. A 
 See the [YAML reference](CONFIGURATION.md) for every property, timing, credentials and a mixed PowerShell and SSH example.
 
 **Configuration** edits the full YAML. **Edit rules** changes one machine and rewrites the YAML with normalized formatting, removing comments. Both validate before saving, keep the previous file in `config/config.yaml.bak` and restart monitoring. Direct file edits require `docker compose restart client`. After environment changes, run `docker compose up -d --force-recreate`.
+
+<img src="docs/screenshots/shutdown-rules.png" width="640" alt="Shutdown rules for a desktop with battery and runtime thresholds, a 30-second delay and dry run enabled">
 
 ## Development
 
