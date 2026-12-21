@@ -78,6 +78,7 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 node --check client/static/app.js
+node --test tests/dashboard.mjs
 cargo build --locked --release
 cargo build --locked --features test-recorder
 .\tests\integration.ps1 .\target\debug\windows-nut-client.exe

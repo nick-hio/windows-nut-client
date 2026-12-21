@@ -17,6 +17,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: node --check client/static/app.js
+      - run: node --test tests/dashboard.mjs
       - run: cargo test --locked
       - run: cargo build --locked --release
       - name: Check static Visual C++ runtime linkage

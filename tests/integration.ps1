@@ -7,7 +7,17 @@ $admin = [guid]::NewGuid().ToString('N')
 $auth = @{Authorization="Bearer $admin"}
 function Set-Sample([string]$Mode) {
     [IO.File]::WriteAllText("$root/next", $Mode)
-    [IO.File]::Move("$root/next","$root/mode",$true)
+    # The Python fixture briefly opens mode without Windows delete sharing.
+    # Keep each update atomic and fail if contention persists.
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            [IO.File]::Move("$root/next", "$root/mode", $true)
+            return
+        } catch [UnauthorizedAccessException], [IO.IOException] {
+            if ($attempt -ge 40) { throw }
+            Start-Sleep -Milliseconds 50
+        }
+    }
 }
 
 function Start-Client([switch]$Busy) {

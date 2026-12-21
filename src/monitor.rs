@@ -224,6 +224,7 @@ pub struct Live {
     pub shutdown_error: Option<String>,
     decision: Decision,
     checked: Option<SystemTime>,
+    observed: Option<Instant>,
 }
 
 fn fresh(at: SystemTime, config: &Config) -> bool {
@@ -248,7 +249,11 @@ impl Live {
         if !self.fresh(config) {
             return Decision::default();
         }
-        self.decision.clone()
+        let mut decision = self.decision.clone();
+        if let (Some(left), Some(at)) = (&mut decision.remaining_seconds, self.observed) {
+            *left = (*left - at.elapsed().as_secs_f64()).max(0.0);
+        }
+        decision
     }
 }
 
@@ -320,8 +325,7 @@ async fn drive<R, D>(
                             }
                         }
                         None => {
-                            rule.clear_timers();
-                            *live.lock().unwrap() = Live::default();
+                            live.lock().unwrap().checked = None;
                             log::record(dir, "Cancelled shutdown because the reading expired");
                         }
                     }
@@ -370,15 +374,23 @@ impl Rule {
             Err(err) => (Sample::default(), Some(err)),
         };
         let mut state = live.lock().unwrap();
-        if !state.fresh(config) {
-            self.clear_timers();
-        }
         // Bridge intermittent outages for one minute or three slow poll
         // intervals, whichever is longer. Never extend telemetry freshness.
         // Contact loss has its own timer based on the last confirmed outage.
         let now = Instant::now();
         let continuity = Duration::from_secs(60.max(3 * (config.poll_seconds + 8)));
-        if self
+        // A late poll or wall-clock adjustment can invalidate the old
+        // reading without ending a confirmed outage. A long pause in
+        // monitoring invalidates even the opt-in loss-of-contact rule.
+        if state
+            .observed
+            .is_some_and(|last| now.duration_since(last) > continuity)
+        {
+            if self.last_battery.is_some() {
+                log::record(dir, "Cleared outage history after a long gap between polls");
+            }
+            self.clear_timers();
+        } else if self
             .last_battery
             .is_some_and(|last| now.duration_since(last) > continuity)
         {
@@ -386,8 +398,8 @@ impl Rule {
             self.pending = None;
         }
         if !fresh(acquired, config) {
-            self.clear_timers();
-            *state = Live::default();
+            state.checked = None;
+            self.queued = None;
             return None;
         }
         if sample.mains_restored() {
@@ -427,6 +439,7 @@ impl Rule {
         state.sample = sample;
         state.error = error;
         state.checked = Some(acquired);
+        state.observed = Some(now);
         launch.then_some(request)
     }
 
@@ -1071,7 +1084,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn expired_sample_breaks_both_countdowns() {
+    async fn long_polling_gap_breaks_both_countdowns() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = example();
         config.shutdown.on_battery_seconds = Some(1);
@@ -1079,7 +1092,7 @@ mod tests {
         config.shutdown.dry_run = false;
         let live = Mutex::new(Live::default());
         let mut rule = Rule::default();
-        for (seconds, expected) in [(0, Action::Idle), (2, Action::Pending), (5, Action::Idle)] {
+        for (seconds, expected) in [(0, Action::Idle), (2, Action::Pending), (61, Action::Idle)] {
             sleep(Duration::from_secs(seconds)).await;
             rule.apply(
                 &config,
@@ -1090,11 +1103,68 @@ mod tests {
                 || async { panic!() },
             )
             .await;
-            let mut state = live.lock().unwrap();
-            assert_eq!(state.decision.action, expected);
-            if expected == Action::Pending {
-                state.checked = Some(SystemTime::now() - Duration::from_secs(30));
+            assert_eq!(live.lock().unwrap().decision.action, expected);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn loss_uses_monotonic_poll_continuity_independent_of_sample_freshness() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = example();
+        config.shutdown.contact_loss_seconds = Some(30);
+        config.shutdown.dry_run = false;
+        for gap in [14, 61] {
+            let mut rule = Rule::default();
+            let live = Mutex::new(Live::default());
+            let mut count = 0;
+            for (seconds, reading) in [
+                (0, sample(Power::OnBattery)),
+                (gap, Err("timed out".into())),
+                (10, Err("timed out".into())),
+                (6, Err("timed out".into())),
+            ] {
+                sleep(Duration::from_secs(seconds)).await;
+                // Prior wall time can look stale or be in the future.
+                let wall = SystemTime::now();
+                live.lock().unwrap().checked = Some(if seconds == 10 {
+                    wall + Duration::from_secs(60)
+                } else {
+                    wall - Duration::from_secs(14)
+                });
+                assert_eq!(live.lock().unwrap().current(&config).power, Power::Unknown);
+                rule.apply(&config, dir.path(), &live, reading, wall, || async {
+                    count += 1;
+                    Ok(())
+                })
+                .await;
+                assert_eq!(count, usize::from(seconds == 6 && gap == 14));
             }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dashboard_countdown_expires_without_dispatching_on_cached_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = example();
+        config.poll_seconds = 8;
+        config.shutdown.dry_run = false;
+        config.shutdown.delay_seconds = 8;
+        config.shutdown.on_battery_seconds = Some(0);
+        let live = Mutex::new(Live::default());
+        let request = Rule::default().observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(Power::OnBattery),
+            SystemTime::now(),
+            false,
+        );
+        assert!(request.is_none());
+        for (elapsed, expected) in [(0, 8.0), (7500, 0.5), (1000, 0.0)] {
+            sleep(Duration::from_millis(elapsed)).await;
+            let decision = live.lock().unwrap().decision(&config);
+            assert_eq!(decision.action, Action::Pending);
+            assert_eq!(decision.remaining_seconds, Some(expected));
         }
     }
 

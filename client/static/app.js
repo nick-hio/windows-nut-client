@@ -1,6 +1,8 @@
 const $ = (id) => document.getElementById(id);
 let token, timer, edit, editingRules, lastStatus;
 let resumeEditor = false;
+let session = 0, statusRequest = 0, editorRequest = 0;
+let countdown, deadline;
 const zone = $("timezone");
 const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
 zone.add(new Option(`Local (${local})`, ""));
@@ -14,7 +16,7 @@ try {
   // Storage may be disabled in this browser.
 }
 zone.onchange = () => {
-  show(lastStatus);
+  if (lastStatus) show(lastStatus);
   try {
     localStorage.setItem("wnc.timeZone", zone.value);
   } catch {
@@ -59,7 +61,19 @@ async function api(path, body) {
   }
   return response.json();
 }
-function show(data) {
+function updateCountdown() {
+  const seconds = Math.ceil((deadline - performance.now()) / 1000);
+  $("action").textContent = seconds > 0 ? "Pending · " + seconds + "s" : "Awaiting next poll";
+  if (seconds <= 0) clearInterval(countdown);
+}
+function show(data, requestedAt) {
+  if (requestedAt !== undefined) {
+    clearInterval(countdown);
+    if (data.action === "pending") {
+      deadline = requestedAt + data.remaining_seconds * 1000;
+      countdown = setInterval(updateCountdown, 250);
+    }
+  }
   lastStatus = data;
   const state = data.state;
   $("source").textContent = data.ups + " @ " + data.host;
@@ -83,25 +97,27 @@ function show(data) {
         : Math.floor(seconds / 60) + " min";
   $("mode").textContent = data.dry_run ? "Dry run" : "Live";
   $("mode").classList.toggle("live", !data.dry_run);
-  $("action").textContent =
-    labels[data.action] +
-    (data.action === "pending" ? " · " + Math.ceil(data.remaining_seconds) + "s" : "");
+  if (data.action === "pending") updateCountdown();
+  else $("action").textContent = labels[data.action];
   $("failure").textContent = data.shutdown_error
     ? "Last shutdown failed · " + data.shutdown_error
     : "";
   $("warning").hidden = data.dry_run || data.force;
 }
 async function refresh() {
-  const session = timer;
+  clearTimeout(timer);
+  const request = ++statusRequest;
+  const requestedAt = performance.now();
   try {
     const data = await api("status");
-    if (session !== timer) return;
-    show(data);
+    if (request !== statusRequest) return;
+    show(data, requestedAt);
     $("notice").textContent = "";
+    timer = setTimeout(refresh, 3000);
   } catch {
-    if (session !== timer) return;
-    clearInterval(timer);
-    timer = undefined;
+    if (request !== statusRequest) return;
+    session++;
+    clearInterval(countdown);
     token = undefined;
     lastStatus = undefined;
     resumeEditor = $("editor").open;
@@ -113,21 +129,24 @@ async function refresh() {
 }
 $("login").onsubmit = async (event) => {
   event.preventDefault();
+  const current = ++session;
+  const requestedAt = performance.now();
   token = $("token").value;
   try {
-    show(await api("status"));
+    const data = await api("status");
+    if (current !== session) return;
+    show(data, requestedAt);
     $("error").textContent = "";
     $("login").hidden = true;
     $("token").value = "";
     $("overview").hidden = $("logout").hidden = false;
-    clearInterval(timer);
-    timer = setInterval(refresh, 3000);
+    timer = setTimeout(refresh, 3000);
     if (resumeEditor) {
       resumeEditor = false;
       $("editor").showModal();
     }
   } catch (error) {
-    $("error").textContent = error.message;
+    if (current === session) $("error").textContent = error.message;
   }
 };
 $("logout").onclick = () => location.reload();
@@ -135,10 +154,14 @@ $("settings").onclick = () => openEditor(false);
 $("rules").onclick = () => openEditor(true);
 $("cancel").onclick = $("close").onclick = () => $("editor").close();
 async function openEditor(rulesOnly) {
+  const current = session;
+  const request = ++editorRequest;
   try {
-    edit = await api("config");
+    const result = await api("config");
+    if (current !== session || request !== editorRequest) return;
+    edit = result;
   } catch (error) {
-    $("notice").textContent = error.message;
+    if (current === session && request === editorRequest) $("notice").textContent = error.message;
     return;
   }
   editingRules = rulesOnly;
@@ -201,13 +224,19 @@ $("edit").onsubmit = async (event) => {
     }
   } else body.yaml = $("fields").firstChild.value;
   $("save").disabled = true;
+  const current = session;
+  const request = ++editorRequest;
   try {
-    await api("config", body);
-    resumeEditor = false;
-    $("editor").close();
-    if (token) await refresh();
+    const saved = await api("config", body);
+    if (current !== session) return;
+    if (request === editorRequest) $("editor").close();
+    // Apply the confirmed mode immediately. Discard pre-save telemetry
+    // while the restarted monitor acquires its first sample.
+    const { nut, shutdown } = saved.config;
+    show({ ...nut, ...shutdown, state: { power: "unknown" }, action: "idle" }, performance.now());
+    await refresh();
   } catch (error) {
-    $("problem").textContent = error.message;
+    if (current === session && request === editorRequest) $("problem").textContent = error.message;
   } finally {
     $("save").disabled = false;
   }
