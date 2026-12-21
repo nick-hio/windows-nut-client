@@ -33,6 +33,18 @@ pub struct Sample {
     pub load_percent: Option<f64>,
 }
 
+impl Sample {
+    pub fn mains_restored(&self) -> bool {
+        // Keep CAL visible in telemetry even when the UPS confirms mains.
+        self.power == Power::Online
+            || (self.power == Power::Calibrating
+                && self.status.as_deref().is_some_and(|status| {
+                    let mut flags = status.split_ascii_whitespace();
+                    flags.clone().any(|f| f == "OL") && !flags.any(|f| f == "OB")
+                }))
+    }
+}
+
 fn power(status: &str) -> Power {
     let has = |flag| status.split_ascii_whitespace().any(|v| v == flag);
     match (has("FSD"), has("OL"), has("OB"), has("LB")) {
@@ -184,5 +196,19 @@ mod tests {
         assert_eq!(power("FSD CAL"), Power::ForcedShutdown);
         assert_eq!(power("FSD OL"), Power::ForcedShutdown);
         assert_eq!(power("OB LB"), Power::LowBattery);
+        for (status, restored) in [
+            ("OL CAL", true),
+            ("CAL OL LB", true),
+            ("OB CAL", false),
+            ("OB OL CAL", false),
+            ("FSD OL CAL", false),
+        ] {
+            let sample = Sample {
+                power: power(status),
+                status: Some(status.into()),
+                ..Default::default()
+            };
+            assert_eq!(sample.mains_restored(), restored, "{status}");
+        }
     }
 }

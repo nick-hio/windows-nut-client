@@ -115,7 +115,8 @@ async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     let nut = &server.config.nut;
     Ok(Json(json!({
         "state":sample, "nut_error":live.error, "host":nut.host, "ups":nut.ups,
-        "dry_run":server.config.shutdown.dry_run, "action":decision.action,
+        "dry_run":server.config.shutdown.dry_run, "force":server.config.shutdown.force,
+        "action":decision.action,
         "remaining_seconds":decision.remaining_seconds,"shutdown_error":live.shutdown_error
     })))
 }

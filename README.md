@@ -16,14 +16,14 @@ With no existing settings or environment overrides, the first launch creates `co
 1. Open [the dashboard](http://127.0.0.1:8080/) and enter the token value.
 2. Open **Configuration**, set `nut.host` and `nut.ups`, and save. Verify the UPS status and readings. Keep the server and network path powered throughout outages.
 3. Use **Edit rules** to test your thresholds in **Dry run**. Confirm startup after reboot if using the task. Check that the account running the monitor can shut down the PC.
-4. For unattended operation, review [loss of contact and forced app closure](CONFIGURATION.md#unattended-operation). Both are off by default. Forced closure can discard unsaved work.
+4. For unattended operation, review [loss of contact and forced app closure](CONFIGURATION.md#unattended-operation). Both are off by default. Open apps and signed-in users can block shutdown. Forced closure can discard unsaved work.
 5. Save your work before clearing **Dry run**. A live rule can shut down Windows immediately if its condition already applies.
 
 Use **Time zone** to change the **Updated** timestamp. This preference stays in your browser.
 
 Run `.\windows-nut-client.exe --config "$env:LOCALAPPDATA\WindowsNUTClient\config.yaml" --port 8081` for a custom path or port. The parent folder must exist. Use `--check` to validate existing settings and credentials without writing files or starting the monitor. The monitor locks a separate `.lock` file to prevent a second instance using the same configuration. Direct file edits require a restart.
 
-If the dashboard port becomes unavailable at boot, UPS monitoring and local shutdown continue. The monitor retries every three seconds. The dashboard and power API are unavailable until the listener starts. Verify the port owner before entering credentials. Check `monitor.log` beside the YAML for startup, UPS and shutdown events. The log rotates at 1 MiB and keeps one previous file. The monitor can skip log entries if the disk stalls. If the dashboard loses contact with the monitor, sign in again.
+If the dashboard port becomes unavailable at boot, UPS monitoring and local shutdown continue. The monitor retries every three seconds. The dashboard and power API are unavailable until the listener starts. Verify the port owner before entering credentials. Check `monitor.log` beside the YAML for startup, UPS and shutdown events. The log rotates at 1 MiB and keeps one previous file. The monitor can skip log entries if the disk stalls. If the dashboard loses contact with the monitor, sign in again to resume any open edits in the same tab. Reloading the page discards unsaved changes.
 
 ### Upgrade or remove the boot task
 

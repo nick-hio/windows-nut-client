@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 let token, timer, edit, editingRules, lastStatus;
+let resumeEditor = false;
 const zone = $("timezone");
 const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
 zone.add(new Option(`Local (${local})`, ""));
@@ -84,17 +85,26 @@ function show(data) {
   $("mode").classList.toggle("live", !data.dry_run);
   $("action").textContent =
     labels[data.action] +
-    (data.action === "local_error" && data.shutdown_error ? " · " + data.shutdown_error : "") +
     (data.action === "pending" ? " · " + Math.ceil(data.remaining_seconds) + "s" : "");
+  $("failure").textContent = data.shutdown_error
+    ? "Last shutdown failed · " + data.shutdown_error
+    : "";
+  $("warning").hidden = data.dry_run || data.force;
 }
 async function refresh() {
+  const session = timer;
   try {
-    show(await api("status"));
+    const data = await api("status");
+    if (session !== timer) return;
+    show(data);
     $("notice").textContent = "";
   } catch {
+    if (session !== timer) return;
     clearInterval(timer);
+    timer = undefined;
     token = undefined;
     lastStatus = undefined;
+    resumeEditor = $("editor").open;
     $("editor").close();
     $("overview").hidden = $("logout").hidden = true;
     $("login").hidden = false;
@@ -112,6 +122,10 @@ $("login").onsubmit = async (event) => {
     $("overview").hidden = $("logout").hidden = false;
     clearInterval(timer);
     timer = setInterval(refresh, 3000);
+    if (resumeEditor) {
+      resumeEditor = false;
+      $("editor").showModal();
+    }
   } catch (error) {
     $("error").textContent = error.message;
   }
@@ -189,8 +203,9 @@ $("edit").onsubmit = async (event) => {
   $("save").disabled = true;
   try {
     await api("config", body);
+    resumeEditor = false;
     $("editor").close();
-    await refresh();
+    if (token) await refresh();
   } catch (error) {
     $("problem").textContent = error.message;
   } finally {

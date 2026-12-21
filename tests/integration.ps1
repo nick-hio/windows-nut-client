@@ -155,13 +155,22 @@ try {
     Wait-State on_battery pending -Live
     Set-Sample stale
     Wait-State unknown idle -Live
+    Start-Sleep -Milliseconds 2200
     Set-Sample OB
+    # The original delay has elapsed. A fresh reading must not restart it.
+    $confirmation = [Diagnostics.Stopwatch]::StartNew()
     Wait-State on_battery sent -Live
+    if ($confirmation.Elapsed.TotalSeconds -ge 3) { throw 'Ordinary countdown restarted' }
     Set-Sample OB_LB
     Wait-State low_battery sent -Live
     Start-Sleep -Milliseconds 2200
     $recorded = (Get-Content "$root/requests.txt") -join ','
     if ($recorded -ne '/s /t 0 /f,/s /t 0,/s /t 0') { throw "Unexpected command sequence $recorded" }
+    Set-Sample OL_CAL
+    Wait-State calibrating idle -Live
+    Set-Sample OB_LB
+    Wait-State low_battery sent -Live
+    if (@(Get-Content "$root/requests.txt").Count -ne 4) { throw 'Mains recovery during calibration ignored' }
     Set-Sample OL
     $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
     Expect-Http config 200 $auth @{revision=$saved.revision; yaml=$doc.yaml}

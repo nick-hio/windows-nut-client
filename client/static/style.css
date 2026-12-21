@@ -272,6 +272,13 @@ strong {
 #action {
   font-size: 14px;
 }
+#failure:not(:empty),
+#warning {
+  margin-top: 10px;
+  font-size: 14px;
+  color: #98410d;
+  overflow-wrap: anywhere;
+}
 dialog {
   width: min(580px, 94%);
   padding: 26px;

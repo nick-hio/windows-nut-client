@@ -60,7 +60,7 @@ struct Rule {
     since: Option<Instant>,
     last_battery: Option<Instant>,
     pending: Option<Instant>,
-    sent: Option<Urgency>,
+    sent: Option<(Urgency, Instant)>,
     retry: Option<(Urgency, Instant)>,
     queued: Option<Request>,
 }
@@ -75,13 +75,18 @@ impl Rule {
 
     fn evaluate(&mut self, rules: &Shutdown, state: &Sample, now: Instant) -> Decision {
         use Action::*;
+        // Windows may accept a request and subsequently cancel it. Require
+        // the current policy to qualify again before repeating the request.
+        if self.sent.is_some_and(|(_, until)| now >= until) {
+            self.sent = None;
+        }
         match state.power {
-            Power::Online => {
-                *self = Self::default();
-                return Decision::default();
-            }
-            Power::Calibrating => {
-                self.clear_timers();
+            Power::Online | Power::Calibrating => {
+                if state.mains_restored() {
+                    *self = Self::default();
+                } else {
+                    self.clear_timers();
+                }
                 return Decision::default();
             }
             Power::Unknown => {
@@ -105,9 +110,6 @@ impl Rule {
             }
         }
         let level = Urgency::from(state.power);
-        if self.sent.is_some_and(|sent| rules.force || sent >= level) {
-            return Decision::action(Sent);
-        }
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
         let triggered = rules.on_battery_seconds.is_some_and(|s| elapsed >= s)
             || rules
@@ -118,19 +120,24 @@ impl Rule {
                 .runtime_below_seconds
                 .zip(state.runtime_seconds)
                 .is_some_and(|(n, v)| v <= n as f64);
-        if !triggered {
+        if triggered {
+            self.pending.get_or_insert(now);
+        } else {
             self.pending = None;
+        }
+        if self
+            .sent
+            .is_some_and(|(sent, _)| rules.force || sent >= level)
+        {
+            return Decision::action(Sent);
         }
         if level != Urgency::Normal {
             return self.request(rules, level, now, 0.0);
         }
-        if !triggered {
+        let Some(start) = self.pending else {
             return Decision::default();
-        }
-        let left = rules.delay_seconds as f64
-            - now
-                .duration_since(*self.pending.get_or_insert(now))
-                .as_secs_f64();
+        };
+        let left = rules.delay_seconds as f64 - now.duration_since(start).as_secs_f64();
         self.request(rules, level, now, left)
     }
 
@@ -323,7 +330,7 @@ async fn drive<R, D>(
         };
         let acquired = SystemTime::now();
         wait = Duration::from_secs(config.poll_seconds);
-        if matches!(&reading, Ok(s) if s.power == Power::Online) {
+        if matches!(&reading, Ok(s) if s.mains_restored()) {
             command = None;
         }
         if let Some(request) = rule.observe(config, dir, live, reading, acquired, command.is_some())
@@ -366,10 +373,15 @@ impl Rule {
         if !state.fresh(config) {
             self.clear_timers();
         }
-        // Permit exactly one missed poll, even if it used the full NUT
-        // timeout. Each completed attempt must still be on time. Only a new
-        // confirmed reading can complete an ordinary shutdown countdown.
-        if state.sample.power == Power::Unknown && sample.power == Power::Unknown {
+        // Bridge intermittent outages for one minute or three slow poll
+        // intervals, whichever is longer. Never extend telemetry freshness.
+        // Contact loss has its own timer based on the last confirmed outage.
+        let now = Instant::now();
+        let continuity = Duration::from_secs(60.max(3 * (config.poll_seconds + 8)));
+        if self
+            .last_battery
+            .is_some_and(|last| now.duration_since(last) > continuity)
+        {
             self.since = None;
             self.pending = None;
         }
@@ -378,10 +390,10 @@ impl Rule {
             *state = Live::default();
             return None;
         }
-        if sample.power == Power::Online {
+        if sample.mains_restored() {
             state.shutdown_error = None;
         }
-        let mut decision = self.evaluate(&config.shutdown, &sample, Instant::now());
+        let mut decision = self.evaluate(&config.shutdown, &sample, now);
         let request = Request {
             level: Urgency::from(sample.power),
             acquired,
@@ -430,7 +442,7 @@ impl Rule {
         let mut state = live.lock().unwrap();
         state.decision = Decision::action(match result {
             Ok(()) => {
-                self.sent = Some(level);
+                self.sent = Some((level, Instant::now() + Duration::from_secs(120)));
                 self.retry = None;
                 state.shutdown_error = None;
                 log::record(dir, "Shutdown command succeeded");
@@ -669,7 +681,8 @@ mod tests {
             );
             assert_eq!(launch.is_some(), second == 20);
         }
-        for _ in 0..2 {
+        for _ in 0..12 {
+            sleep(Duration::from_secs(5)).await;
             assert!(
                 rule.observe(
                     &config,
@@ -682,6 +695,7 @@ mod tests {
                 .is_none()
             );
         }
+        sleep(Duration::from_secs(5)).await;
         assert!(
             rule.observe(
                 &config,
@@ -694,6 +708,129 @@ mod tests {
             .is_none()
         );
         assert_eq!(live.lock().unwrap().decision.action, Action::Pending);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeating_timeouts_require_confirmation_without_starving_countdowns() {
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        for (good, missed, loss, expected) in [
+            (1, 1, None, 60),
+            (1, 2, None, 75),
+            (1, 2, Some(30), 75),
+            (3, 2, Some(30), 70),
+        ] {
+            let mut config = example();
+            config.shutdown.dry_run = false;
+            config.shutdown.contact_loss_seconds = loss;
+            let live = Mutex::new(Live::default());
+            let count = Cell::new(0);
+            let start = Instant::now();
+            let poll = || async {
+                let valid = count.get() % (good + missed) < good;
+                count.set(count.get() + 1);
+                if valid {
+                    Ok(Sample {
+                        power: Power::OnBattery,
+                        battery_percent: Some(5.),
+                        ..Default::default()
+                    })
+                } else {
+                    sleep(Duration::from_secs(5)).await;
+                    Err("timeout".into())
+                }
+            };
+            let sent = Cell::new(None);
+            let send = || async {
+                assert_eq!(live.lock().unwrap().sample.power, Power::OnBattery);
+                assert!(sent.replace(Some(start.elapsed().as_secs())).is_none());
+                Ok(())
+            };
+            let worker = drive(&config, dir.path(), &live, poll, send);
+            assert!(timeout(Duration::from_secs(100), worker).await.is_err());
+            assert_eq!(sent.get(), Some(expected));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_urgent_failure_starts_the_ordinary_timer_and_keeps_error_visible() {
+        let mut config = example();
+        config.shutdown.dry_run = false;
+        config.shutdown.delay_seconds = 31;
+        config.poll_seconds = 4;
+        let live = Mutex::new(Live::default());
+        let dir = tempfile::tempdir().unwrap();
+        let mut rule = Rule::default();
+        let mut calls = 0;
+        for t in (0..=32).step_by(4) {
+            let power = if t == 0 {
+                Power::LowBattery
+            } else {
+                Power::OnBattery
+            };
+            let reading = Sample {
+                power,
+                battery_percent: Some(10.),
+                ..Default::default()
+            };
+            rule.apply(
+                &config,
+                dir.path(),
+                &live,
+                Ok(reading),
+                SystemTime::now(),
+                || async {
+                    calls += 1;
+                    if calls == 1 {
+                        Err("blocked".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .await;
+            assert_eq!(calls, if t == 32 { 2 } else { 1 });
+            assert_eq!(live.lock().unwrap().shutdown_error.is_some(), t < 32);
+            sleep(Duration::from_secs(4)).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepted_requests_repeat_only_while_still_eligible() {
+        use Power::*;
+        let dir = tempfile::tempdir().unwrap();
+        for (power, loss, expected) in [
+            (LowBattery, None, 2),
+            (OnBattery, None, 1),
+            (Unknown, None, 1),
+            (Unknown, Some(30), 2),
+            (Online, Some(30), 1),
+        ] {
+            let mut config = example();
+            config.shutdown.dry_run = false;
+            config.shutdown.force = true;
+            config.shutdown.contact_loss_seconds = loss;
+            let live = Mutex::new(Live::default());
+            let mut rule = Rule::default();
+            let mut calls = 0;
+            for t in (0..=125).step_by(5) {
+                let reading = sample(if t == 0 { LowBattery } else { power });
+                rule.apply(
+                    &config,
+                    dir.path(),
+                    &live,
+                    reading,
+                    SystemTime::now(),
+                    || async {
+                        calls += 1;
+                        Ok(())
+                    },
+                )
+                .await;
+                assert_eq!(calls, if t < 120 { 1 } else { expected });
+                sleep(Duration::from_secs(5)).await;
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -737,7 +874,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepted_unforced_requests_only_repeat_on_escalation() {
+    async fn only_unforced_escalation_can_repeat_an_accepted_request_immediately() {
         use Power::*;
         let mut config = example();
         config.shutdown.dry_run = false;
@@ -835,7 +972,7 @@ mod tests {
                     .action,
                 Action::Shutdown
             );
-            rule.sent = Some(Urgency::from(power));
+            rule.sent = Some((Urgency::from(power), now + Duration::from_secs(120)));
             rule.evaluate(m, &Sample::default(), now);
             assert_eq!(rule.evaluate(m, &sample, now).action, Action::Sent);
             rule.evaluate(
