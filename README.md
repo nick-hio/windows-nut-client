@@ -61,6 +61,8 @@ try {
 $power
 ```
 
+If you use .NET `File.ReadAllText`, Windows can report a sharing violation (error 32) while the agent replaces the file. Wait 25 ms and retry once. If the retry fails, treat the state as unknown.
+
 | Field | Meaning |
 | --- | --- |
 | `power` | `online`, `on_battery`, `low_battery`, `forced_shutdown` or `unknown` |
