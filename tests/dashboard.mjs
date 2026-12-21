@@ -16,32 +16,41 @@ function dashboard() {
       style: {}, classList: { toggle() {} }, add() {}, open: false,
       showModal() { this.open = true; },
       close() { this.open = false; },
-      replaceChildren() { this.firstChild = null; },
-      append(child) { this.firstChild = child; },
+      children: [],
+      replaceChildren() { this.firstChild = null; this.children = []; },
+      append(child) { this.firstChild ??= child; this.children.push(child); },
+      querySelectorAll() { return this.children.map((child) => child.input ?? child); },
     };
   }
   let poll, tick, now = 0;
-  const replies = [];
+  const replies = [], writes = [];
   runInNewContext(read("app.js"), {
     document: {
       getElementById: (id) => ui[id],
-      createElement: () => ({ setAttribute() {} }),
+      createElement: () => ({
+        setAttribute() {},
+        append(input) { this.input = input; },
+        prepend(input) { this.input = input; },
+        get valueAsNumber() { return Number(this.value); },
+      }),
     },
     Option: function () {},
     AbortSignal,
     performance: { now: () => now },
+    Date: { now: () => now },
     setTimeout(fn) { poll = fn; },
     clearTimeout() { poll = undefined; },
     setInterval(fn) { tick = fn; },
     clearInterval() { tick = undefined; },
-    async fetch() {
+    async fetch(path, options) {
+      if (options.body) writes.push(JSON.parse(options.body));
       const data = await replies.shift();
       if (!data) throw Error("Disconnected");
       return { ok: true, json: () => data };
     },
   });
   return {
-    ui, replies,
+    ui, replies, writes,
     login(data = dry) {
       ui.token.value = "test";
       replies.push(data);
@@ -95,4 +104,55 @@ test("the countdown advances between polls and waits for confirmation", async ()
   app.ui.timezone.onchange();
   app.advance(500);
   assert.equal(app.ui.action.textContent, "Awaiting next poll");
+});
+
+test("countdown excludes server processing but includes time in transit", async () => {
+  const app = dashboard();
+  const login = app.login({ ...dry, action: "pending", remaining_seconds: 8, generated_at_ms: 5000 });
+  app.advance(6000);
+  await login;
+  assert.equal(app.ui.action.textContent, "Pending · 7s");
+  app.advance(7000);
+  assert.equal(app.ui.action.textContent, "Awaiting next poll");
+});
+
+test("a save completed during disconnect retires the saved draft", async () => {
+  for (const reconnectFirst of [false, true]) {
+    const app = dashboard();
+    await app.login();
+    app.replies.push(config);
+    await app.ui.settings.onclick();
+    let release;
+    app.replies.push(new Promise((resolve) => { release = resolve; }));
+    const save = app.ui.edit.onsubmit(submit);
+    await app.poll();
+    const live = { ...dry, dry_run: false };
+    if (reconnectFirst) {
+      await app.login();
+      app.replies.push(live);
+    }
+    release(config);
+    await save;
+    if (!reconnectFirst) await app.login(live);
+    assert.equal(app.ui.editor.open, false);
+    assert.equal(app.ui.mode.textContent, "Live");
+  }
+});
+
+test("rule editing keeps disabled limits null and enforces the contact-loss minimum", async () => {
+  const app = dashboard();
+  await app.login();
+  const settings = { ...config, config: { poll_seconds: 5, shutdown: {
+    dry_run: true, force: false, battery_below: 20, delay_seconds: 30,
+  } } };
+  app.replies.push(settings, config, dry);
+  await app.ui.rules.onclick();
+  const inputs = Object.fromEntries(app.ui.fields.querySelectorAll().map((i) => [i.name, i]));
+  assert.equal(inputs.contact_loss_seconds.min, 10);
+  assert.equal(inputs.delay_seconds.required, true);
+  inputs.battery_below.value = "24";
+  await app.ui.edit.onsubmit(submit);
+  assert.equal(app.writes[0].config.shutdown.battery_below, 24);
+  assert.equal(app.writes[0].config.shutdown.contact_loss_seconds, null);
+  assert.equal(app.writes[0].config.shutdown.force, false);
 });

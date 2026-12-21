@@ -33,7 +33,7 @@ To remove the boot task, run `Stop-ScheduledTask WindowsNUTMonitor` then `Unregi
 
 ## Read UPS power from another app
 
-Any local process can call `GET http://127.0.0.1:8080/api/power` without credentials. The server listens only on IPv4 loopback. Reads return the cached sample without polling NUT. Keep this route off remote proxies. Dashboard status and configuration still require the admin token.
+Any local process can call `GET http://127.0.0.1:8080/api/power` without credentials. The server listens only on IPv4 loopback and accepts HTTP host names `127.0.0.1` and `localhost`. Reads return the cached sample without polling NUT. Keep this route off remote proxies. Dashboard status and configuration still require the admin token.
 
 ```powershell
 try {

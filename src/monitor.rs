@@ -20,6 +20,7 @@ pub enum Action {
     #[default]
     Idle,
     Pending,
+    AwaitingMetric,
     DryRun,
     Shutdown,
     Sent,
@@ -53,13 +54,23 @@ impl From<Power> for Urgency {
 struct Request {
     level: Urgency,
     acquired: SystemTime,
+    observed: Instant,
+}
+
+struct Countdown {
+    start: Instant,
+    confirmed: Instant,
+    charge: bool,
+    runtime: bool,
+    waiting: bool,
 }
 
 #[derive(Default)]
 struct Rule {
     since: Option<Instant>,
     last_battery: Option<Instant>,
-    pending: Option<Instant>,
+    pending: Option<Countdown>,
+    missed_poll: bool,
     sent: Option<(Urgency, Instant)>,
     retry: Option<(Urgency, Instant)>,
     queued: Option<Request>,
@@ -70,6 +81,7 @@ impl Rule {
         self.since = None;
         self.pending = None;
         self.last_battery = None;
+        self.missed_poll = false;
         self.queued = None;
     }
 
@@ -80,6 +92,8 @@ impl Rule {
         if self.sent.is_some_and(|(_, until)| now >= until) {
             self.sent = None;
         }
+        let previous_miss = self.missed_poll;
+        self.missed_poll = state.power == Power::Unknown;
         match state.power {
             Power::Online | Power::Calibrating => {
                 if state.mains_restored() {
@@ -98,12 +112,15 @@ impl Rule {
                 if self.sent.is_some() {
                     return Decision::action(Sent);
                 }
-                return self.request(
-                    rules,
-                    Urgency::Normal,
-                    now,
-                    limit as f64 - now.duration_since(last).as_secs_f64(),
-                );
+                let left = limit as f64 - now.duration_since(last).as_secs_f64();
+                // One slow request can exceed a short configured limit.
+                if !previous_miss && left <= 0.0 {
+                    return Decision {
+                        action: Pending,
+                        remaining_seconds: Some(0.0),
+                    };
+                }
+                return self.request(rules, Urgency::Normal, now, left);
             }
             Power::OnBattery | Power::LowBattery | Power::ForcedShutdown => {
                 self.last_battery = Some(now);
@@ -111,19 +128,38 @@ impl Rule {
         }
         let level = Urgency::from(state.power);
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
-        let triggered = rules.on_battery_seconds.is_some_and(|s| elapsed >= s)
-            || rules
-                .battery_below
-                .zip(state.battery_percent)
-                .is_some_and(|(n, v)| v <= f64::from(n))
-            || rules
-                .runtime_below_seconds
-                .zip(state.runtime_seconds)
-                .is_some_and(|(n, v)| v <= n as f64);
-        if triggered {
-            self.pending.get_or_insert(now);
-        } else {
-            self.pending = None;
+        let charge = rules
+            .battery_below
+            .zip(state.battery_percent)
+            .is_some_and(|(n, v)| v <= f64::from(n));
+        let runtime = rules
+            .runtime_below_seconds
+            .zip(state.runtime_seconds)
+            .is_some_and(|(n, v)| v <= n as f64);
+        if charge || runtime || rules.on_battery_seconds.is_some_and(|s| elapsed >= s) {
+            // All ordinary triggers share one delay. After a partial reading,
+            // only a returning trigger may resume the interrupted countdown.
+            let start = self
+                .pending
+                .as_ref()
+                .filter(|p| !p.waiting || (p.charge && charge) || (p.runtime && runtime))
+                .map_or(now, |p| p.start);
+            self.pending = Some(Countdown {
+                start,
+                confirmed: now,
+                charge,
+                runtime,
+                waiting: false,
+            });
+        } else if let Some(pending) = &mut self.pending {
+            // Missing data is distinct from an explicit recovery. Track only
+            // the metrics that qualified before they disappeared.
+            pending.charge &= state.battery_percent.is_none();
+            pending.runtime &= state.runtime_seconds.is_none();
+            pending.waiting = true;
+            if !pending.charge && !pending.runtime {
+                self.pending = None;
+            }
         }
         if self
             .sent
@@ -134,10 +170,13 @@ impl Rule {
         if level != Urgency::Normal {
             return self.request(rules, level, now, 0.0);
         }
-        let Some(start) = self.pending else {
+        let Some(pending) = &self.pending else {
             return Decision::default();
         };
-        let left = rules.delay_seconds as f64 - now.duration_since(start).as_secs_f64();
+        if pending.waiting {
+            return Decision::action(AwaitingMetric);
+        }
+        let left = rules.delay_seconds as f64 - now.duration_since(pending.start).as_secs_f64();
         self.request(rules, level, now, left)
     }
 
@@ -227,14 +266,18 @@ pub struct Live {
     observed: Option<Instant>,
 }
 
-fn fresh(at: SystemTime, config: &Config) -> bool {
-    at.elapsed()
-        .is_ok_and(|age| age <= Duration::from_secs(config.poll_seconds + 8))
+fn fresh(at: SystemTime, observed: Instant, config: &Config) -> bool {
+    let limit = Duration::from_secs(config.poll_seconds + 8);
+    // Wall time catches sleep on clocks that pause during suspend. Monotonic
+    // time prevents a clock correction from extending a sample's lifetime.
+    observed.elapsed() <= limit && at.elapsed().is_ok_and(|age| age <= limit)
 }
 
 impl Live {
     fn fresh(&self, config: &Config) -> bool {
-        self.checked.is_some_and(|at| fresh(at, config))
+        self.checked
+            .zip(self.observed)
+            .is_some_and(|(at, observed)| fresh(at, observed, config))
     }
 
     pub fn current(&self, config: &Config) -> Sample {
@@ -350,7 +393,7 @@ async fn attempt<F: Future<Output = CommandResult>>(
     request: Request,
     send: impl FnOnce() -> F,
 ) -> Option<(Urgency, CommandResult)> {
-    if !live.lock().unwrap().fresh(config) || !fresh(request.acquired, config) {
+    if !live.lock().unwrap().fresh(config) || !fresh(request.acquired, request.observed, config) {
         return None;
     }
     let result = timeout(COMMAND_TIMEOUT, send())
@@ -373,11 +416,11 @@ impl Rule {
             Ok(sample) => (sample, None),
             Err(err) => (Sample::default(), Some(err)),
         };
+        let now = Instant::now();
         let mut state = live.lock().unwrap();
         // Bridge intermittent outages for one minute or three slow poll
         // intervals, whichever is longer. Never extend telemetry freshness.
         // Contact loss has its own timer based on the last confirmed outage.
-        let now = Instant::now();
         let continuity = Duration::from_secs(60.max(3 * (config.poll_seconds + 8)));
         // A late poll or wall-clock adjustment can invalidate the old
         // reading without ending a confirmed outage. A long pause in
@@ -397,7 +440,14 @@ impl Rule {
             self.since = None;
             self.pending = None;
         }
-        if !fresh(acquired, config) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| now.duration_since(p.confirmed) > continuity)
+        {
+            self.pending = None;
+        }
+        if !fresh(acquired, now, config) {
             state.checked = None;
             self.queued = None;
             return None;
@@ -409,6 +459,7 @@ impl Rule {
         let request = Request {
             level: Urgency::from(sample.power),
             acquired,
+            observed: now,
         };
         if running {
             // Preserve a brief urgent signal across failed polls. A newer
@@ -471,7 +522,7 @@ impl Rule {
         let next = self
             .queued
             .take()
-            .filter(|r| escalate && r.level > level && fresh(r.acquired, config));
+            .filter(|r| escalate && r.level > level && fresh(r.acquired, r.observed, config));
         if next.is_some() {
             state.decision = Decision::action(Action::Shutdown);
             log::record(dir, "Retrying shutdown after UPS escalation");
@@ -481,807 +532,4 @@ impl Rule {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::parse;
-
-    fn example() -> Config {
-        parse(include_str!("../config.example.yaml"), &Secrets::test()).unwrap()
-    }
-
-    // Single-step the same evaluation, dispatch guard and completion paths
-    // used by drive. Only the supplied mock can execute.
-    impl Rule {
-        async fn apply<F: Future<Output = CommandResult>>(
-            &mut self,
-            config: &Config,
-            dir: &Path,
-            live: &Mutex<Live>,
-            reading: Reading,
-            acquired: SystemTime,
-            send: impl FnOnce() -> F,
-        ) {
-            if let Some(request) = self.observe(config, dir, live, reading, acquired, false) {
-                let (level, result) = attempt(config, live, request, send).await.unwrap();
-                self.finish(config, dir, live, level, result);
-            }
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn one_failed_poll_preserves_both_ordinary_timers_at_all_poll_intervals() {
-        let dir = tempfile::tempdir().unwrap();
-        for (poll, timeout) in [(5, 5), (10, 0), (60, 0)] {
-            for use_delay in [true, false] {
-                let mut config = example();
-                config.poll_seconds = poll;
-                config.shutdown.dry_run = false;
-                let gap = poll * 2 + timeout;
-                config.shutdown.on_battery_seconds = Some(if use_delay { 0 } else { gap });
-                config.shutdown.delay_seconds = if use_delay { gap } else { 0 };
-                let live = Mutex::new(Live::default());
-                let mut rule = Rule::default();
-                for (elapsed, reading, expected) in [
-                    (0, sample(Power::OnBattery), false),
-                    (poll + timeout, Err("missing".into()), false),
-                    (poll, sample(Power::OnBattery), true),
-                ] {
-                    // Tokio time drives the rules. Age the wall-clock check
-                    // separately to model the real interval between attempts.
-                    let duration = Duration::from_secs(elapsed);
-                    if elapsed != 0 {
-                        sleep(duration).await;
-                        live.lock().unwrap().checked = Some(SystemTime::now() - duration);
-                    }
-                    let launch = rule.observe(
-                        &config,
-                        dir.path(),
-                        &live,
-                        reading,
-                        SystemTime::now(),
-                        false,
-                    );
-                    assert_eq!(launch.is_some(), expected, "poll={poll}, delay={use_delay}");
-                }
-            }
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn higher_urgency_bypasses_failure_backoff_once_per_level() {
-        use Power::*;
-        let mut config = example();
-        config.shutdown.dry_run = false;
-        config.shutdown.on_battery_seconds = Some(0);
-        config.shutdown.delay_seconds = 0;
-        let dir = tempfile::tempdir().unwrap();
-        let live = Mutex::new(Live::default());
-        let mut rule = Rule::default();
-        let mut calls = 0;
-        for (power, expected) in [
-            (OnBattery, 1),
-            (OnBattery, 1),
-            (LowBattery, 2),
-            (LowBattery, 2),
-            (OnBattery, 2),
-            (ForcedShutdown, 3),
-            (ForcedShutdown, 3),
-        ] {
-            sleep(Duration::from_secs(1)).await;
-            rule.apply(
-                &config,
-                dir.path(),
-                &live,
-                sample(power),
-                SystemTime::now(),
-                || async {
-                    calls += 1;
-                    Err("failed".into())
-                },
-            )
-            .await;
-            assert_eq!(calls, expected);
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn in_flight_escalation_respects_recovery_calibration_and_force() {
-        use Power::*;
-        use std::cell::Cell;
-        let dir = tempfile::tempdir().unwrap();
-        for (after, force, fail, expected) in [
-            (Unknown, false, false, 2),
-            (Unknown, true, true, 2),
-            (Unknown, true, false, 1),
-            (Online, false, false, 1),
-            (Calibrating, false, false, 1),
-            (OnBattery, false, false, 1),
-        ] {
-            let mut config = example();
-            config.poll_seconds = 1;
-            config.shutdown.dry_run = false;
-            config.shutdown.force = force;
-            config.shutdown.on_battery_seconds = Some(0);
-            config.shutdown.delay_seconds = 0;
-            let live = Mutex::new(Live::default());
-            let calls = Cell::new(0);
-            let mut samples = [OnBattery, ForcedShutdown, after].into_iter();
-            let poll = || std::future::ready(sample(samples.next().unwrap_or(after)));
-            let send = || async {
-                calls.set(calls.get() + 1);
-                sleep(Duration::from_millis(2500)).await;
-                if fail { Err("failed".into()) } else { Ok(()) }
-            };
-            let worker = drive(&config, dir.path(), &live, poll, send);
-            assert!(timeout(Duration::from_secs(6), worker).await.is_err());
-            assert_eq!(
-                calls.get(),
-                expected,
-                "after={after:?}, force={force}, fail={fail}"
-            );
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn retries_after_command_and_nut_timeouts_without_pausing_polls() {
-        use std::cell::Cell;
-        let mut config = example();
-        config.shutdown.dry_run = false;
-        config.shutdown.contact_loss_seconds = Some(15);
-        let live = Mutex::new(Live::default());
-        let dir = tempfile::tempdir().unwrap();
-        let polls = Cell::new(0);
-        let calls = Cell::new(0);
-        let poll = || async {
-            polls.set(polls.get() + 1);
-            if polls.get() == 1 {
-                return sample(Power::OnBattery);
-            }
-            sleep(Duration::from_secs(5)).await;
-            Err("NUT timed out".into())
-        };
-        let send = || async {
-            calls.set(calls.get() + 1);
-            if calls.get() == 1 {
-                std::future::pending::<()>().await;
-            }
-            Ok(())
-        };
-        // Samples at 0,10,20,... Shutdown at 20 times out at 27. First
-        // eligible fresh failed poll after the 30s retry delay is at 60.
-        let worker = drive(&config, dir.path(), &live, poll, send);
-        tokio::pin!(worker);
-        assert!(timeout(Duration::from_secs(58), &mut worker).await.is_err());
-        assert_eq!(polls.get(), 7);
-        assert_eq!(calls.get(), 1);
-        assert_eq!(live.lock().unwrap().decision.action, Action::LocalError);
-        assert!(timeout(Duration::from_secs(5), &mut worker).await.is_err());
-        assert_eq!(calls.get(), 2);
-        assert_eq!(live.lock().unwrap().decision.action, Action::Sent);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn brief_misses_do_not_starve_a_countdown_but_expired_data_cannot_finish_it() {
-        let mut config = example();
-        config.shutdown.dry_run = false;
-        config.shutdown.delay_seconds = 20;
-        let dir = tempfile::tempdir().unwrap();
-        let live = Mutex::new(Live::default());
-        let mut rule = Rule::default();
-        let battery = || {
-            Ok(Sample {
-                power: Power::OnBattery,
-                battery_percent: Some(5.),
-                ..Default::default()
-            })
-        };
-        for second in (0..=20).step_by(5) {
-            if second > 0 {
-                sleep(Duration::from_secs(5)).await;
-            }
-            let reading = if second % 10 == 5 {
-                Err("stale".into())
-            } else {
-                battery()
-            };
-            let launch = rule.observe(
-                &config,
-                dir.path(),
-                &live,
-                reading,
-                SystemTime::now(),
-                false,
-            );
-            assert_eq!(launch.is_some(), second == 20);
-        }
-        for _ in 0..12 {
-            sleep(Duration::from_secs(5)).await;
-            assert!(
-                rule.observe(
-                    &config,
-                    dir.path(),
-                    &live,
-                    Err("stale".into()),
-                    SystemTime::now(),
-                    false
-                )
-                .is_none()
-            );
-        }
-        sleep(Duration::from_secs(5)).await;
-        assert!(
-            rule.observe(
-                &config,
-                dir.path(),
-                &live,
-                battery(),
-                SystemTime::now(),
-                false
-            )
-            .is_none()
-        );
-        assert_eq!(live.lock().unwrap().decision.action, Action::Pending);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn repeating_timeouts_require_confirmation_without_starving_countdowns() {
-        use std::cell::Cell;
-        let dir = tempfile::tempdir().unwrap();
-        for (good, missed, loss, expected) in [
-            (1, 1, None, 60),
-            (1, 2, None, 75),
-            (1, 2, Some(30), 75),
-            (3, 2, Some(30), 70),
-        ] {
-            let mut config = example();
-            config.shutdown.dry_run = false;
-            config.shutdown.contact_loss_seconds = loss;
-            let live = Mutex::new(Live::default());
-            let count = Cell::new(0);
-            let start = Instant::now();
-            let poll = || async {
-                let valid = count.get() % (good + missed) < good;
-                count.set(count.get() + 1);
-                if valid {
-                    Ok(Sample {
-                        power: Power::OnBattery,
-                        battery_percent: Some(5.),
-                        ..Default::default()
-                    })
-                } else {
-                    sleep(Duration::from_secs(5)).await;
-                    Err("timeout".into())
-                }
-            };
-            let sent = Cell::new(None);
-            let send = || async {
-                assert_eq!(live.lock().unwrap().sample.power, Power::OnBattery);
-                assert!(sent.replace(Some(start.elapsed().as_secs())).is_none());
-                Ok(())
-            };
-            let worker = drive(&config, dir.path(), &live, poll, send);
-            assert!(timeout(Duration::from_secs(100), worker).await.is_err());
-            assert_eq!(sent.get(), Some(expected));
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn first_urgent_failure_starts_the_ordinary_timer_and_keeps_error_visible() {
-        let mut config = example();
-        config.shutdown.dry_run = false;
-        config.shutdown.delay_seconds = 31;
-        config.poll_seconds = 4;
-        let live = Mutex::new(Live::default());
-        let dir = tempfile::tempdir().unwrap();
-        let mut rule = Rule::default();
-        let mut calls = 0;
-        for t in (0..=32).step_by(4) {
-            let power = if t == 0 {
-                Power::LowBattery
-            } else {
-                Power::OnBattery
-            };
-            let reading = Sample {
-                power,
-                battery_percent: Some(10.),
-                ..Default::default()
-            };
-            rule.apply(
-                &config,
-                dir.path(),
-                &live,
-                Ok(reading),
-                SystemTime::now(),
-                || async {
-                    calls += 1;
-                    if calls == 1 {
-                        Err("blocked".into())
-                    } else {
-                        Ok(())
-                    }
-                },
-            )
-            .await;
-            assert_eq!(calls, if t == 32 { 2 } else { 1 });
-            assert_eq!(live.lock().unwrap().shutdown_error.is_some(), t < 32);
-            sleep(Duration::from_secs(4)).await;
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn accepted_requests_repeat_only_while_still_eligible() {
-        use Power::*;
-        let dir = tempfile::tempdir().unwrap();
-        for (power, loss, expected) in [
-            (LowBattery, None, 2),
-            (OnBattery, None, 1),
-            (Unknown, None, 1),
-            (Unknown, Some(30), 2),
-            (Online, Some(30), 1),
-        ] {
-            let mut config = example();
-            config.shutdown.dry_run = false;
-            config.shutdown.force = true;
-            config.shutdown.contact_loss_seconds = loss;
-            let live = Mutex::new(Live::default());
-            let mut rule = Rule::default();
-            let mut calls = 0;
-            for t in (0..=125).step_by(5) {
-                let reading = sample(if t == 0 { LowBattery } else { power });
-                rule.apply(
-                    &config,
-                    dir.path(),
-                    &live,
-                    reading,
-                    SystemTime::now(),
-                    || async {
-                        calls += 1;
-                        Ok(())
-                    },
-                )
-                .await;
-                assert_eq!(calls, if t < 120 { 1 } else { expected });
-                sleep(Duration::from_secs(5)).await;
-            }
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn urgent_failure_keeps_active_normal_delay() {
-        let mut config = example();
-        config.shutdown.dry_run = false;
-        let live = Mutex::new(Live::default());
-        let dir = tempfile::tempdir().unwrap();
-        let mut rule = Rule::default();
-        let mut calls = 0;
-        for seconds in (0..=85).step_by(5) {
-            if seconds > 0 {
-                sleep(Duration::from_secs(5)).await;
-            }
-            let power = if seconds == 55 {
-                Power::LowBattery
-            } else {
-                Power::OnBattery
-            };
-            let mut reading = sample(power).unwrap();
-            reading.battery_percent = Some(10.);
-            rule.apply(
-                &config,
-                dir.path(),
-                &live,
-                Ok(reading),
-                SystemTime::now(),
-                || async {
-                    calls += 1;
-                    if calls == 1 {
-                        Err("blocked".into())
-                    } else {
-                        Ok(())
-                    }
-                },
-            )
-            .await;
-        }
-        assert_eq!(calls, 2);
-        assert_eq!(live.lock().unwrap().decision.action, Action::Sent);
-    }
-
-    #[tokio::test]
-    async fn only_unforced_escalation_can_repeat_an_accepted_request_immediately() {
-        use Power::*;
-        let mut config = example();
-        config.shutdown.dry_run = false;
-        config.shutdown.delay_seconds = 0;
-        config.shutdown.on_battery_seconds = Some(0);
-        let dir = tempfile::tempdir().unwrap();
-        for force in [false, true] {
-            config.shutdown.force = force;
-            let live = Mutex::new(Live::default());
-            let mut rule = Rule::default();
-            let mut calls = 0;
-            for power in [
-                OnBattery,
-                OnBattery,
-                LowBattery,
-                OnBattery,
-                LowBattery,
-                ForcedShutdown,
-                ForcedShutdown,
-            ] {
-                rule.apply(
-                    &config,
-                    dir.path(),
-                    &live,
-                    sample(power),
-                    SystemTime::now(),
-                    || async {
-                        calls += 1;
-                        Ok(())
-                    },
-                )
-                .await;
-            }
-            assert_eq!(calls, if force { 1 } else { 3 });
-        }
-    }
-
-    #[test]
-    fn normal_thresholds_need_fresh_confirmation_after_a_missed_poll() {
-        let mut config = example();
-        let m = &mut config.shutdown;
-        m.on_battery_seconds = Some(10);
-        m.delay_seconds = 5;
-        m.dry_run = false;
-        let mut rule = Rule::default();
-        let start = Instant::now();
-        let mut check = |seconds, power, charge, runtime| {
-            rule.evaluate(
-                m,
-                &Sample {
-                    power,
-                    battery_percent: charge,
-                    runtime_seconds: runtime,
-                    ..Default::default()
-                },
-                start + Duration::from_secs(seconds),
-            )
-        };
-        use Action::*;
-        use Power::*;
-        assert_eq!(check(0, OnBattery, None, None).action, Idle);
-        assert_eq!(
-            check(10, OnBattery, None, None).remaining_seconds,
-            Some(5.0)
-        );
-        assert_eq!(check(11, Unknown, None, None).action, Idle);
-        assert_eq!(check(15, OnBattery, None, None).action, Shutdown);
-        assert_eq!(check(15, Online, None, None).action, Idle);
-        assert_eq!(check(16, OnBattery, Some(25.0), None).action, Pending);
-        assert_eq!(check(17, Online, None, None).action, Idle);
-        assert_eq!(check(21, OnBattery, None, Some(300.0)).action, Pending);
-        assert_eq!(check(26, OnBattery, None, Some(299.0)).action, Shutdown);
-        assert_eq!(check(27, Unknown, None, None).action, Idle);
-    }
-
-    #[test]
-    fn urgent_dry_run_retry_and_latch() {
-        let mut config = example();
-        let m = &mut config.shutdown;
-        let now = Instant::now();
-        let mut rule = Rule::default();
-        for power in [Power::ForcedShutdown, Power::LowBattery] {
-            let sample = Sample {
-                power,
-                ..Default::default()
-            };
-            m.dry_run = true;
-            assert_eq!(rule.evaluate(m, &sample, now).action, Action::DryRun);
-            m.dry_run = false;
-            assert_eq!(rule.evaluate(m, &sample, now).action, Action::Shutdown);
-            rule.retry = Some((Urgency::from(power), now + Duration::from_secs(30)));
-            assert_eq!(rule.evaluate(m, &sample, now).action, Action::LocalError);
-            assert_eq!(
-                rule.evaluate(m, &sample, now + Duration::from_secs(30))
-                    .action,
-                Action::Shutdown
-            );
-            rule.sent = Some((Urgency::from(power), now + Duration::from_secs(120)));
-            rule.evaluate(m, &Sample::default(), now);
-            assert_eq!(rule.evaluate(m, &sample, now).action, Action::Sent);
-            rule.evaluate(
-                m,
-                &Sample {
-                    power: Power::Online,
-                    ..Default::default()
-                },
-                now,
-            );
-        }
-    }
-
-    #[test]
-    fn stale_telemetry_cannot_request_shutdown() {
-        let live = Live {
-            checked: Some(SystemTime::now() - Duration::from_secs(14)),
-            sample: Sample {
-                power: Power::LowBattery,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let sample = live.current(&example());
-        assert_eq!(sample.power, Power::Unknown);
-        assert_eq!(live.decision(&example()).action, Action::Idle);
-    }
-
-    fn sample(power: Power) -> Reading {
-        Ok(Sample {
-            power,
-            ..Default::default()
-        })
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn only_live_rules_dispatch_and_success_latches_until_online() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = example();
-        let live = Mutex::new(Live::default());
-        let mut rule = Rule::default();
-        let mut calls = 0;
-        use Power::*;
-        for (seconds, power, dry_run, expected) in [
-            (0, LowBattery, true, Action::DryRun),
-            (1, LowBattery, false, Action::LocalError),
-            (29, LowBattery, false, Action::LocalError),
-            (1, LowBattery, false, Action::Sent),
-            (1, Unknown, false, Action::Idle),
-            (1, LowBattery, false, Action::Sent),
-            (1, Online, false, Action::Idle),
-            (1, ForcedShutdown, false, Action::Sent),
-        ] {
-            sleep(Duration::from_secs(seconds)).await;
-            config.shutdown.dry_run = dry_run;
-            rule.apply(
-                &config,
-                dir.path(),
-                &live,
-                sample(power),
-                SystemTime::now(),
-                || async {
-                    calls += 1;
-                    if calls == 1 {
-                        Err("simulated failure".into())
-                    } else {
-                        Ok(())
-                    }
-                },
-            )
-            .await;
-            assert_eq!(live.lock().unwrap().decision.action, expected);
-        }
-        assert_eq!(calls, 3);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn hung_command_times_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = example();
-        config.shutdown.dry_run = false;
-        let live = Mutex::new(Live::default());
-        let start = Instant::now();
-        Rule::default()
-            .apply(
-                &config,
-                dir.path(),
-                &live,
-                sample(Power::ForcedShutdown),
-                SystemTime::now(),
-                std::future::pending,
-            )
-            .await;
-        assert!(start.elapsed() >= COMMAND_TIMEOUT);
-        assert_eq!(live.lock().unwrap().decision.action, Action::LocalError);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn long_polling_gap_breaks_both_countdowns() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = example();
-        config.shutdown.on_battery_seconds = Some(1);
-        config.shutdown.delay_seconds = 3;
-        config.shutdown.dry_run = false;
-        let live = Mutex::new(Live::default());
-        let mut rule = Rule::default();
-        for (seconds, expected) in [(0, Action::Idle), (2, Action::Pending), (61, Action::Idle)] {
-            sleep(Duration::from_secs(seconds)).await;
-            rule.apply(
-                &config,
-                dir.path(),
-                &live,
-                sample(Power::OnBattery),
-                SystemTime::now(),
-                || async { panic!() },
-            )
-            .await;
-            assert_eq!(live.lock().unwrap().decision.action, expected);
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn loss_uses_monotonic_poll_continuity_independent_of_sample_freshness() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = example();
-        config.shutdown.contact_loss_seconds = Some(30);
-        config.shutdown.dry_run = false;
-        for gap in [14, 61] {
-            let mut rule = Rule::default();
-            let live = Mutex::new(Live::default());
-            let mut count = 0;
-            for (seconds, reading) in [
-                (0, sample(Power::OnBattery)),
-                (gap, Err("timed out".into())),
-                (10, Err("timed out".into())),
-                (6, Err("timed out".into())),
-            ] {
-                sleep(Duration::from_secs(seconds)).await;
-                // Prior wall time can look stale or be in the future.
-                let wall = SystemTime::now();
-                live.lock().unwrap().checked = Some(if seconds == 10 {
-                    wall + Duration::from_secs(60)
-                } else {
-                    wall - Duration::from_secs(14)
-                });
-                assert_eq!(live.lock().unwrap().current(&config).power, Power::Unknown);
-                rule.apply(&config, dir.path(), &live, reading, wall, || async {
-                    count += 1;
-                    Ok(())
-                })
-                .await;
-                assert_eq!(count, usize::from(seconds == 6 && gap == 14));
-            }
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dashboard_countdown_expires_without_dispatching_on_cached_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = example();
-        config.poll_seconds = 8;
-        config.shutdown.dry_run = false;
-        config.shutdown.delay_seconds = 8;
-        config.shutdown.on_battery_seconds = Some(0);
-        let live = Mutex::new(Live::default());
-        let request = Rule::default().observe(
-            &config,
-            dir.path(),
-            &live,
-            sample(Power::OnBattery),
-            SystemTime::now(),
-            false,
-        );
-        assert!(request.is_none());
-        for (elapsed, expected) in [(0, 8.0), (7500, 0.5), (1000, 0.0)] {
-            sleep(Duration::from_millis(elapsed)).await;
-            let decision = live.lock().unwrap().decision(&config);
-            assert_eq!(decision.action, Action::Pending);
-            assert_eq!(decision.remaining_seconds, Some(expected));
-        }
-    }
-
-    #[test]
-    fn loss_requires_a_confirmed_outage_and_explicit_policy() {
-        use Action::*;
-        use Power::*;
-        let mut config = example();
-        let m = &mut config.shutdown;
-        let start = Instant::now();
-        for (initial, limit, dry, expected) in [
-            (OnBattery, None, false, Idle),
-            (Online, Some(15), false, Idle),
-            (Calibrating, Some(15), false, Idle),
-            (Unknown, Some(15), false, Idle),
-            (OnBattery, Some(15), false, Shutdown),
-            (LowBattery, Some(15), true, DryRun),
-            (ForcedShutdown, Some(15), true, DryRun),
-        ] {
-            let mut rule = Rule::default();
-            m.contact_loss_seconds = limit;
-            m.dry_run = dry;
-            rule.evaluate(m, &sample(initial).unwrap(), start);
-            for t in [5, 10, 15] {
-                let result = rule.evaluate(m, &Sample::default(), start + Duration::from_secs(t));
-                let action = if expected == Idle || t == 15 {
-                    expected
-                } else {
-                    Pending
-                };
-                assert_eq!(result.action, action, "{initial:?} at {t}");
-            }
-            rule.evaluate(m, &sample(Online).unwrap(), start + Duration::from_secs(20));
-            assert_eq!(
-                rule.evaluate(m, &Sample::default(), start + Duration::from_secs(40))
-                    .action,
-                Idle
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn pause_before_dispatch_discards_decision() {
-        let mut config = example();
-        config.shutdown.dry_run = false;
-        let mut rule = Rule::default();
-        let sample = sample(Power::LowBattery).unwrap();
-        let decision = rule.evaluate(&config.shutdown, &sample, Instant::now());
-        assert_eq!(decision.action, Action::Shutdown);
-        let live = Mutex::new(Live {
-            sample,
-            decision,
-            checked: Some(SystemTime::now() - Duration::from_secs(30)),
-            ..Default::default()
-        });
-        let result = attempt(
-            &config,
-            &live,
-            Request {
-                level: Urgency::LowBattery,
-                acquired: SystemTime::now(),
-            },
-            || async { panic!("expired shutdown") },
-        )
-        .await;
-        assert!(result.is_none());
-        assert_eq!(live.lock().unwrap().decision(&config).action, Action::Idle);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn cleared_threshold_restarts_normal_delay() {
-        let mut config = example();
-        config.shutdown.dry_run = false;
-        config.shutdown.delay_seconds = 5;
-        let mut rule = Rule::default();
-        let live = Mutex::new(Live::default());
-        let dir = tempfile::tempdir().unwrap();
-        let mut calls = 0;
-        for (elapsed, battery, action) in [
-            (0, 20., Action::Pending),
-            (4, 40., Action::Idle),
-            (1, 20., Action::Pending),
-            (5, 20., Action::Sent),
-        ] {
-            sleep(Duration::from_secs(elapsed)).await;
-            let mut reading = sample(Power::OnBattery).unwrap();
-            reading.battery_percent = Some(battery);
-            rule.apply(
-                &config,
-                dir.path(),
-                &live,
-                Ok(reading),
-                SystemTime::now(),
-                || async {
-                    calls += 1;
-                    Ok(())
-                },
-            )
-            .await;
-            assert_eq!(live.lock().unwrap().decision.action, action);
-        }
-        assert_eq!(calls, 1);
-    }
-
-    #[test]
-    fn shutdown_command_can_only_target_this_pc() {
-        let system = Path::new("System32");
-        let forced = command(system, true);
-        assert_eq!(
-            forced.as_std().get_args().collect::<Vec<_>>(),
-            ["/s", "/t", "0", "/f"]
-        );
-        let cmd = command(system, false);
-        assert_eq!(cmd.as_std().get_program(), system.join("shutdown.exe"));
-        assert_eq!(
-            cmd.as_std().get_args().collect::<Vec<_>>(),
-            ["/s", "/t", "0"]
-        );
-    }
-}
+mod tests;

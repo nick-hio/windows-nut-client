@@ -9,7 +9,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, Response},
+    response::{Html, IntoResponse, Response},
     routing::get,
 };
 use clap::Parser;
@@ -116,7 +116,7 @@ async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     Ok(Json(json!({
         "state":sample, "nut_error":live.error, "host":nut.host, "ups":nut.ups,
         "dry_run":server.config.shutdown.dry_run, "force":server.config.shutdown.force,
-        "action":decision.action,
+        "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
         "remaining_seconds":decision.remaining_seconds,"shutdown_error":live.shutdown_error
     })))
 }
@@ -181,6 +181,23 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
 }
 
 async fn headers(req: axum::extract::Request, next: Next) -> Response {
+    // Only the loopback dashboard and local clients should be able to
+    // address this listener, even if a different name resolves to loopback.
+    let local = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| {
+            let host = match value.split_once(':') {
+                Some((name, port)) if port.parse::<u16>().is_ok() => name,
+                Some(_) => return false,
+                None => value,
+            };
+            host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
+        });
+    if !local {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let mut response = next.run(req).await;
     let h = response.headers_mut();
     h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());

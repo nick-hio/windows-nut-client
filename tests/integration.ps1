@@ -50,12 +50,15 @@ function Expect-Http($Path, $Code, $Headers=@{}, $Body=$null) {
     if ($reply.StatusCode -ne $Code) { throw "$Path returned $($reply.StatusCode), expected $Code" }
 }
 
-function Wait-State([string]$Power, [string]$Action, [switch]$Live) {
+function Wait-State([string]$Power, [string]$Action, [switch]$Live, [switch]$RejectPending) {
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
         if ($client.HasExited) { throw 'Monitor stopped unexpectedly' }
         $status = Invoke-RestMethod "$base/api/status" -Headers $auth -TimeoutSec 2
         $public = Invoke-RestMethod "$base/api/power" -TimeoutSec 2
+        if ($RejectPending -and $status.state.power -eq $Power -and $status.action -eq 'pending') {
+            throw 'Ordinary countdown restarted'
+        }
         if ($status.state.power -eq $Power -and $status.action -eq $Action -and $public.power -eq $Power) {
             if ($status.dry_run -eq $Live.IsPresent -or $status.machines) { throw 'Unexpected shutdown mode' }
             if ($public.PSObject.Properties.Name -join ',' -ne 'power,status,sampled_at,battery_percent,runtime_seconds,load_percent') {
@@ -106,6 +109,8 @@ try {
     $second = Start-Process -FilePath $exe -ArgumentList "--record-shutdown --port 0" -NoNewWindow -PassThru
     if (!$second.WaitForExit(5000)) { $second.Kill(); throw 'Duplicate monitor started' }
     if (!$second.ExitCode) { throw 'Duplicate monitor returned success' }
+    Expect-Http power 400 @{Host="unrelated.invalid"}
+    Expect-Http power 200 @{Host="localhost:$port"}
     Expect-Http status 401
     Expect-Http config 401
     Expect-Http agent/desktop 404 $auth
@@ -167,10 +172,9 @@ try {
     Wait-State unknown idle -Live
     Start-Sleep -Milliseconds 2200
     Set-Sample OB
-    # The original delay has elapsed. A fresh reading must not restart it.
-    $confirmation = [Diagnostics.Stopwatch]::StartNew()
-    Wait-State on_battery sent -Live
-    if ($confirmation.Elapsed.TotalSeconds -ge 3) { throw 'Ordinary countdown restarted' }
+    # The next valid sample must confirm the elapsed countdown. A restarted
+    # delay would report Pending on that sample, even on a slow runner.
+    Wait-State on_battery sent -Live -RejectPending
     Set-Sample OB_LB
     Wait-State low_battery sent -Live
     Start-Sleep -Milliseconds 2200

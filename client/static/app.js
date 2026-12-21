@@ -39,6 +39,7 @@ const labels = {
   unknown: "Unknown",
   idle: "Idle",
   pending: "Pending",
+  awaiting_metric: "Awaiting UPS reading",
   shutdown: "Shutdown requested",
   dry_run: "Would shut down",
   sent: "Sent",
@@ -70,7 +71,13 @@ function show(data, requestedAt) {
   if (requestedAt !== undefined) {
     clearInterval(countdown);
     if (data.action === "pending") {
-      deadline = requestedAt + data.remaining_seconds * 1000;
+      // The monitor and browser run on this PC. Subtract only time since
+      // status generation, bounded by the round trip in case the clock moved.
+      const now = performance.now();
+      const age = Number.isFinite(data.generated_at_ms)
+        ? Math.min(now - requestedAt, Math.max(0, Date.now() - data.generated_at_ms))
+        : 0;
+      deadline = now + data.remaining_seconds * 1000 - age;
       countdown = setInterval(updateCountdown, 250);
     }
   }
@@ -224,12 +231,22 @@ $("edit").onsubmit = async (event) => {
     }
   } else body.yaml = $("fields").firstChild.value;
   $("save").disabled = true;
+  const inputs = $("fields").querySelectorAll("input, textarea");
+  for (const input of inputs) input.disabled = true;
   const current = session;
   const request = ++editorRequest;
   try {
     const saved = await api("config", body);
-    if (current !== session) return;
-    if (request === editorRequest) $("editor").close();
+    // A status request can disconnect while this save is committing.
+    // Retire only the draft that was actually saved, even across sign-in.
+    if (request === editorRequest) {
+      resumeEditor = false;
+      $("editor").close();
+    }
+    if (current !== session) {
+      if (lastStatus) await refresh();
+      return;
+    }
     // Apply the confirmed mode immediately. Discard pre-save telemetry
     // while the restarted monitor acquires its first sample.
     const { nut, shutdown } = saved.config;
@@ -238,6 +255,7 @@ $("edit").onsubmit = async (event) => {
   } catch (error) {
     if (current === session && request === editorRequest) $("problem").textContent = error.message;
   } finally {
+    for (const input of inputs) input.disabled = false;
     $("save").disabled = false;
   }
 };
