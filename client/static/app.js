@@ -167,6 +167,9 @@ $("logout").onclick = () => location.reload();
 $("settings").onclick = () => openEditor(false);
 $("rules").onclick = () => openEditor(true);
 $("cancel").onclick = $("close").onclick = () => $("editor").close();
+$("editor").oncancel = (event) => {
+  if ($("save").disabled) event.preventDefault();
+};
 async function openEditor(rulesOnly) {
   const current = session;
   const request = ++editorRequest;
@@ -225,6 +228,7 @@ async function openEditor(rulesOnly) {
 }
 $("edit").onsubmit = async (event) => {
   event.preventDefault();
+  if ($("save").disabled) return;
   const body = { revision: edit.revision };
   if (editingRules) {
     body.config = edit.config;
@@ -237,9 +241,11 @@ $("edit").onsubmit = async (event) => {
             : input.valueAsNumber;
     }
   } else body.yaml = $("fields").firstChild.value;
-  $("save").disabled = true;
-  const inputs = $("fields").querySelectorAll("input, textarea");
-  for (const input of inputs) input.disabled = true;
+  const controls = [
+    $("save"), $("cancel"), $("close"),
+    ...$("fields").querySelectorAll("input, textarea"),
+  ];
+  for (const control of controls) control.disabled = true;
   const request = ++editorRequest;
   $("problem").textContent = "";
   try {
@@ -256,11 +262,11 @@ $("edit").onsubmit = async (event) => {
     if (!lastStatus) return;
     const { nut, shutdown } = saved.config;
     show({ ...nut, ...shutdown, state: { power: "unknown" }, action: "idle" }, performance.now());
-    await refresh();
   } catch (error) {
     if (request === editorRequest) $("problem").textContent = error.message;
+    return;
   } finally {
-    for (const input of inputs) input.disabled = false;
-    $("save").disabled = false;
+    for (const control of controls) control.disabled = false;
   }
+  await refresh();
 };

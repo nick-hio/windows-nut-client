@@ -230,3 +230,37 @@ test("a failed save stays visible on its draft across sign-in", async () => {
     assert.equal(app.ui.save.disabled, false);
   }
 });
+
+test("saving blocks dismissal and duplicate submissions until the request settles", async () => {
+  for (const success of [true, false]) {
+    const app = dashboard();
+    const { editor, edit, save, cancel, close, problem } = app.ui;
+    await app.login();
+    app.replies.push(config);
+    await app.ui.settings.onclick();
+    let finish;
+    app.replies.push(new Promise((resolve) => { finish = resolve; }));
+    const pending = edit.onsubmit(submit);
+    for (const button of [save, cancel, close]) assert.equal(button.disabled, true);
+    const escape = new Event("cancel", { cancelable: true });
+    editor.oncancel(escape);
+    assert.equal(escape.defaultPrevented, true);
+    await edit.onsubmit(submit);
+    assert.equal(app.writes.length, 1);
+    assert.equal(editor.open, true);
+
+    if (success) app.replies.push(dry);
+    finish(success ? config : null);
+    await pending;
+    for (const button of [save, cancel, close]) assert.equal(button.disabled, false);
+    assert.equal(editor.open, !success);
+    if (!success) {
+      assert.equal(problem.textContent, "Disconnected");
+      const retryEscape = new Event("cancel", { cancelable: true });
+      editor.oncancel(retryEscape);
+      assert.equal(retryEscape.defaultPrevented, false);
+      cancel.onclick();
+      assert.equal(editor.open, false);
+    }
+  }
+});
