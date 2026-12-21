@@ -12,3 +12,7 @@ keys/
 *.key
 *.bak
 config.yaml
+
+monitor.log
+monitor.log.old
+*.yaml.lock

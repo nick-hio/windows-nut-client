@@ -13,7 +13,7 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Do not add shell quote
 | `nut.port` | `3493` | TCP port, 1–65535 |
 | `nut.ups` | Required | UPS identifier on the server, 1–100 letters, digits, dots, underscores or hyphens |
 | `nut.authenticate` | `false` | Send `NUT_USERNAME` and `NUT_PASSWORD` before reading variables |
-| `poll_seconds` | `5` | Seconds between completed polling cycles, 1–60 |
+| `poll_seconds` | `5` | Seconds from a completed NUT read to the next poll, 1–60 |
 | `machines` | Required | Map of 1–64 machine IDs to rule sets |
 
 The client reads [NUT variables](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html) over plain TCP. Restrict this traffic to a trusted network or tunnel. Authentication does not encrypt it. Use a read-only account where needed. Protect dashboard access like access to the configuration files. An administrator can redirect the server connection and enable shutdown.
@@ -38,10 +38,18 @@ Each key under `machines` must start with a lowercase ASCII letter. Use up to 48
 Machine time settings are integer seconds from 0 to 604800. A null threshold disables that trigger. The sample explicitly sets 25% and 300 seconds.
 
 - Normal triggers apply on battery (`OB`). Any active trigger starts the delay. Missing readings do not satisfy a threshold.
-- Power restoration (`OL`), loss of all active triggers, or unavailable data cancels the countdown. A save or restart resets timers. Only a new sample can advance a countdown.
+- Power restoration (`OL`), loss of all active triggers, or unavailable data cancels the countdown. A save or restart resets timers. Only a new sample can advance a countdown. A gap longer than `poll_seconds + 8` seconds resets both the time on battery and the delay. Duplicate status, charge, runtime or load readings invalidate the sample.
 - Low battery on battery (`OB LB`) and forced shutdown (`FSD`) bypass thresholds and delay. Dry run still applies.
 - Allow for NUT sampling, network delays, the agent's five-second polling interval and Windows shutdown time when choosing values. A dispatched [Windows shutdown](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) uses `shutdown.exe /s /t 0`. Power restoration cannot recall it. Applications can block shutdown.
 - A successful local or SSH request is latched until online power returns or monitoring restarts. Failed requests retry after at least 30 seconds while the rule remains active. A PowerShell agent suppresses duplicate successful requests until it sees online power or restarts.
+
+## Coordinating shutdown
+
+**Set the monitor PC to shut down last.** Use earlier thresholds or shorter delays on remote PCs. A local rule cannot protect a remote PC whose own rule has yet to trigger. Allow enough battery runtime for both delivery and Windows shutdown.
+
+The monitor publishes triggered PowerShell decisions and starts SSH attempts before local shutdown. It allows six seconds from publication for agents to poll and waits for SSH attempts in parallel. The total wait is capped at seven seconds from the local trigger, including for low battery or forced shutdown. Local-only rules have no coordination delay. Polling continues during the wait. Power recovery or unavailable data cancels a pending local request.
+
+This window gives agents a chance to poll. It cannot guarantee delivery to a slow or disconnected machine. An SSH retry needs at least 30 seconds, so schedule remote rules earlier if retries matter. A save restarts monitoring and cancels in-flight attempts. It cannot undo commands already received.
 
 ## Mixed example
 
@@ -54,8 +62,8 @@ machines:
   desktop:
     method: local
     dry_run: true
-    battery_below: 30
-    delay_seconds: 45
+    on_battery_seconds: 180
+    delay_seconds: 30
   office_pc:
     method: powershell
     dry_run: true
@@ -63,6 +71,7 @@ machines:
   workstation:
     method: ssh
     dry_run: true
+    on_battery_seconds: 90
     runtime_below_seconds: 600
     ssh:
       host: workstation.example.com

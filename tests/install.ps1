@@ -32,7 +32,18 @@ if (Get-ScheduledTask -TaskName WindowsNUTClient -ErrorAction SilentlyContinue) 
 
 # Exercise the real monitor as SYSTEM, with only the sample dry-run settings.
 Remove-Item Function:\Invoke-RestMethod
-& .\windows\InstallMonitor.ps1
+$probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$probe.Start()
+$port = $probe.LocalEndpoint.Port
+try {
+    & .\windows\InstallMonitor.ps1 -Port $port
+    throw 'Busy installation port accepted'
+} catch {
+    if ($_.Exception.Message -notlike '*Select another -Port*') { throw }
+} finally {
+    $probe.Stop()
+}
+& .\windows\InstallMonitor.ps1 -Port $port
 $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 try {
     $task = Get-ScheduledTask -TaskName WindowsNUTMonitor
@@ -41,7 +52,7 @@ try {
     for ($i=0; $i -lt 30 -and !(Test-Path $tokenFile); $i++) { Start-Sleep 1 }
     $admin = (Get-Content -LiteralPath $tokenFile -Raw).Trim().Split('=')[1]
     if ($admin.Length -ne 64) { throw 'Missing generated token' }
-    $base = 'http://127.0.0.1:8080'
+    $base = "http://127.0.0.1:$port"
     $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
     if (!$status.machines.desktop.dry_run -or $status.machines.desktop.method -ne 'local') { throw 'Unsafe defaults' }
     if ((Invoke-WebRequest $base -UseBasicParsing).Content -notmatch 'Windows NUT Client') { throw 'Missing dashboard' }

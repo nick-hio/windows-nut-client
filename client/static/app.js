@@ -36,6 +36,7 @@ const labels = {
   unknown: "Unknown",
   idle: "Idle",
   pending: "Pending",
+  waiting: "Waiting for remote machines",
   shutdown: "Shutdown requested",
   dry_run: "Would shut down",
   sent: "Sent",
@@ -64,7 +65,7 @@ function show(data) {
   $("power").className = state.power;
   $("sample").textContent = state.sampled_at
     ? "Updated " + formatDate(state.sampled_at)
-    : "No current UPS data";
+    : data.nut_error || "No current UPS data";
   $("charge").style.strokeDasharray = (state.battery_percent ?? 0) + " 100";
   for (const [id, value] of [
     ["battery", state.battery_percent],

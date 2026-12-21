@@ -6,14 +6,14 @@ Run one Windows x64 executable to monitor a Network UPS Tools (NUT) server, show
 
 ## Run on Windows
 
-Download and extract **windows-nut-client-x64** from a successful [Windows build](https://github.com/nick-hio/windows-nut-client/actions/workflows/windows.yml), or [build from source](#development). Use a private, writable folder. Anyone who can modify the executable or configuration, or read the admin token, can control shutdown.
+Download and extract **windows-nut-client-x64** from a trusted [successful push to main](https://github.com/nick-hio/windows-nut-client/actions/workflows/windows.yml?query=branch%3Amain+event%3Apush), or [build from source](#development). Use a private, writable folder. Anyone who can modify the executable or configuration, or read the admin token, can control shutdown.
 
 Choose one way to start the monitor.
 
 - **Run directly** with `.\target\release\windows-nut-client.exe`. You can move the executable by itself. Keep the process running. Closing the console stops monitoring.
-- **Run at boot** from a trusted copy of the extracted package. Open Windows PowerShell as administrator and run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1`. This copies only the executable into a new `%ProgramFiles%\WindowsNUTClient` folder and starts the `WindowsNUTMonitor` task as SYSTEM. It runs before sign-in, can start on battery and continues on battery. The installed copy starts with fresh settings.
+- **Run at boot** from a trusted copy of the extracted package. Open Windows PowerShell as administrator and run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1`. This copies only the executable into a new `%ProgramFiles%\WindowsNUTClient` folder and starts the `WindowsNUTMonitor` task as SYSTEM. It runs before sign-in, can start on battery and continues on battery. The installed copy starts with fresh settings. Append `-Port 8081` to use another port. The installer checks that the installed executable serves the API before reporting success.
 
-On first launch the program creates `config.yaml` and a random `WNC_ADMIN_TOKEN` in `.env` beside the running executable. Read that file as administrator for the boot installation. Keep the token private.
+With no existing settings or environment overrides, the first launch creates `config.yaml` and a random `WNC_ADMIN_TOKEN` in `.env` beside the running executable. Read that file as administrator for the boot installation. Keep the token private.
 
 1. Open [the dashboard](http://127.0.0.1:8080/) and enter the token value.
 2. Open **Configuration**, set `nut.host` and `nut.ups`, and save. Verify the UPS status and readings. Keep the server and network path powered throughout outages.
@@ -22,7 +22,13 @@ On first launch the program creates `config.yaml` and a random `WNC_ADMIN_TOKEN`
 
 Use **Time zone** to change the dates and times shown for **Updated** and **Last seen**. This preference stays in your browser.
 
-Run `windows-nut-client.exe --config C:\UPS\config.yaml --port 8081` for a custom path or port. The parent folder must exist. Use `--check` to validate an existing configuration without starting the monitor. Use one instance per configuration. Direct file edits require a restart.
+Run `.\windows-nut-client.exe --config "$env:LOCALAPPDATA\WindowsNUTClient\config.yaml" --port 8081` for a custom path or port. The parent folder must exist. Use `--check` to validate existing settings and credentials without writing files or starting the monitor. The monitor locks a separate `.lock` file to prevent a second instance using the same configuration. Direct file edits require a restart.
+
+If the dashboard port becomes unavailable at boot, local monitoring and SSH continue. The monitor retries every three seconds. PowerShell agents and the dashboard cannot connect until the listener starts. Verify the port owner before entering credentials. Check `monitor.log` beside the YAML for startup, UPS and shutdown events. The log rotates at 1 MiB and keeps one previous file.
+
+### Upgrade or remove the boot task
+
+Upgrade while on mains power. Stop `WindowsNUTMonitor` with `Stop-ScheduledTask` as administrator. Wait for it to stop. Back up the installation folder privately. Replace only `windows-nut-client.exe` in `%ProgramFiles%\WindowsNUTClient` with the trusted build. Run `.\windows-nut-client.exe --check` there. After validation, run `Start-ScheduledTask WindowsNUTMonitor` and verify current readings. If startup fails, stop the task and restore the backup.
 
 To remove the boot task, run `Stop-ScheduledTask WindowsNUTMonitor` then `Unregister-ScheduledTask WindowsNUTMonitor` as administrator. Back up your settings before removing the installed folder.
 
@@ -52,7 +58,10 @@ try {
 
 ## Migrate from Docker
 
-Stop the container and disable its automatic restart before switching. Back up the old YAML, credentials and keys. Copy the YAML and `.env` into the same private directory. Check the host address from Windows. Review [configuration and credentials](CONFIGURATION.md), set every machine to dry run and validate with `--config` and `--check`.
+1. Back up your YAML, credentials and SSH keys. Stop the old container and disable automatic restart before switching.
+2. Set every machine to dry run. Convert YAML booleans such as `yes` and `no` to `true` and `false`. Use literal `KEY=value` lines in `.env`. Remove Compose quoting and inline comments, and replace variable substitutions with the intended values.
+3. For a direct run, copy the settings and `keys` beside the executable. For boot startup, install first, stop `WindowsNUTMonitor`, then copy `config.yaml`, `.env` and `keys` into `%ProgramFiles%\WindowsNUTClient` as administrator. Keep the directory private. The copied admin token replaces the generated one.
+4. Check the NUT address from Windows and validate with `--check`. Start the executable or run `Start-ScheduledTask WindowsNUTMonitor`. Verify readings and agent connectivity before enabling live rules. Remote agents need a proxy on the monitor PC.
 
 Existing `powershell` and `ssh` entries still work. For direct shutdown of the PC running the executable, change its method to `local` and retire the old local PowerShell task using its installed `Uninstall.ps1`. Update any scripts that read its state file to use the API first. Only PowerShell agents write a state file.
 
@@ -96,7 +105,7 @@ Loss of the API or UPS connection produces `unknown` and no shutdown request. A 
 
 ## Configuration and multiple machines
 
-See the [YAML reference](CONFIGURATION.md) for every property, timing, credentials and a mixed local, PowerShell and SSH example.
+**Set the monitor PC to shut down last.** It can only coordinate remote rules that trigger while it is running. See the [YAML reference](CONFIGURATION.md) for every property, timing, credentials and a mixed local, PowerShell and SSH example.
 
 **Configuration** edits the full YAML. **Edit rules** changes one machine and rewrites the YAML with normalized formatting, removing comments. Both validate before saving, keep the previous file in `config.yaml.bak` and restart monitoring.
 
@@ -104,7 +113,7 @@ See the [YAML reference](CONFIGURATION.md) for every property, timing, credentia
 
 ## Development
 
-Use stable Rust with the Windows x64 MSVC toolchain and C++ build tools. From the repository root, run the checks below in PowerShell 7. Node checks the dashboard script. Python 3 runs only the simulated UPS.
+Use stable Rust with the Windows x64 MSVC toolchain and C++ build tools. Build from the repository root so Cargo uses the static Visual C++ runtime settings in `.cargo/config.toml`. From the repository root, run the checks below in PowerShell 7. Node checks the dashboard script. Python 3 runs only the simulated UPS.
 
 ```powershell
 cargo fmt --check
@@ -116,4 +125,4 @@ cargo build --locked --release
 .\tests\integration.ps1 .\target\release\windows-nut-client.exe
 ```
 
-The integration test starts a temporary monitor, two test agents and a simulated UPS. It checks authentication, config saves, power transitions, invalid and stalled replies, and restart recovery. Local rules stay in dry run and test agents record shutdown requests. Windows CI also tests the scheduled tasks on a disposable runner and uploads the executable and scripts.
+The integration test starts a temporary monitor, two test agents and a simulated UPS. It checks authentication, config saves, power transitions, invalid and stalled replies, and restart recovery. Local rules stay in dry run and test agents record shutdown requests. Windows CI also tests the scheduled tasks on a disposable runner and checks the runtime linkage. Only pushes to main publish the installation package.

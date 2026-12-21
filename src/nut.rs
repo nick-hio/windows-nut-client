@@ -96,6 +96,7 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
     let end = format!("END {query}");
     let prefix = format!("VAR {} ", nut.ups);
     let mut sample = Sample::default();
+    let mut seen = std::collections::HashSet::new();
     for _ in 0..4096 {
         let response = line(&mut socket).await?;
         if response == end {
@@ -111,6 +112,12 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
         else {
             bail!("Invalid NUT variable");
         };
+        if matches!(
+            key,
+            "ups.status" | "battery.charge" | "battery.runtime" | "ups.load"
+        ) {
+            ensure!(seen.insert(key.to_owned()), "Duplicate NUT variable");
+        }
         let value = unquote(raw)?;
         let number = |max| {
             value
@@ -120,7 +127,6 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
         };
         match key {
             "ups.status" => {
-                ensure!(sample.status.is_none(), "Duplicate UPS status");
                 sample.power = power(&value);
                 sample.status = Some(value);
             }

@@ -13,8 +13,18 @@ function Set-Sample([string]$Mode) {
     [IO.File]::Move("$root/next","$root/mode",$true)
 }
 
-function Start-Client {
+function Start-Client([switch]$Busy) {
     $script:client = Start-Process -FilePath $exe -ArgumentList "--port $port" -PassThru -NoNewWindow
+    if ($Busy) {
+        try {
+            for ($i=0; $i -lt 100; $i++) {
+                if ($client.HasExited) { throw 'Port conflict stopped monitoring' }
+                if ((Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue) -match 'UPS Online') { break }
+                Start-Sleep -Milliseconds 100
+            }
+            if ($i -eq 100) { throw 'No monitoring while port occupied' }
+        } finally { $listener.Stop() }
+    }
     for ($i=0; $i -lt 100; $i++) {
         if ($client.HasExited) { throw "Client exited with $($client.ExitCode)" }
         try { $null = Invoke-RestMethod "$base/api/power" -TimeoutSec 2; return } catch { Start-Sleep -Milliseconds 100 }
@@ -92,7 +102,6 @@ try {
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
     $port = $listener.LocalEndpoint.Port
-    $listener.Stop()
     $base = "http://127.0.0.1:$port"
     New-Item -ItemType Directory -Path $root | Out-Null
     $exe = Join-Path $root (Split-Path $Binary -Leaf)
@@ -105,11 +114,16 @@ try {
     $nutPort = Get-Content "$root/port"
     (Get-Content "$PSScriptRoot/integration.yaml" -Raw).Replace('ups: test',"ups: test, port: $nutPort") |
         Set-Content "$root/config.yaml" -Encoding utf8NoBOM -NoNewline
+    & $exe --check 2>$null
+    if ($LASTEXITCODE -eq 0 -or (Test-Path "$root/.env")) { throw 'Check should fail without credentials and leave no file' }
     "WNC_ADMIN_TOKEN=$admin","WNC_AGENT_DESKTOP=$($tokens.desktop)","WNC_AGENT_SPARE=$($tokens.spare)" |
         Set-Content "$root/.env" -Encoding utf8BOM
     & $exe --check
     if ($LASTEXITCODE) { throw 'Validation failed' }
-    Start-Client
+    Start-Client -Busy
+    $second = Start-Process -FilePath $exe -ArgumentList "--port 0" -NoNewWindow -PassThru
+    if (!$second.WaitForExit(5000)) { $second.Kill(); throw 'Duplicate monitor started' }
+    if (!$second.ExitCode) { throw 'Duplicate monitor returned success' }
     Expect-Http status 401
     Expect-Http config 401 @{Authorization="Bearer $($tokens.desktop)"}
     Expect-Http agent/desktop 401 $auth
@@ -119,9 +133,13 @@ try {
     Expect-Http config 422 $auth @{revision=$doc.revision; yaml=$doc.yaml+"`nextra: true"}
     $doc.config.machines.here.delay_seconds = 22
     $edit = @{revision=$doc.revision; config=$doc.config}
+    [IO.File]::AppendAllText("$root/config.yaml", [Environment]::NewLine + '# external change')
+    Expect-Http config 409 $auth $edit
+    [IO.File]::WriteAllText("$root/config.yaml", $doc.yaml)
     Expect-Http config 200 $auth $edit
     Expect-Http config 409 $auth $edit
     $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
+    if (($saved.config.machines.PSObject.Properties.Name -join ',') -ne 'desktop,spare,here') { throw 'Machine order changed' }
     if ($saved.config.machines.here.delay_seconds -ne 22 -or !(Test-Path "$root/config.yaml.bak")) { throw 'Save failed' }
     Expect-Http config 200 $auth @{revision=$saved.revision; yaml=([char]0xfeff + $doc.yaml)}
     foreach ($name in $tokens.Keys) {
@@ -136,7 +154,7 @@ try {
     Wait-State online idle idle
     Set-Sample OB_LB
     Wait-State low_battery dry_run dry_run
-    foreach ($fault in 'malformed','stall') {
+    foreach ($fault in 'malformed','duplicate','stall') {
         Set-Sample $fault
         Wait-State unknown idle idle
         Set-Sample OL
@@ -147,7 +165,16 @@ try {
     Wait-State unknown idle idle
     Start-Client
     Wait-State online idle idle
+    # Only the intercepted copy of the desktop agent receives a live decision.
+    $doc = Invoke-RestMethod "$base/api/config" -Headers $auth
+    $doc.config.machines.desktop.dry_run = $false
+    Expect-Http config 200 $auth @{revision=$doc.revision; config=$doc.config}
+    Set-Sample FSD
+    for ($i=0; $i -lt 100 -and !(Test-Path "$root/desktop/requests.txt"); $i++) { Start-Sleep -Milliseconds 100 }
+    if ((Get-Content "$root/desktop/requests.txt" -Raw).Trim() -ne '/s /t 0') { throw 'Missing intercepted shutdown' }
+    if (Test-Path "$root/spare/requests.txt") { throw 'Unexpected shutdown of spare' }
 } finally {
+    $listener.Stop()
     foreach ($job in $jobs) { Remove-Job -Job $job -Force }
     foreach ($p in $client,$fixture) {
         if ($p -and !$p.HasExited) { $p.Kill(); $p.WaitForExit() }

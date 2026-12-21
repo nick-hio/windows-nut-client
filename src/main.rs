@@ -1,4 +1,5 @@
 mod config;
+mod log;
 mod monitor;
 mod nut;
 
@@ -135,7 +136,7 @@ async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     }
     let nut = &server.config.nut;
     Ok(Json(
-        json!({"state":sample,"machines":machines,"host":nut.host,"ups":nut.ups}),
+        json!({"state":sample,"nut_error":live.error,"machines":machines,"host":nut.host,"ups":nut.ups}),
     ))
 }
 
@@ -256,33 +257,78 @@ fn router(server: Server) -> Router {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let path = match args.config {
+    let path = match &args.config {
         Some(path) => std::path::absolute(path)?,
         None => std::env::current_exe()?.with_file_name("config.yaml"),
     };
     let dir = path
         .parent()
         .context("Expected a configuration file path")?;
+    let result = serve(&args, &path, dir).await;
+    if result.is_err() && !args.check {
+        // Parser diagnostics can contain configuration text. Keep them off disk.
+        log::record(
+            dir,
+            "Monitor failed. Check configuration, credentials and directory access.",
+        );
+    }
+    result
+}
+
+async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Result<()> {
+    // The dashboard port no longer acts as an accidental single-instance guard.
+    // Keep the lock separate because saves replace the YAML file atomically.
+    let _lock = if args.check {
+        None
+    } else {
+        let file = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path.with_added_extension("lock"))?;
+        file.try_lock()
+            .context("Cannot lock configuration. Is another monitor running?")?;
+        Some(file)
+    };
     if !args.check && !path.try_exists()? {
-        fs::File::create_new(&path).and_then(|mut f| {
+        fs::File::create_new(path).and_then(|mut f| {
             std::io::Write::write_all(&mut f, include_bytes!("../config.example.yaml"))
         })?;
         println!("Created dry-run configuration in {}", path.display());
     }
-    let raw = config::read(&path).with_context(|| format!("Cannot read {}", path.display()))?;
-    let secrets = Arc::new(Secrets::load(dir)?);
+    let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
+    let secrets = Arc::new(Secrets::load(dir, !args.check)?);
     let config = config::parse(&raw, &secrets)?;
     if args.check {
         println!("Configuration valid");
         return Ok(());
     }
-    let listener = TcpListener::bind(("127.0.0.1", args.port))
-        .await
-        .context("Cannot bind dashboard port")?;
-    println!(
-        "Windows NUT Client running at http://{}/",
-        listener.local_addr()?
+    let app = router(Server::start(path.to_owned(), secrets, raw, config));
+    log::record(dir, "Monitoring started");
+    let mut reported = false;
+    let listener = loop {
+        match TcpListener::bind(("127.0.0.1", args.port)).await {
+            Ok(listener) => break listener,
+            Err(err) => {
+                if !reported {
+                    log::record(
+                        dir,
+                        format_args!(
+                            "Dashboard and agents unavailable on port {}: {err}. Retrying.",
+                            args.port
+                        ),
+                    );
+                    reported = true;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+        }
+    };
+    log::record(
+        dir,
+        format_args!("Dashboard listening on http://{}/", listener.local_addr()?),
     );
-    axum::serve(listener, router(Server::start(path, secrets, raw, config))).await?;
+    axum::serve(listener, app).await?;
     Ok(())
 }

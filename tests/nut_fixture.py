@@ -16,6 +16,8 @@ class Handler(socketserver.StreamRequestHandler):
             return
         if mode == "malformed":
             self.wfile.write(b'VAR test ups.status "OB LB"\ninvalid\n')
+        elif mode == "duplicate":
+            self.wfile.write(b'VAR test ups.status "OB"\nVAR test battery.charge "90"\nVAR test battery.charge "20"\n')
         else:
             flags = mode.replace("_", " ")
             self.wfile.write(f'VAR test ups.status "{flags}"\n'.encode())

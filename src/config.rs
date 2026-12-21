@@ -81,9 +81,9 @@ fn dry_run() -> bool {
 pub struct Secrets(HashMap<String, String>);
 
 impl Secrets {
-    pub fn load(dir: &Path) -> Result<Self> {
+    pub fn load(dir: &Path, initialize: bool) -> Result<Self> {
         let file = dir.join(".env");
-        if !file.try_exists()? && env::var_os("WNC_ADMIN_TOKEN").is_none() {
+        if initialize && !file.try_exists()? && env::var_os("WNC_ADMIN_TOKEN").is_none() {
             let mut bytes = [0; 32];
             getrandom::fill(&mut bytes)?;
             let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
