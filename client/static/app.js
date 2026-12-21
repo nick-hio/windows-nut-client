@@ -1,5 +1,33 @@
 const $ = (id) => document.getElementById(id);
-let token, timer, edit, machine, lastRows;
+let token, timer, edit, machine, lastRows, lastStatus;
+const zone = $("timezone");
+const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+zone.add(new Option(`Local (${local})`, ""));
+zone.add(new Option("UTC", "UTC"));
+for (const name of Intl.supportedValuesOf?.("timeZone") ?? [])
+  zone.add(new Option(name.replaceAll("_", " "), name));
+try {
+  zone.value = localStorage.getItem("wnc.timeZone") || "";
+  if (zone.selectedIndex < 0) zone.value = "";
+} catch {
+  // Storage may be disabled in this browser.
+}
+zone.onchange = () => {
+  lastRows = undefined;
+  show(lastStatus);
+  try {
+    localStorage.setItem("wnc.timeZone", zone.value);
+  } catch {
+    // Keep the selection for this page only.
+  }
+};
+function formatDate(timestamp, timeStyle = "medium") {
+  return new Date(timestamp).toLocaleString(undefined, {
+    timeZone: zone.value || undefined,
+    dateStyle: "short",
+    timeStyle,
+  });
+}
 const labels = {
   online: "Online",
   on_battery: "On battery",
@@ -31,12 +59,13 @@ async function api(path, body) {
   return response.json();
 }
 function show(data) {
+  lastStatus = data;
   const state = data.state;
   $("source").textContent = data.ups + " @ " + data.host;
   $("power").textContent = labels[state.power];
   $("power").className = state.power;
   $("sample").textContent = state.sampled_at
-    ? "Updated " + new Date(state.sampled_at).toLocaleTimeString()
+    ? "Updated " + formatDate(state.sampled_at)
     : "No current UPS data";
   $("charge").style.strokeDasharray = (state.battery_percent ?? 0) + " 100";
   for (const [id, value] of [
@@ -59,13 +88,15 @@ function show(data) {
   for (const [name, m] of Object.entries(data.machines)) {
     const row = $("row").content.cloneNode(true);
     row.querySelector("b").textContent = name;
-    row.querySelector("small").title = m.last_seen || "";
+    row.querySelector("small").title = m.last_seen
+      ? formatDate(m.last_seen, "long")
+      : "";
     row.querySelector("small").textContent =
       m.method === "ssh"
         ? "SSH"
         : "PowerShell · " +
           (m.last_seen
-            ? "Last seen " + new Date(m.last_seen).toLocaleTimeString()
+            ? "Last seen " + formatDate(m.last_seen)
             : "Awaiting agent");
     row.querySelector(".mode").textContent = m.dry_run ? "Dry run" : "Live";
     row.querySelector(".mode").classList.toggle("live", !m.dry_run);

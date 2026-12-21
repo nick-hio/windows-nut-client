@@ -2,9 +2,7 @@
   box-sizing: border-box;
 }
 :root {
-  font:
-    15px/1.45 system-ui,
-    sans-serif;
+  font: 15px/1.45 "Segoe UI", Arial, "Liberation Sans", sans-serif;
   color: #19253c;
   background: #f4f6fb;
 }
@@ -85,6 +83,7 @@ main {
   padding: 46px 0;
 }
 button,
+select,
 input,
 textarea {
   font: inherit;
@@ -94,15 +93,19 @@ textarea {
   border-radius: 10px;
   padding: 10px 14px;
 }
+button,
+.pointer {
+  cursor: pointer;
+}
 button {
   font-size: 14px;
   font-weight: 600;
-  cursor: pointer;
   justify-content: center;
   gap: 8px;
   transition: background 0.15s;
 }
-button:hover {
+button:hover,
+select:hover {
   background: #eff1ff;
   border-color: #b0b7ed;
 }
@@ -124,6 +127,16 @@ button:disabled {
 h1 {
   font-size: 28px;
   letter-spacing: -1px;
+}
+.toolbar label {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+select {
+  width: 230px;
+  font-weight: 400;
+  text-overflow: ellipsis;
 }
 h2 {
   font-size: 20px;
@@ -160,6 +173,10 @@ dialog {
 .eyebrow {
   font-weight: 500;
   overflow-wrap: anywhere;
+}
+#sample,
+.identity small {
+  text-wrap: balance;
 }
 .source h2 {
   color: white;
@@ -352,6 +369,17 @@ footer {
   }
   h1 {
     font-size: 23px;
+  }
+  .toolbar {
+    flex-wrap: wrap;
+  }
+  .toolbar label {
+    order: 1;
+    width: 100%;
+  }
+  select {
+    flex: 1;
+    min-width: 0;
   }
   .hero {
     grid-template-columns: 1fr auto;
