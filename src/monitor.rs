@@ -57,19 +57,85 @@ struct Request {
     observed: Instant,
 }
 
+#[derive(Clone, Copy)]
 struct Countdown {
     start: Instant,
     confirmed: Instant,
-    charge: bool,
-    runtime: bool,
-    waiting: bool,
+}
+
+#[derive(Default)]
+struct Thresholds {
+    active_since: Option<Instant>,
+    charge: Option<Countdown>,
+    runtime: Option<Countdown>,
+    duration: Option<Countdown>,
+}
+
+impl Thresholds {
+    fn expire(&mut self, now: Instant, continuity: Duration) {
+        for timer in [&mut self.charge, &mut self.runtime, &mut self.duration] {
+            if timer.is_some_and(|t| now.duration_since(t.confirmed) > continuity) {
+                *timer = None;
+            }
+        }
+    }
+
+    fn waiting_action(&self) -> Action {
+        if self.charge.is_some() || self.runtime.is_some() || self.duration.is_some() {
+            Action::AwaitingMetric
+        } else {
+            Action::Idle
+        }
+    }
+
+    fn update(&mut self, rules: &Shutdown, state: &Sample, elapsed: u64, now: Instant) {
+        let charge = rules
+            .battery_below
+            .zip(state.battery_percent)
+            .map(|(n, v)| v <= f64::from(n));
+        let runtime = rules
+            .runtime_below_seconds
+            .zip(state.runtime_seconds)
+            .map(|(n, v)| v <= n as f64);
+        let duration = rules.on_battery_seconds.map(|s| elapsed >= s);
+        let mut readings = [
+            (&mut self.charge, charge),
+            (&mut self.runtime, runtime),
+            (&mut self.duration, duration),
+        ];
+
+        // Consecutive qualifying polls share the delay. Across a gap, only
+        // a freshly confirmed trigger may bring back its earlier start time.
+        let mut earliest = None;
+        for (timer, reading) in &mut readings {
+            match reading {
+                Some(true) => {
+                    let start = timer.map_or(now, |t| t.start);
+                    earliest = Some(earliest.map_or(start, |other: Instant| other.min(start)));
+                }
+                Some(false) => **timer = None,
+                None => {} // Missing metrics retain their own confirmation time.
+            }
+        }
+        self.active_since = earliest.map(|start| start.min(self.active_since.unwrap_or(now)));
+        if let Some(start) = self.active_since {
+            for (timer, reading) in readings {
+                if reading == Some(true) {
+                    *timer = Some(Countdown {
+                        start,
+                        confirmed: now,
+                    });
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 struct Rule {
     since: Option<Instant>,
     last_battery: Option<Instant>,
-    pending: Option<Countdown>,
+    thresholds: Thresholds,
     missed_poll: bool,
     sent: Option<(Urgency, Instant)>,
     retry: Option<(Urgency, Instant)>,
@@ -79,7 +145,7 @@ struct Rule {
 impl Rule {
     fn clear_timers(&mut self) {
         self.since = None;
-        self.pending = None;
+        self.thresholds = Thresholds::default();
         self.last_battery = None;
         self.missed_poll = false;
         self.queued = None;
@@ -106,8 +172,9 @@ impl Rule {
             Power::Unknown => {
                 // Missing telemetry never satisfies an ordinary threshold. Only
                 // an explicit loss policy can act after a confirmed outage.
+                self.thresholds.active_since = None;
                 let Some((limit, last)) = rules.contact_loss_seconds.zip(self.last_battery) else {
-                    return Decision::default();
+                    return Decision::action(self.thresholds.waiting_action());
                 };
                 if self.sent.is_some() {
                     return Decision::action(Sent);
@@ -128,39 +195,7 @@ impl Rule {
         }
         let level = Urgency::from(state.power);
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
-        let charge = rules
-            .battery_below
-            .zip(state.battery_percent)
-            .is_some_and(|(n, v)| v <= f64::from(n));
-        let runtime = rules
-            .runtime_below_seconds
-            .zip(state.runtime_seconds)
-            .is_some_and(|(n, v)| v <= n as f64);
-        if charge || runtime || rules.on_battery_seconds.is_some_and(|s| elapsed >= s) {
-            // All ordinary triggers share one delay. After a partial reading,
-            // only a returning trigger may resume the interrupted countdown.
-            let start = self
-                .pending
-                .as_ref()
-                .filter(|p| !p.waiting || (p.charge && charge) || (p.runtime && runtime))
-                .map_or(now, |p| p.start);
-            self.pending = Some(Countdown {
-                start,
-                confirmed: now,
-                charge,
-                runtime,
-                waiting: false,
-            });
-        } else if let Some(pending) = &mut self.pending {
-            // Missing data is distinct from an explicit recovery. Track only
-            // the metrics that qualified before they disappeared.
-            pending.charge &= state.battery_percent.is_none();
-            pending.runtime &= state.runtime_seconds.is_none();
-            pending.waiting = true;
-            if !pending.charge && !pending.runtime {
-                self.pending = None;
-            }
-        }
+        self.thresholds.update(rules, state, elapsed, now);
         if self
             .sent
             .is_some_and(|(sent, _)| rules.force || sent >= level)
@@ -170,13 +205,10 @@ impl Rule {
         if level != Urgency::Normal {
             return self.request(rules, level, now, 0.0);
         }
-        let Some(pending) = &self.pending else {
-            return Decision::default();
+        let Some(start) = self.thresholds.active_since else {
+            return Decision::action(self.thresholds.waiting_action());
         };
-        if pending.waiting {
-            return Decision::action(AwaitingMetric);
-        }
-        let left = rules.delay_seconds as f64 - now.duration_since(pending.start).as_secs_f64();
+        let left = rules.delay_seconds as f64 - now.duration_since(start).as_secs_f64();
         self.request(rules, level, now, left)
     }
 
@@ -438,15 +470,9 @@ impl Rule {
             .is_some_and(|last| now.duration_since(last) > continuity)
         {
             self.since = None;
-            self.pending = None;
+            self.thresholds = Thresholds::default();
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|p| now.duration_since(p.confirmed) > continuity)
-        {
-            self.pending = None;
-        }
+        self.thresholds.expire(now, continuity);
         if !fresh(acquired, now, config) {
             state.checked = None;
             self.queued = None;

@@ -156,3 +156,34 @@ test("rule editing keeps disabled limits null and enforces the contact-loss mini
   assert.equal(app.writes[0].config.shutdown.contact_loss_seconds, null);
   assert.equal(app.writes[0].config.shutdown.force, false);
 });
+
+test("a save during reauthentication invalidates the pre-save login status", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push(config);
+  await app.ui.settings.onclick();
+  let completeSave, completeLogin;
+  app.replies.push(new Promise((resolve) => { completeSave = resolve; }));
+  const save = app.ui.edit.onsubmit(submit);
+  await app.poll();
+  const login = app.login(new Promise((resolve) => { completeLogin = resolve; }));
+  app.replies.push({ ...dry, dry_run: false });
+  completeSave(config);
+  await save;
+  assert.equal(app.ui.overview.hidden, true);
+  completeLogin(dry);
+  await login;
+  assert.equal(app.ui.overview.hidden, false);
+  assert.equal(app.ui.editor.open, false);
+  assert.equal(app.ui.mode.textContent, "Live");
+});
+
+test("missing telemetry distinguishes a retained countdown from contact loss", async () => {
+  const app = dashboard();
+  const missing = { ...dry, state: { power: "unknown" } };
+  await app.login({ ...missing, action: "awaiting_metric" });
+  assert.equal(app.ui.action.textContent, "Awaiting UPS reading");
+  app.replies.push({ ...missing, action: "pending", remaining_seconds: 15 });
+  await app.poll();
+  assert.equal(app.ui.action.textContent, "Contact loss · 15s");
+});

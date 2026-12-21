@@ -15,7 +15,7 @@ With no existing settings or environment overrides, the first launch creates `co
 
 1. Open [the dashboard](http://127.0.0.1:8080/) and enter the token value.
 2. Open **Configuration**, set `nut.host` and `nut.ups`, and save. Verify the UPS status and readings. Keep the server and network path powered throughout outages.
-3. Use **Edit rules** to test your thresholds in **Dry run**. Confirm startup after reboot if using the task. Check that the account running the monitor can shut down the PC.
+3. Use **Edit rules** to test your thresholds in **Dry run**. For the boot task, verify startup after both a restart and a cold power-on. Check that the account running the monitor can shut down the PC.
 4. For unattended operation, review [loss of contact and forced app closure](CONFIGURATION.md#unattended-operation). Both are off by default. Open apps and signed-in users can block shutdown. Forced closure can discard unsaved work.
 5. Save your work before clearing **Dry run**. A live rule can shut down Windows immediately if its condition already applies.
 

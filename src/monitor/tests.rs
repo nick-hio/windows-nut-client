@@ -469,14 +469,14 @@ fn normal_thresholds_need_fresh_confirmation_after_a_missed_poll() {
         check(10, OnBattery, None, None).remaining_seconds,
         Some(5.0)
     );
-    assert_eq!(check(11, Unknown, None, None).action, Idle);
+    assert_eq!(check(11, Unknown, None, None).action, AwaitingMetric);
     assert_eq!(check(15, OnBattery, None, None).action, Shutdown);
     assert_eq!(check(15, Online, None, None).action, Idle);
     assert_eq!(check(16, OnBattery, Some(25.0), None).action, Pending);
     assert_eq!(check(17, Online, None, None).action, Idle);
     assert_eq!(check(21, OnBattery, None, Some(300.0)).action, Pending);
     assert_eq!(check(26, OnBattery, None, Some(299.0)).action, Shutdown);
-    assert_eq!(check(27, Unknown, None, None).action, Idle);
+    assert_eq!(check(27, Unknown, None, None).action, AwaitingMetric);
 }
 
 #[test]
@@ -853,7 +853,8 @@ async fn missing_metrics_cannot_preserve_an_expired_or_unrelated_trigger() {
         (1, Some(10.), None, Pending),
         (2, None, None, AwaitingMetric),
         (4, None, Some(10.), Pending),
-        (2, None, Some(800.), Idle),
+        (2, None, Some(800.), AwaitingMetric),
+        (1, Some(80.), None, Idle),
     ] {
         sleep(Duration::from_secs(gap)).await;
         let reading = Sample {
@@ -963,4 +964,106 @@ fn shutdown_command_can_only_target_this_pc() {
         cmd.as_std().get_args().collect::<Vec<_>>(),
         ["/s", "/t", "0"]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn staggered_missing_metrics_keep_each_qualifying_countdown() {
+    use Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.delay_seconds = 4;
+    for reverse in [false, true] {
+        let mut rule = Rule::default();
+        let live = Mutex::new(Live::default());
+        let mut calls = 0;
+        for (second, expected) in [
+            Pending,
+            Pending,
+            AwaitingMetric,
+            Pending,
+            Sent,
+            Sent,
+            Sent,
+            Sent,
+            Sent,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut charge = matches!(second % 4, 0 | 3);
+            let mut runtime = matches!(second % 4, 0 | 1);
+            if reverse {
+                std::mem::swap(&mut charge, &mut runtime);
+            }
+            let reading = Sample {
+                power: Power::OnBattery,
+                battery_percent: charge.then_some(10.),
+                runtime_seconds: runtime.then_some(200.),
+                ..Default::default()
+            };
+            rule.apply(
+                &config,
+                dir.path(),
+                &live,
+                Ok(reading),
+                SystemTime::now(),
+                || async {
+                    calls += 1;
+                    assert_eq!(second, 4);
+                    Ok(())
+                },
+            )
+            .await;
+            assert_eq!(live.lock().unwrap().decision.action, expected);
+            sleep(Duration::from_secs(1)).await;
+        }
+        assert_eq!(calls, 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_or_expiry_of_one_metric_does_not_reset_the_other() {
+    use Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.delay_seconds = 50;
+    for recovered in [false, true] {
+        for return_charge in [false, true] {
+            let mut rule = Rule::default();
+            let live = Mutex::new(Live::default());
+            let gap = if recovered { 5 } else { 31 };
+            // Charge was last low at t=0. Runtime is confirmed again at t=30.
+            for (seconds, charge, runtime, expected) in [
+                (0, Some(10.), Some(200.), Pending),
+                (30, recovered.then_some(80.), Some(200.), Pending),
+                (gap, None, None, AwaitingMetric),
+                (
+                    20,
+                    return_charge.then_some(10.),
+                    (!return_charge).then_some(200.),
+                    if return_charge { Pending } else { Shutdown },
+                ),
+            ] {
+                sleep(Duration::from_secs(seconds)).await;
+                let reading = Sample {
+                    power: Power::OnBattery,
+                    battery_percent: charge,
+                    runtime_seconds: runtime,
+                    ..Default::default()
+                };
+                rule.observe(
+                    &config,
+                    dir.path(),
+                    &live,
+                    Ok(reading),
+                    SystemTime::now(),
+                    false,
+                );
+                assert_eq!(live.lock().unwrap().decision.action, expected);
+            }
+        }
+    }
 }

@@ -64,7 +64,8 @@ async function api(path, body) {
 }
 function updateCountdown() {
   const seconds = Math.ceil((deadline - performance.now()) / 1000);
-  $("action").textContent = seconds > 0 ? "Pending · " + seconds + "s" : "Awaiting next poll";
+  const label = lastStatus.state.power === "unknown" ? "Contact loss" : "Pending";
+  $("action").textContent = seconds > 0 ? label + " · " + seconds + "s" : "Awaiting next poll";
   if (seconds <= 0) clearInterval(countdown);
 }
 function show(data, requestedAt) {
@@ -137,11 +138,17 @@ async function refresh() {
 $("login").onsubmit = async (event) => {
   event.preventDefault();
   const current = ++session;
-  const requestedAt = performance.now();
   token = $("token").value;
   try {
-    const data = await api("status");
-    if (current !== session) return;
+    // A save from the disconnected session may commit during sign-in.
+    // Do not reveal the dashboard until its status reflects that save.
+    let data, requestedAt, request;
+    do {
+      request = ++statusRequest;
+      requestedAt = performance.now();
+      data = await api("status");
+      if (current !== session) return;
+    } while (request !== statusRequest);
     show(data, requestedAt);
     $("error").textContent = "";
     $("login").hidden = true;
@@ -237,6 +244,7 @@ $("edit").onsubmit = async (event) => {
   const request = ++editorRequest;
   try {
     const saved = await api("config", body);
+    statusRequest++;
     // A status request can disconnect while this save is committing.
     // Retire only the draft that was actually saved, even across sign-in.
     if (request === editorRequest) {

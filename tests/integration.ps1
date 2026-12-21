@@ -140,6 +140,8 @@ try {
     Wait-State low_battery dry_run
     Set-Sample FSD
     Wait-State forced_shutdown dry_run
+    Set-Sample OL
+    Wait-State online idle
     foreach ($fault in 'malformed','duplicate','stall') {
         Set-Sample $fault
         Wait-State unknown idle
@@ -169,7 +171,7 @@ try {
     Set-Sample OB
     Wait-State on_battery pending -Live
     Set-Sample stale
-    Wait-State unknown idle -Live
+    Wait-State unknown awaiting_metric -Live
     Start-Sleep -Milliseconds 2200
     Set-Sample OB
     # The next valid sample must confirm the elapsed countdown. A restarted
