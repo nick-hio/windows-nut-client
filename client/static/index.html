@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Windows NUT Client</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <svg class="sprite" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="bolt" viewBox="0 0 24 24">
+        <path d="M14 2 4 14h7l-1 8 10-12h-7z" />
+      </symbol>
+      <symbol id="pc" viewBox="0 0 24 24">
+        <rect x="2" y="4" width="20" height="14" rx="2" />
+        <path d="M8 21h8m-4 0v-3" />
+      </symbol>
+      <symbol id="sliders" viewBox="0 0 24 24">
+        <path d="M3 7h4m6 0h8M3 17h9m6 0h3" />
+        <circle cx="10" cy="7" r="3" />
+        <circle cx="15" cy="17" r="3" />
+      </symbol>
+    </svg>
+    <header>
+      <div class="wrap bar">
+        <div class="brand">
+          <span class="logo"
+            ><svg><use href="#bolt" /></svg></span
+          >Windows NUT Client
+        </div>
+        <button hidden id="logout">Sign out</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <form id="login" class="panel">
+        <h1>Sign in</h1>
+        <label
+          >Admin token<input
+            required
+            type="password"
+            id="token"
+            autocomplete="current-password"
+        /></label>
+        <button class="primary">Open dashboard</button>
+        <div role="alert" id="error"></div>
+      </form>
+      <section id="overview" hidden>
+        <div class="bar">
+          <h1>Overview</h1>
+          <button id="settings">
+            <svg><use href="#sliders" /></svg>Configuration
+          </button>
+        </div>
+        <div class="hero">
+          <div class="source">
+            <div class="eyebrow" id="source"></div>
+            <h2 id="power"></h2>
+            <div id="sample"></div>
+          </div>
+          <div class="meter">
+            <svg viewBox="0 0 120 120">
+              <circle cx="60" cy="60" r="52" />
+              <circle id="charge" cx="60" cy="60" r="52" pathLength="100" />
+            </svg>
+            <div><strong id="battery"></strong>Battery</div>
+          </div>
+          <div class="metrics">
+            <div>Runtime<strong id="runtime"></strong></div>
+            <div>Load<strong id="load"></strong></div>
+          </div>
+        </div>
+        <div class="bar">
+          <h2>Machines <span id="count"></span></h2>
+          <span role="status" id="notice"></span>
+        </div>
+        <div class="panel" id="machines"></div>
+      </section>
+    </main>
+    <dialog id="editor">
+      <form id="edit">
+        <div class="bar">
+          <h2 id="title">Configuration</h2>
+          <button type="button" id="close" aria-label="Close">×</button>
+        </div>
+        <div id="fields"></div>
+        <div role="alert" id="problem"></div>
+        <footer>
+          <button type="button" id="cancel">Cancel</button
+          ><button class="primary" id="save">Save changes</button>
+        </footer>
+      </form>
+    </dialog>
+    <template id="row"
+      ><div class="machine">
+        <div class="identity">
+          <span class="icon"
+            ><svg><use href="#pc" /></svg
+          ></span>
+          <div><b></b><small></small></div>
+        </div>
+        <span class="mode"></span><span class="action"></span
+        ><button>Edit rules</button>
+      </div></template
+    >
+  </body>
+</html>
