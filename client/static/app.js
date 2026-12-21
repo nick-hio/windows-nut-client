@@ -42,7 +42,10 @@ const labels = {
   local_error: "Shutdown failed",
 };
 async function api(path, body) {
+  if (!token) throw Error("Sign in again.");
   const response = await fetch("/api/" + path, {
+    redirect: "error",
+    signal: AbortSignal.timeout(8000),
     method: body ? "PUT" : "GET",
     headers: {
       Authorization: "Bearer " + token,
@@ -81,6 +84,7 @@ function show(data) {
   $("mode").classList.toggle("live", !data.dry_run);
   $("action").textContent =
     labels[data.action] +
+    (data.action === "local_error" && data.shutdown_error ? " · " + data.shutdown_error : "") +
     (data.action === "pending" ? " · " + Math.ceil(data.remaining_seconds) + "s" : "");
 }
 async function refresh() {
@@ -88,7 +92,13 @@ async function refresh() {
     show(await api("status"));
     $("notice").textContent = "";
   } catch {
-    $("notice").textContent = "Disconnected · data may be stale";
+    clearInterval(timer);
+    token = undefined;
+    lastStatus = undefined;
+    $("editor").close();
+    $("overview").hidden = $("logout").hidden = true;
+    $("login").hidden = false;
+    $("error").textContent = "Disconnected. Check the monitor and sign in again.";
   }
 }
 $("login").onsubmit = async (event) => {
@@ -96,6 +106,7 @@ $("login").onsubmit = async (event) => {
   token = $("token").value;
   try {
     show(await api("status"));
+    $("error").textContent = "";
     $("login").hidden = true;
     $("token").value = "";
     $("overview").hidden = $("logout").hidden = false;
@@ -149,7 +160,7 @@ async function openEditor(rulesOnly) {
         field.prepend(input);
       } else {
         input.type = "number";
-        input.min = key === "contact_loss_seconds" ? 1 : 0;
+        input.min = key === "contact_loss_seconds" ? 2 * edit.config.poll_seconds : 0;
         input.max = key === "battery_below" ? 100 : 604800;
         input.required = key === "delay_seconds";
         input.placeholder = "Disabled";

@@ -13,7 +13,7 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Do not add shell quote
 | `nut.port` | `3493` | TCP port, 1–65535 |
 | `nut.ups` | Required | UPS identifier on the server, 1–100 letters, digits, dots, underscores or hyphens |
 | `nut.authenticate` | `false` | Send `NUT_USERNAME` and `NUT_PASSWORD` before reading variables |
-| `poll_seconds` | `5` | Seconds between completed monitoring cycles and the next poll, 1–60 |
+| `poll_seconds` | `5` | Seconds between a completed NUT read and the next poll, 1–60 |
 | `shutdown` | Required | Rules for the PC running this monitor |
 
 The client reads [NUT variables](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html) over plain TCP. Restrict this traffic to a trusted network or tunnel. Authentication does not encrypt it. Use a read-only account where needed. Protect dashboard access like access to the configuration files. An administrator can redirect the server connection and enable shutdown.
@@ -26,7 +26,7 @@ Set these properties under `shutdown`. Use [config.example.yaml](config.example.
 | --- | --- | --- |
 | `dry_run` | `true` | Report the shutdown decision without sending a shutdown command |
 | `force` | `false` | Force applications to close during shutdown. Unsaved work can be lost. |
-| `contact_loss_seconds` | `null` | Shut down after losing UPS data during an outage. Set 1–604800 seconds or leave disabled. |
+| `contact_loss_seconds` | `null` | Shut down after losing UPS data during an outage. Set at least twice `poll_seconds`, up to 604800 seconds, or leave disabled. |
 | `battery_below` | `null` | Trigger at or below this percentage, 0–100 |
 | `runtime_below_seconds` | `null` | Trigger at or below this remaining battery runtime |
 | `on_battery_seconds` | `null` | Trigger after this much continuous time on battery |
@@ -35,17 +35,18 @@ Set these properties under `shutdown`. Use [config.example.yaml](config.example.
 The ordinary thresholds and delay accept integer seconds from 0 to 604800. A null threshold disables that trigger. The example explicitly sets 25% and 300 seconds.
 
 - On battery (`OB`), any active trigger starts the delay. Missing readings cannot satisfy a threshold. Allow for polling, network delays and the time Windows needs to shut down.
-- Online power (`OL`), loss of all active triggers or unavailable data cancels the ordinary countdown. A gap longer than `poll_seconds + 8` seconds resets the time on battery and the delay and clears the last confirmed outage. Duplicate status, charge, runtime or load readings invalidate the sample.
+- Online power (`OL`) or loss of all active triggers cancels the ordinary countdown. A failed poll reports `unknown`. It cannot trigger an ordinary shutdown. If a valid reading confirms the trigger within `poll_seconds + 8` seconds of the last valid sample, the countdown includes the brief interruption. Longer gaps reset both ordinary timers. Duplicate status, charge, runtime or load readings invalidate the sample.
 - Low battery on battery (`OB LB`) and forced shutdown (`FSD`) bypass thresholds and delay. Calibration (`CAL`) suppresses all triggers except `FSD`. Dry run still applies. A live rule can act immediately after startup or a save.
 - The only command is [Windows shutdown](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) with `shutdown.exe /s /t 0`. It targets this PC. Power restoration cannot recall a command already sent.
-- A successful command suppresses further attempts until power returns or monitoring restarts. A failed command retries after at least 30 seconds while the rule remains active. Saving changes restarts monitoring and resets timers.
+- After Windows accepts a request, the monitor suppresses duplicates. If `force` is off and the PC stays on, a worsening condition can prompt one more request at low battery and another at `FSD`. The monitor never enables `force` automatically.
+- The monitor continues polling during a shutdown attempt. A failed or timed-out command retries after at least 30 seconds while the rule remains active. An urgent attempt preserves an ordinary countdown if its trigger remains active. Saving changes restarts monitoring and resets timers.
 
 ## Unattended operation
 
-Windows applications can block an ordinary shutdown. Enable `force: true` to add [`/f`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) to the initial request. **This can discard unsaved work.** A “Sent” status confirms only that Windows accepted the request.
+Open applications or other signed-in users can prevent an ordinary shutdown. Check the dashboard and `monitor.log` for command errors. Enable `force: true` to add [`/f`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) to the initial request. **This can discard unsaved work.** A “Sent” status confirms only that Windows accepted the request.
 
-If the server or switch may shut down before the PC, consider `contact_loss_seconds: 30` with the default five-second polling interval. This is an independent [loss-of-contact policy](https://networkupstools.org/docs/man/upsmon.conf.html). Use a period longer than several polls but shorter than the remaining battery runtime. Test it in dry run first.
+If the server or switch may shut down before the PC, consider `contact_loss_seconds: 30` with the default five-second polling interval. This is an independent [loss-of-contact policy](https://networkupstools.org/docs/man/upsmon.conf.html). Allow several polls and network timeouts while leaving enough battery runtime for Windows to shut down. A single slow poll can exceed a short limit. Test it in dry run first.
 
 - After confirmed battery power, low battery or forced shutdown, a failed poll checks the time since that last confirmation. Once the limit is reached, the PC requests shutdown without another delay. Failed polls include missing, stale and invalid replies. The power API continues to report `unknown`.
-- Startup, restored mains power, calibration, a monitoring gap beyond the freshness limit, and a save or restart clear the outage history. A lost connection alone after an online reading cannot cause shutdown. A valid battery reading starts the loss interval over.
+- Startup, restored mains power, calibration, a gap between completed poll attempts beyond the freshness limit, and a save or restart clear the outage history. A lost connection alone after an online reading cannot cause shutdown. A valid battery reading starts the loss interval over.
 - A network failure can mask restored mains power. With this option enabled the PC may still shut down. This client polls NUT without registering as a secondary. The primary does not wait for it. Use a stable server address and keep the network powered. If the PC never observes the outage it cannot infer one.

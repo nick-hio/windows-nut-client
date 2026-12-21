@@ -1,20 +1,43 @@
-// Keep a bounded, best-effort diagnostic history beside the protected settings.
-// Only pass fixed messages and sanitized errors here.
+// Keep diagnostics off the monitoring path, including when a console or disk
+// blocks. Drop messages if the bounded queue fills. Never enqueue credentials.
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
-    path::Path,
-    sync::Mutex,
+    path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        mpsc::{self, SyncSender},
+    },
 };
 
 pub fn record(dir: &Path, message: impl std::fmt::Display) {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK.lock().unwrap();
-    let line = format!("{} {message}", crate::nut::timestamp());
-    let _ = writeln!(io::stderr(), "{line}");
-    if let Err(err) = append(dir, &line) {
-        let _ = writeln!(io::stderr(), "Cannot write monitor.log: {err}");
-    }
+    static QUEUE: OnceLock<SyncSender<(PathBuf, String)>> = OnceLock::new();
+    let sender = QUEUE.get_or_init(|| {
+        let (sender, receiver) = mpsc::sync_channel::<(PathBuf, String)>(128);
+        let _ = std::thread::Builder::new()
+            .name("monitor-log".into())
+            .spawn(move || {
+                for (dir, line) in receiver {
+                    let _ = append(&dir, &line);
+                }
+            });
+        sender
+    });
+    let _ = sender.try_send((
+        dir.to_owned(),
+        format!("{} {message}", crate::nut::timestamp()),
+    ));
+}
+
+// On a fatal startup error the process may exit before the queue drains.
+pub fn startup_failure(dir: &Path) {
+    let _ = append(
+        dir,
+        &format!(
+            "{} Monitor failed. Check configuration, credentials and directory access.",
+            crate::nut::timestamp()
+        ),
+    );
 }
 
 fn append(dir: &Path, line: &str) -> io::Result<()> {

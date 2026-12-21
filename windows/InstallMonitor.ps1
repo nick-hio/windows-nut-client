@@ -54,6 +54,10 @@ try {
     if ($task) {
         $task | Stop-ScheduledTask -ErrorAction Continue
         $task | Unregister-ScheduledTask -Confirm:$false -ErrorAction Continue
+        # Task Scheduler can return before the executable has released its files.
+        Get-Process -Name 'windows-nut-client' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -eq $exe } |
+            Wait-Process -Timeout 10 -ErrorAction Continue
     }
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue
     throw

@@ -63,7 +63,7 @@ impl Secrets {
             let mut tmp = NamedTempFile::new_in(dir)?;
             writeln!(tmp, "WNC_ADMIN_TOKEN={token}")?;
             tmp.persist_noclobber(&file)?;
-            println!("Created administrator token in {}", file.display());
+            crate::log::record(dir, "Created administrator token");
         }
         let mut values = HashMap::new();
         if file.try_exists()? {
@@ -150,8 +150,8 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     ensure!(
         rules
             .contact_loss_seconds
-            .is_none_or(|s| (1..=604800).contains(&s)),
-        "contact_loss_seconds must be null or 1–604800"
+            .is_none_or(|s| (config.poll_seconds * 2..=604800).contains(&s)),
+        "contact_loss_seconds must be null or between twice poll_seconds and 604800"
     );
     let token = secrets.get("WNC_ADMIN_TOKEN");
     ensure!(
@@ -220,6 +220,7 @@ mod tests {
         }
         for bad in [
             "contact_loss_seconds: 0",
+            "contact_loss_seconds: 9",
             "contact_loss_seconds: 604801",
             "battery_below: 101",
             "delay_seconds: 604801",

@@ -32,12 +32,29 @@ pub struct Decision {
     pub remaining_seconds: Option<f64>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Urgency {
+    Normal,
+    LowBattery,
+    ForcedShutdown,
+}
+
+impl From<Power> for Urgency {
+    fn from(power: Power) -> Self {
+        match power {
+            Power::LowBattery => Self::LowBattery,
+            Power::ForcedShutdown => Self::ForcedShutdown,
+            _ => Self::Normal,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Rule {
     since: Option<Instant>,
     last_battery: Option<Instant>,
     pending: Option<Instant>,
-    sent: bool,
+    sent: Option<Urgency>,
     retry_at: Option<Instant>,
 }
 
@@ -62,12 +79,10 @@ impl Rule {
             Power::Unknown => {
                 // Missing telemetry never satisfies an ordinary threshold. Only
                 // an explicit loss policy can act after a confirmed outage.
-                self.since = None;
-                self.pending = None;
                 let Some((limit, last)) = rules.contact_loss_seconds.zip(self.last_battery) else {
                     return Decision::default();
                 };
-                if self.sent {
+                if self.sent.is_some() {
                     return Decision::action(Sent);
                 }
                 return self.request(
@@ -80,12 +95,9 @@ impl Rule {
                 self.last_battery = Some(now);
             }
         }
-        if self.sent {
+        let level = Urgency::from(state.power);
+        if self.sent.is_some_and(|sent| rules.force || sent >= level) {
             return Decision::action(Sent);
-        }
-        if matches!(state.power, Power::ForcedShutdown | Power::LowBattery) {
-            self.pending = None;
-            return self.request(rules, now, 0.0);
         }
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
         let triggered = rules.on_battery_seconds.is_some_and(|s| elapsed >= s)
@@ -99,6 +111,11 @@ impl Rule {
                 .is_some_and(|(n, v)| v <= n as f64);
         if !triggered {
             self.pending = None;
+        }
+        if level != Urgency::Normal {
+            return self.request(rules, now, 0.0);
+        }
+        if !triggered {
             return Decision::default();
         }
         let left = rules.delay_seconds as f64
@@ -185,15 +202,20 @@ async fn dispatch(force: bool, dir: &Path) -> Result<(), String> {
 pub struct Live {
     pub sample: Sample,
     pub error: Option<String>,
+    pub shutdown_error: Option<String>,
+    confirmed: Option<SystemTime>,
     decision: Decision,
     checked: Option<SystemTime>,
 }
 
+fn fresh(at: SystemTime, config: &Config) -> bool {
+    at.elapsed()
+        .is_ok_and(|age| age <= Duration::from_secs(config.poll_seconds + 8))
+}
+
 impl Live {
     fn fresh(&self, config: &Config) -> bool {
-        self.checked
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age <= Duration::from_secs(config.poll_seconds + 8))
+        self.checked.is_some_and(|at| fresh(at, config))
     }
 
     pub fn current(&self, config: &Config) -> Sample {
@@ -232,92 +254,162 @@ async fn read(config: &Config, secrets: &Secrets) -> Reading {
 }
 
 pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live: Arc<Mutex<Live>>) {
+    drive(
+        &config,
+        &dir,
+        &live,
+        || read(&config, &secrets),
+        || dispatch(config.shutdown.force, &dir),
+    )
+    .await
+}
+
+type CommandResult = Result<(), String>;
+
+// Poll independently of the command timeout. Pin the read across command
+// completions so neither DNS nor an in-progress NUT read has to restart.
+async fn drive<R, D>(
+    config: &Config,
+    dir: &Path,
+    live: &Mutex<Live>,
+    mut poll: impl FnMut() -> R,
+    send: impl Fn() -> D,
+) where
+    R: Future<Output = Reading>,
+    D: Future<Output = CommandResult>,
+{
     let mut rule = Rule::default();
+    let mut command: Option<std::pin::Pin<Box<_>>> = None;
+    let mut wait = Duration::ZERO;
     loop {
-        let reading = read(&config, &secrets).await;
+        let pause = wait;
+        let next = async {
+            sleep(pause).await;
+            poll().await
+        };
+        tokio::pin!(next);
+        let reading = loop {
+            tokio::select! {
+                biased;
+                result = async { command.as_mut().unwrap().await }, if command.is_some() => {
+                    command = None;
+                    match result {
+                        Some((level, result)) => rule.finish(dir, live, level, result),
+                        None => {
+                            rule.clear_timers();
+                            *live.lock().unwrap() = Live::default();
+                            log::record(dir, "Cancelled shutdown because the reading expired");
+                        }
+                    }
+                }
+                reading = &mut next => break reading,
+            }
+        };
         let acquired = SystemTime::now();
-        rule.apply(&config, &dir, &live, reading, acquired, || {
-            dispatch(config.shutdown.force, &dir)
-        })
-        .await;
-        sleep(Duration::from_secs(config.poll_seconds)).await;
+        wait = Duration::from_secs(config.poll_seconds);
+        if matches!(&reading, Ok(s) if s.power == Power::Online) {
+            command = None;
+        }
+        if let Some(level) = rule.observe(config, dir, live, reading, acquired, command.is_some()) {
+            command = Some(Box::pin(attempt(config, live, level, &send)));
+        }
     }
 }
 
+async fn attempt<F: Future<Output = CommandResult>>(
+    config: &Config,
+    live: &Mutex<Live>,
+    level: Urgency,
+    send: impl FnOnce() -> F,
+) -> Option<(Urgency, CommandResult)> {
+    if !live.lock().unwrap().fresh(config) {
+        return None;
+    }
+    let result = timeout(COMMAND_TIMEOUT, send())
+        .await
+        .unwrap_or_else(|_| Err("command timed out".into()));
+    Some((level, result))
+}
+
 impl Rule {
-    async fn apply<F: Future<Output = Result<(), String>>>(
+    fn observe(
         &mut self,
         config: &Config,
         dir: &Path,
         live: &Mutex<Live>,
         reading: Reading,
         acquired: SystemTime,
-        send: impl FnOnce() -> F,
-    ) {
+        running: bool,
+    ) -> Option<Urgency> {
         let (sample, error) = match reading {
             Ok(sample) => (sample, None),
             Err(err) => (Sample::default(), Some(err)),
         };
-        {
-            let state = live.lock().unwrap();
-            let changed = state.sample.power != sample.power || state.error != error;
-            drop(state);
-            if changed {
-                log::record(
-                    dir,
-                    format_args!("UPS {:?} {}", sample.power, error.as_deref().unwrap_or("")),
-                );
-            }
-            let mut state = live.lock().unwrap();
-            if !state.fresh(config) {
-                self.clear_timers();
-            }
-            state.checked = Some(acquired);
-            if !state.fresh(config) {
-                self.clear_timers();
-                *state = Live::default();
-                return;
-            }
-            state.decision = self.evaluate(&config.shutdown, &sample, Instant::now());
-            state.sample = sample;
-            state.error = error;
-            if state.decision.action != Action::Shutdown {
-                return;
-            }
+        let mut state = live.lock().unwrap();
+        if !state.fresh(config) {
+            self.clear_timers();
         }
-        log::record(dir, "Local shutdown requested");
-        self.send_if_fresh(config, dir, live, send).await;
+        if !state.confirmed.is_some_and(|at| fresh(at, config)) {
+            // An isolated bad reply pauses normal decisions, but repeated
+            // failed polls must not extend the last good reading's lifetime.
+            self.since = None;
+            self.pending = None;
+        }
+        if !fresh(acquired, config) {
+            self.clear_timers();
+            *state = Live::default();
+            return None;
+        }
+        if sample.power != Power::Unknown {
+            state.confirmed = Some(acquired);
+        }
+        if sample.power == Power::Online {
+            state.shutdown_error = None;
+        }
+        let mut decision = self.evaluate(&config.shutdown, &sample, Instant::now());
+        if running {
+            decision = Decision::action(Action::Shutdown);
+        }
+        let launch = !running && decision.action == Action::Shutdown;
+        let level = Urgency::from(sample.power);
+        if state.sample.power != sample.power
+            || state.error != error
+            || state.decision.action != decision.action
+        {
+            log::record(
+                dir,
+                format_args!(
+                    "UPS {:?}, action {:?} {}",
+                    sample.power,
+                    decision.action,
+                    error.as_deref().unwrap_or("")
+                ),
+            );
+        }
+        state.decision = decision;
+        state.sample = sample;
+        state.error = error;
+        state.checked = Some(acquired);
+        launch.then_some(level)
     }
 
-    async fn send_if_fresh<F: Future<Output = Result<(), String>>>(
-        &mut self,
-        config: &Config,
-        dir: &Path,
-        live: &Mutex<Live>,
-        send: impl FnOnce() -> F,
-    ) {
-        if !live.lock().unwrap().fresh(config) {
-            self.clear_timers();
-            *live.lock().unwrap() = Live::default();
-            log::record(dir, "Cancelled shutdown because the reading expired");
-            return;
-        }
-        let result = timeout(COMMAND_TIMEOUT, send())
-            .await
-            .unwrap_or_else(|_| Err("command timed out".into()));
-        let action = match result {
+    fn finish(&mut self, dir: &Path, live: &Mutex<Live>, level: Urgency, result: CommandResult) {
+        let mut state = live.lock().unwrap();
+        state.decision = Decision::action(match result {
             Ok(()) => {
-                self.sent = true;
+                self.sent = Some(level);
+                self.retry_at = None;
+                state.shutdown_error = None;
                 log::record(dir, "Shutdown command succeeded");
                 Action::Sent
             }
             Err(err) => {
                 self.retry_at = Some(Instant::now() + Duration::from_secs(30));
                 log::record(dir, format_args!("Shutdown failed: {err}"));
+                state.shutdown_error = Some(err);
                 Action::LocalError
             }
-        };
-        live.lock().unwrap().decision.action = action;
+        });
     }
 }
 
@@ -330,8 +422,193 @@ mod tests {
         parse(include_str!("../config.example.yaml"), &Secrets::test()).unwrap()
     }
 
+    // Single-step the same evaluation, dispatch guard and completion paths
+    // used by drive. Only the supplied mock can execute.
+    impl Rule {
+        async fn apply<F: Future<Output = CommandResult>>(
+            &mut self,
+            config: &Config,
+            dir: &Path,
+            live: &Mutex<Live>,
+            reading: Reading,
+            acquired: SystemTime,
+            send: impl FnOnce() -> F,
+        ) {
+            if let Some(level) = self.observe(config, dir, live, reading, acquired, false) {
+                let (level, result) = attempt(config, live, level, send).await.unwrap();
+                self.finish(dir, live, level, result);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_after_command_and_nut_timeouts_without_pausing_polls() {
+        use std::cell::Cell;
+        let mut config = example();
+        config.shutdown.dry_run = false;
+        config.shutdown.contact_loss_seconds = Some(15);
+        let live = Mutex::new(Live::default());
+        let dir = tempfile::tempdir().unwrap();
+        let polls = Cell::new(0);
+        let calls = Cell::new(0);
+        let poll = || async {
+            polls.set(polls.get() + 1);
+            if polls.get() == 1 {
+                return sample(Power::OnBattery);
+            }
+            sleep(Duration::from_secs(5)).await;
+            Err("NUT timed out".into())
+        };
+        let send = || async {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        };
+        // Samples at 0,10,20,... Shutdown at 20 times out at 27. First
+        // eligible fresh failed poll after the 30s retry delay is at 60.
+        let worker = drive(&config, dir.path(), &live, poll, send);
+        tokio::pin!(worker);
+        assert!(timeout(Duration::from_secs(58), &mut worker).await.is_err());
+        assert_eq!(polls.get(), 7);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(live.lock().unwrap().decision.action, Action::LocalError);
+        assert!(timeout(Duration::from_secs(5), &mut worker).await.is_err());
+        assert_eq!(calls.get(), 2);
+        assert_eq!(live.lock().unwrap().decision.action, Action::Sent);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn brief_misses_do_not_starve_a_countdown_but_expired_data_cannot_finish_it() {
+        let mut config = example();
+        config.shutdown.dry_run = false;
+        config.shutdown.delay_seconds = 20;
+        let dir = tempfile::tempdir().unwrap();
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let battery = || {
+            Ok(Sample {
+                power: Power::OnBattery,
+                battery_percent: Some(5.),
+                ..Default::default()
+            })
+        };
+        for second in (0..=20).step_by(5) {
+            if second > 0 {
+                sleep(Duration::from_secs(5)).await;
+            }
+            let reading = if second % 10 == 5 {
+                Err("stale".into())
+            } else {
+                battery()
+            };
+            let launch = rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                reading,
+                SystemTime::now(),
+                false,
+            );
+            assert_eq!(launch.is_some(), second == 20);
+        }
+        live.lock().unwrap().confirmed = Some(SystemTime::now() - Duration::from_secs(14));
+        assert!(
+            rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                battery(),
+                SystemTime::now(),
+                false
+            )
+            .is_none()
+        );
+        assert_eq!(live.lock().unwrap().decision.action, Action::Pending);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn urgent_failure_keeps_active_normal_delay() {
+        let mut config = example();
+        config.shutdown.dry_run = false;
+        let live = Mutex::new(Live::default());
+        let dir = tempfile::tempdir().unwrap();
+        let mut rule = Rule::default();
+        let mut calls = 0;
+        for seconds in (0..=85).step_by(5) {
+            if seconds > 0 {
+                sleep(Duration::from_secs(5)).await;
+            }
+            let power = if seconds == 55 {
+                Power::LowBattery
+            } else {
+                Power::OnBattery
+            };
+            let mut reading = sample(power).unwrap();
+            reading.battery_percent = Some(10.);
+            rule.apply(
+                &config,
+                dir.path(),
+                &live,
+                Ok(reading),
+                SystemTime::now(),
+                || async {
+                    calls += 1;
+                    if calls == 1 {
+                        Err("blocked".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .await;
+        }
+        assert_eq!(calls, 2);
+        assert_eq!(live.lock().unwrap().decision.action, Action::Sent);
+    }
+
+    #[tokio::test]
+    async fn accepted_unforced_requests_only_repeat_on_escalation() {
+        use Power::*;
+        let mut config = example();
+        config.shutdown.dry_run = false;
+        config.shutdown.delay_seconds = 0;
+        config.shutdown.on_battery_seconds = Some(0);
+        let dir = tempfile::tempdir().unwrap();
+        for force in [false, true] {
+            config.shutdown.force = force;
+            let live = Mutex::new(Live::default());
+            let mut rule = Rule::default();
+            let mut calls = 0;
+            for power in [
+                OnBattery,
+                OnBattery,
+                LowBattery,
+                OnBattery,
+                LowBattery,
+                ForcedShutdown,
+                ForcedShutdown,
+            ] {
+                rule.apply(
+                    &config,
+                    dir.path(),
+                    &live,
+                    sample(power),
+                    SystemTime::now(),
+                    || async {
+                        calls += 1;
+                        Ok(())
+                    },
+                )
+                .await;
+            }
+            assert_eq!(calls, if force { 1 } else { 3 });
+        }
+    }
+
     #[test]
-    fn thresholds_require_continuous_samples() {
+    fn normal_thresholds_need_fresh_confirmation_after_a_missed_poll() {
         let mut config = example();
         let m = &mut config.shutdown;
         m.on_battery_seconds = Some(10);
@@ -359,7 +636,8 @@ mod tests {
             Some(5.0)
         );
         assert_eq!(check(11, Unknown, None, None).action, Idle);
-        assert_eq!(check(15, OnBattery, None, None).action, Idle);
+        assert_eq!(check(15, OnBattery, None, None).action, Shutdown);
+        assert_eq!(check(15, Online, None, None).action, Idle);
         assert_eq!(check(16, OnBattery, Some(25.0), None).action, Pending);
         assert_eq!(check(17, Online, None, None).action, Idle);
         assert_eq!(check(21, OnBattery, None, Some(300.0)).action, Pending);
@@ -389,7 +667,7 @@ mod tests {
                     .action,
                 Action::Shutdown
             );
-            rule.sent = true;
+            rule.sent = Some(Urgency::from(power));
             rule.evaluate(m, &Sample::default(), now);
             assert_eq!(rule.evaluate(m, &sample, now).action, Action::Sent);
             rule.evaluate(
@@ -557,7 +835,6 @@ mod tests {
     async fn pause_before_dispatch_discards_decision() {
         let mut config = example();
         config.shutdown.dry_run = false;
-        let dir = tempfile::tempdir().unwrap();
         let mut rule = Rule::default();
         let sample = sample(Power::LowBattery).unwrap();
         let decision = rule.evaluate(&config.shutdown, &sample, Instant::now());
@@ -568,12 +845,12 @@ mod tests {
             checked: Some(SystemTime::now() - Duration::from_secs(30)),
             ..Default::default()
         });
-        rule.send_if_fresh(&config, dir.path(), &live, || async {
+        let result = attempt(&config, &live, Urgency::LowBattery, || async {
             panic!("expired shutdown")
         })
         .await;
-        assert_eq!(live.lock().unwrap().decision.action, Action::Idle);
-        assert!(rule.last_battery.is_none());
+        assert!(result.is_none());
+        assert_eq!(live.lock().unwrap().decision(&config).action, Action::Idle);
     }
 
     #[tokio::test(start_paused = true)]

@@ -67,7 +67,9 @@ function Wait-State([string]$Power, [string]$Action, [switch]$Live) {
     throw "Timed out awaiting $Power ($Action)"
 }
 
+$inheritedToken = $env:WNC_ADMIN_TOKEN
 try {
+    Remove-Item Env:WNC_ADMIN_TOKEN -ErrorAction SilentlyContinue
     # Keep the same loopback port across a client restart.
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
@@ -143,12 +145,32 @@ try {
     Set-Sample OL
     Wait-State online idle -Live
     $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
+    # A brief missing sample must not restart the normal delay. Later
+    # escalation may repeat an accepted, unforced request once per level.
+    $saved.config.shutdown.force = $false
+    $saved.config.shutdown.contact_loss_seconds = $null
+    $saved.config.shutdown.delay_seconds = 3
+    Expect-Http config 200 $auth @{revision=$saved.revision; config=$saved.config}
+    Set-Sample OB
+    Wait-State on_battery pending -Live
+    Set-Sample stale
+    Wait-State unknown idle -Live
+    Set-Sample OB
+    Wait-State on_battery sent -Live
+    Set-Sample OB_LB
+    Wait-State low_battery sent -Live
+    Start-Sleep -Milliseconds 2200
+    $recorded = (Get-Content "$root/requests.txt") -join ','
+    if ($recorded -ne '/s /t 0 /f,/s /t 0,/s /t 0') { throw "Unexpected command sequence $recorded" }
+    Set-Sample OL
+    $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
     Expect-Http config 200 $auth @{revision=$saved.revision; yaml=$doc.yaml}
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
     Start-Client
     Wait-State online idle
 } finally {
+    $env:WNC_ADMIN_TOKEN = $inheritedToken
     $listener.Stop()
     foreach ($p in $client,$fixture) {
         if ($p -and !$p.HasExited) { $p.Kill(); $p.WaitForExit() }

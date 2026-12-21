@@ -116,7 +116,7 @@ async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     Ok(Json(json!({
         "state":sample, "nut_error":live.error, "host":nut.host, "ups":nut.ups,
         "dry_run":server.config.shutdown.dry_run, "action":decision.action,
-        "remaining_seconds":decision.remaining_seconds
+        "remaining_seconds":decision.remaining_seconds,"shutdown_error":live.shutdown_error
     })))
 }
 
@@ -246,10 +246,7 @@ async fn main() -> Result<()> {
     let result = serve(&args, &path, dir).await;
     if result.is_err() && !args.check {
         // Parser diagnostics can contain configuration text. Keep them off disk.
-        log::record(
-            dir,
-            "Monitor failed. Check configuration, credentials and directory access.",
-        );
+        log::startup_failure(dir);
     }
     result
 }
@@ -274,7 +271,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         fs::File::create_new(path).and_then(|mut f| {
             std::io::Write::write_all(&mut f, include_bytes!("../config.example.yaml"))
         })?;
-        println!("Created dry-run configuration in {}", path.display());
+        log::record(dir, "Created dry-run configuration");
     }
     let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
     let secrets = Arc::new(Secrets::load(dir, !args.check)?);
