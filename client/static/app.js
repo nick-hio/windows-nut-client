@@ -29,6 +29,7 @@ function formatDate(timestamp) {
 }
 const labels = {
   online: "Online",
+  calibrating: "Calibrating",
   on_battery: "On battery",
   low_battery: "Low battery",
   forced_shutdown: "Forced shutdown",
@@ -133,20 +134,22 @@ async function openEditor(rulesOnly) {
       ["runtime_below_seconds", "Runtime at or below (s)"],
       ["on_battery_seconds", "Time on battery (s)"],
       ["delay_seconds", "Shutdown delay (s)"],
+      ["contact_loss_seconds", "Lost contact on battery (s)"],
+      ["force", "Force apps to close (unsaved work may be lost)"],
       ["dry_run", "Dry run"],
     ]) {
       const field = document.createElement("label"),
         input = document.createElement("input");
       input.name = key;
       field.textContent = label;
-      if (key === "dry_run") {
+      if (key === "dry_run" || key === "force") {
         input.type = "checkbox";
         input.checked = rules[key];
         field.className = "check wide";
         field.prepend(input);
       } else {
         input.type = "number";
-        input.min = 0;
+        input.min = key === "contact_loss_seconds" ? 1 : 0;
         input.max = key === "battery_below" ? 100 : 604800;
         input.required = key === "delay_seconds";
         input.placeholder = "Disabled";

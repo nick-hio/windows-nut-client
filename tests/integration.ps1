@@ -11,7 +11,7 @@ function Set-Sample([string]$Mode) {
 }
 
 function Start-Client([switch]$Busy) {
-    $script:client = Start-Process -FilePath $exe -ArgumentList "--port $port" -PassThru -NoNewWindow
+    $script:client = Start-Process -FilePath $exe -ArgumentList "--record-shutdown --port $port" -PassThru -NoNewWindow
     if ($Busy) {
         try {
             for ($i=0; $i -lt 100; $i++) {
@@ -40,14 +40,14 @@ function Expect-Http($Path, $Code, $Headers=@{}, $Body=$null) {
     if ($reply.StatusCode -ne $Code) { throw "$Path returned $($reply.StatusCode), expected $Code" }
 }
 
-function Wait-State([string]$Power, [string]$Action) {
+function Wait-State([string]$Power, [string]$Action, [switch]$Live) {
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
         if ($client.HasExited) { throw 'Monitor stopped unexpectedly' }
         $status = Invoke-RestMethod "$base/api/status" -Headers $auth -TimeoutSec 2
         $public = Invoke-RestMethod "$base/api/power" -TimeoutSec 2
         if ($status.state.power -eq $Power -and $status.action -eq $Action -and $public.power -eq $Power) {
-            if (!$status.dry_run -or $status.machines) { throw 'Expected a single dry-run rule' }
+            if ($status.dry_run -eq $Live.IsPresent -or $status.machines) { throw 'Unexpected shutdown mode' }
             if ($public.PSObject.Properties.Name -join ',' -ne 'power,status,sampled_at,battery_percent,runtime_seconds,load_percent') {
                 throw 'Unexpected public fields'
             }
@@ -84,14 +84,14 @@ try {
     $nutPort = Get-Content "$root/port"
     (Get-Content "$PSScriptRoot/integration.yaml" -Raw).Replace('ups: test',"ups: test, port: $nutPort") |
         Set-Content "$root/config.yaml" -Encoding utf8NoBOM -NoNewline
-    & $exe --check 2>$null
+    & $exe --record-shutdown --check 2>$null
     if ($LASTEXITCODE -eq 0 -or (Test-Path "$root/.env")) { throw 'Check should fail without credentials and leave no file' }
     "WNC_ADMIN_TOKEN=$admin" |
         Set-Content "$root/.env" -Encoding utf8BOM
-    & $exe --check
+    & $exe --record-shutdown --check
     if ($LASTEXITCODE) { throw 'Validation failed' }
     Start-Client -Busy
-    $second = Start-Process -FilePath $exe -ArgumentList "--port 0" -NoNewWindow -PassThru
+    $second = Start-Process -FilePath $exe -ArgumentList "--record-shutdown --port 0" -NoNewWindow -PassThru
     if (!$second.WaitForExit(5000)) { $second.Kill(); throw 'Duplicate monitor started' }
     if (!$second.ExitCode) { throw 'Duplicate monitor returned success' }
     Expect-Http status 401
@@ -117,6 +117,8 @@ try {
     Wait-State on_battery pending
     Set-Sample OL
     Wait-State online idle
+    Set-Sample OB_LB_CAL
+    Wait-State calibrating idle
     Set-Sample OB_LB
     Wait-State low_battery dry_run
     Set-Sample FSD
@@ -127,6 +129,21 @@ try {
         Set-Sample OL
         Wait-State online idle
     }
+    if (Test-Path "$root/requests.txt") { throw 'Dry run invoked shutdown' }
+    $doc = Invoke-RestMethod "$base/api/config" -Headers $auth
+    $doc.config.shutdown.dry_run = $false
+    $doc.config.shutdown.force = $true
+    $doc.config.shutdown.contact_loss_seconds = 3
+    Expect-Http config 200 $auth @{revision=$doc.revision; config=$doc.config}
+    Set-Sample OB
+    Wait-State on_battery pending -Live
+    Set-Sample stale
+    Wait-State unknown sent -Live
+    if ((Get-Content "$root/requests.txt" -Raw).Trim() -ne '/s /t 0 /f') { throw 'Wrong recorded request' }
+    Set-Sample OL
+    Wait-State online idle -Live
+    $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
+    Expect-Http config 200 $auth @{revision=$saved.revision; yaml=$doc.yaml}
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
     Start-Client

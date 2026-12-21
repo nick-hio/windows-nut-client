@@ -28,6 +28,9 @@ pub struct Nut {
 pub struct Shutdown {
     #[serde(default = "dry_run")]
     pub dry_run: bool,
+    #[serde(default)]
+    pub force: bool,
+    pub contact_loss_seconds: Option<u64>,
     pub battery_below: Option<u8>,
     pub runtime_below_seconds: Option<u64>,
     pub on_battery_seconds: Option<u64>,
@@ -107,7 +110,8 @@ fn valid(value: &str, max: usize, extra: &str) -> bool {
 }
 
 fn host(value: &str) -> bool {
-    valid(value, 253, ".:-") && value.as_bytes()[0].is_ascii_alphanumeric()
+    value.parse::<std::net::Ipv6Addr>().is_ok()
+        || (valid(value, 253, ".-") && value.as_bytes()[0].is_ascii_alphanumeric())
 }
 
 pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
@@ -142,6 +146,12 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
             && rules.on_battery_seconds.unwrap_or(0) <= 604800
             && rules.runtime_below_seconds.unwrap_or(0) <= 604800,
         "Invalid shutdown threshold or delay"
+    );
+    ensure!(
+        rules
+            .contact_loss_seconds
+            .is_none_or(|s| (1..=604800).contains(&s)),
+        "contact_loss_seconds must be null or 1–604800"
     );
     let token = secrets.get("WNC_ADMIN_TOKEN");
     ensure!(
@@ -209,6 +219,8 @@ mod tests {
             );
         }
         for bad in [
+            "contact_loss_seconds: 0",
+            "contact_loss_seconds: 604801",
             "battery_below: 101",
             "delay_seconds: 604801",
             "dry_run: no",

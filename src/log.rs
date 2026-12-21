@@ -1,5 +1,5 @@
 // Keep a bounded, best-effort diagnostic history beside the protected settings.
-// Only pass fixed messages, validated machine IDs and sanitized errors here.
+// Only pass fixed messages and sanitized errors here.
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},

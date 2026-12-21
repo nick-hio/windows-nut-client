@@ -6,7 +6,6 @@ use crate::{
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
@@ -36,6 +35,7 @@ pub struct Decision {
 #[derive(Default)]
 struct Rule {
     since: Option<Instant>,
+    last_battery: Option<Instant>,
     pending: Option<Instant>,
     sent: bool,
     retry_at: Option<Instant>,
@@ -45,68 +45,112 @@ impl Rule {
     fn clear_timers(&mut self) {
         self.since = None;
         self.pending = None;
+        self.last_battery = None;
     }
 
-    fn evaluate(&mut self, m: &Shutdown, state: &Sample, now: Instant) -> Decision {
+    fn evaluate(&mut self, rules: &Shutdown, state: &Sample, now: Instant) -> Decision {
         use Action::*;
-        let decision = |action| Decision {
-            action,
-            remaining_seconds: None,
-        };
-        if matches!(state.power, Power::Online | Power::Unknown) {
-            self.clear_timers();
-            if state.power == Power::Online {
+        match state.power {
+            Power::Online => {
                 *self = Self::default();
+                return Decision::default();
             }
-            return decision(Idle);
+            Power::Calibrating => {
+                self.clear_timers();
+                return Decision::default();
+            }
+            Power::Unknown => {
+                // Missing telemetry never satisfies an ordinary threshold. Only
+                // an explicit loss policy can act after a confirmed outage.
+                self.since = None;
+                self.pending = None;
+                let Some((limit, last)) = rules.contact_loss_seconds.zip(self.last_battery) else {
+                    return Decision::default();
+                };
+                if self.sent {
+                    return Decision::action(Sent);
+                }
+                return self.request(
+                    rules,
+                    now,
+                    limit as f64 - now.duration_since(last).as_secs_f64(),
+                );
+            }
+            Power::OnBattery | Power::LowBattery | Power::ForcedShutdown => {
+                self.last_battery = Some(now);
+            }
         }
         if self.sent {
-            return decision(Sent);
+            return Decision::action(Sent);
+        }
+        if matches!(state.power, Power::ForcedShutdown | Power::LowBattery) {
+            self.pending = None;
+            return self.request(rules, now, 0.0);
         }
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
-        let urgent = matches!(state.power, Power::ForcedShutdown | Power::LowBattery);
-        let triggered = m.on_battery_seconds.is_some_and(|s| elapsed >= s)
-            || m.battery_below
+        let triggered = rules.on_battery_seconds.is_some_and(|s| elapsed >= s)
+            || rules
+                .battery_below
                 .zip(state.battery_percent)
                 .is_some_and(|(n, v)| v <= f64::from(n))
-            || m.runtime_below_seconds
+            || rules
+                .runtime_below_seconds
                 .zip(state.runtime_seconds)
                 .is_some_and(|(n, v)| v <= n as f64);
-        if !urgent && !triggered {
+        if !triggered {
             self.pending = None;
-            return decision(Idle);
+            return Decision::default();
         }
-        let left = m.delay_seconds as f64
+        let left = rules.delay_seconds as f64
             - now
                 .duration_since(*self.pending.get_or_insert(now))
                 .as_secs_f64();
-        if !urgent && left > 0.0 {
+        self.request(rules, now, left)
+    }
+
+    fn request(&self, rules: &Shutdown, now: Instant, left: f64) -> Decision {
+        if left > 0.0 {
             return Decision {
-                action: Pending,
+                action: Action::Pending,
                 remaining_seconds: Some(left),
             };
         }
         if self.retry_at.is_some_and(|t| t > now) {
-            return decision(LocalError);
+            return Decision::action(Action::LocalError);
         }
-        Decision {
-            action: if m.dry_run { DryRun } else { Shutdown },
-            remaining_seconds: Some(0.0),
+        Decision::action(if rules.dry_run {
+            Action::DryRun
+        } else {
+            Action::Shutdown
+        })
+    }
+}
+
+impl Decision {
+    fn action(action: Action) -> Self {
+        Self {
+            action,
+            remaining_seconds: None,
         }
     }
 }
 
-fn command(system: &Path) -> Command {
+fn command(system: &Path, force: bool) -> Command {
     let mut cmd = Command::new(system.join("shutdown.exe"));
     cmd.args(["/s", "/t", "0"]);
+    if force {
+        cmd.arg("/f");
+    }
     cmd
 }
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(7);
 
-async fn dispatch() -> Result<(), String> {
+#[cfg(not(feature = "test-recorder"))]
+async fn dispatch(force: bool, _dir: &Path) -> Result<(), String> {
+    use std::process::Stdio;
     let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
-    let mut cmd = command(&PathBuf::from(root).join("System32"));
+    let mut cmd = command(&PathBuf::from(root).join("System32"), force);
     cmd.kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -117,6 +161,24 @@ async fn dispatch() -> Result<(), String> {
     } else {
         Err(status.to_string())
     }
+}
+
+#[cfg(feature = "test-recorder")]
+async fn dispatch(force: bool, dir: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let cmd = command(Path::new("System32"), force);
+    let args = cmd
+        .as_std()
+        .get_args()
+        .map(|v| v.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("requests.txt"))
+        .map_err(|e| e.to_string())?;
+    writeln!(file, "{args}").map_err(|e| e.to_string())
 }
 
 #[derive(Default)]
@@ -142,8 +204,8 @@ impl Live {
         }
     }
 
-    pub fn decision(&self, sample: &Sample) -> Decision {
-        if sample.power == Power::Unknown {
+    pub fn decision(&self, config: &Config) -> Decision {
+        if !self.fresh(config) {
             return Decision::default();
         }
         self.decision.clone()
@@ -173,7 +235,11 @@ pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live:
     let mut rule = Rule::default();
     loop {
         let reading = read(&config, &secrets).await;
-        rule.apply(&config, &dir, &live, reading, dispatch).await;
+        let acquired = SystemTime::now();
+        rule.apply(&config, &dir, &live, reading, acquired, || {
+            dispatch(config.shutdown.force, &dir)
+        })
+        .await;
         sleep(Duration::from_secs(config.poll_seconds)).await;
     }
 }
@@ -185,6 +251,7 @@ impl Rule {
         dir: &Path,
         live: &Mutex<Live>,
         reading: Reading,
+        acquired: SystemTime,
         send: impl FnOnce() -> F,
     ) {
         let (sample, error) = match reading {
@@ -192,25 +259,49 @@ impl Rule {
             Err(err) => (Sample::default(), Some(err)),
         };
         {
-            let mut state = live.lock().unwrap();
-            if !state.fresh(config) {
-                self.clear_timers();
-            }
-            if state.sample.power != sample.power || state.error != error {
+            let state = live.lock().unwrap();
+            let changed = state.sample.power != sample.power || state.error != error;
+            drop(state);
+            if changed {
                 log::record(
                     dir,
                     format_args!("UPS {:?} {}", sample.power, error.as_deref().unwrap_or("")),
                 );
             }
+            let mut state = live.lock().unwrap();
+            if !state.fresh(config) {
+                self.clear_timers();
+            }
+            state.checked = Some(acquired);
+            if !state.fresh(config) {
+                self.clear_timers();
+                *state = Live::default();
+                return;
+            }
             state.decision = self.evaluate(&config.shutdown, &sample, Instant::now());
             state.sample = sample;
             state.error = error;
-            state.checked = Some(SystemTime::now());
             if state.decision.action != Action::Shutdown {
                 return;
             }
         }
         log::record(dir, "Local shutdown requested");
+        self.send_if_fresh(config, dir, live, send).await;
+    }
+
+    async fn send_if_fresh<F: Future<Output = Result<(), String>>>(
+        &mut self,
+        config: &Config,
+        dir: &Path,
+        live: &Mutex<Live>,
+        send: impl FnOnce() -> F,
+    ) {
+        if !live.lock().unwrap().fresh(config) {
+            self.clear_timers();
+            *live.lock().unwrap() = Live::default();
+            log::record(dir, "Cancelled shutdown because the reading expired");
+            return;
+        }
         let result = timeout(COMMAND_TIMEOUT, send())
             .await
             .unwrap_or_else(|_| Err("command timed out".into()));
@@ -324,7 +415,7 @@ mod tests {
         };
         let sample = live.current(&example());
         assert_eq!(sample.power, Power::Unknown);
-        assert_eq!(live.decision(&sample).action, Action::Idle);
+        assert_eq!(live.decision(&example()).action, Action::Idle);
     }
 
     fn sample(power: Power) -> Reading {
@@ -354,14 +445,21 @@ mod tests {
         ] {
             sleep(Duration::from_secs(seconds)).await;
             config.shutdown.dry_run = dry_run;
-            rule.apply(&config, dir.path(), &live, sample(power), || async {
-                calls += 1;
-                if calls == 1 {
-                    Err("simulated failure".into())
-                } else {
-                    Ok(())
-                }
-            })
+            rule.apply(
+                &config,
+                dir.path(),
+                &live,
+                sample(power),
+                SystemTime::now(),
+                || async {
+                    calls += 1;
+                    if calls == 1 {
+                        Err("simulated failure".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
             .await;
             assert_eq!(live.lock().unwrap().decision.action, expected);
         }
@@ -381,6 +479,7 @@ mod tests {
                 dir.path(),
                 &live,
                 sample(Power::ForcedShutdown),
+                SystemTime::now(),
                 std::future::pending,
             )
             .await;
@@ -404,6 +503,7 @@ mod tests {
                 dir.path(),
                 &live,
                 sample(Power::OnBattery),
+                SystemTime::now(),
                 || async { panic!() },
             )
             .await;
@@ -416,9 +516,110 @@ mod tests {
     }
 
     #[test]
+    fn loss_requires_a_confirmed_outage_and_explicit_policy() {
+        use Action::*;
+        use Power::*;
+        let mut config = example();
+        let m = &mut config.shutdown;
+        let start = Instant::now();
+        for (initial, limit, dry, expected) in [
+            (OnBattery, None, false, Idle),
+            (Online, Some(15), false, Idle),
+            (Calibrating, Some(15), false, Idle),
+            (Unknown, Some(15), false, Idle),
+            (OnBattery, Some(15), false, Shutdown),
+            (LowBattery, Some(15), true, DryRun),
+            (ForcedShutdown, Some(15), true, DryRun),
+        ] {
+            let mut rule = Rule::default();
+            m.contact_loss_seconds = limit;
+            m.dry_run = dry;
+            rule.evaluate(m, &sample(initial).unwrap(), start);
+            for t in [5, 10, 15] {
+                let result = rule.evaluate(m, &Sample::default(), start + Duration::from_secs(t));
+                let action = if expected == Idle || t == 15 {
+                    expected
+                } else {
+                    Pending
+                };
+                assert_eq!(result.action, action, "{initial:?} at {t}");
+            }
+            rule.evaluate(m, &sample(Online).unwrap(), start + Duration::from_secs(20));
+            assert_eq!(
+                rule.evaluate(m, &Sample::default(), start + Duration::from_secs(40))
+                    .action,
+                Idle
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pause_before_dispatch_discards_decision() {
+        let mut config = example();
+        config.shutdown.dry_run = false;
+        let dir = tempfile::tempdir().unwrap();
+        let mut rule = Rule::default();
+        let sample = sample(Power::LowBattery).unwrap();
+        let decision = rule.evaluate(&config.shutdown, &sample, Instant::now());
+        assert_eq!(decision.action, Action::Shutdown);
+        let live = Mutex::new(Live {
+            sample,
+            decision,
+            checked: Some(SystemTime::now() - Duration::from_secs(30)),
+            ..Default::default()
+        });
+        rule.send_if_fresh(&config, dir.path(), &live, || async {
+            panic!("expired shutdown")
+        })
+        .await;
+        assert_eq!(live.lock().unwrap().decision.action, Action::Idle);
+        assert!(rule.last_battery.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cleared_threshold_restarts_normal_delay() {
+        let mut config = example();
+        config.shutdown.dry_run = false;
+        config.shutdown.delay_seconds = 5;
+        let mut rule = Rule::default();
+        let live = Mutex::new(Live::default());
+        let dir = tempfile::tempdir().unwrap();
+        let mut calls = 0;
+        for (elapsed, battery, action) in [
+            (0, 20., Action::Pending),
+            (4, 40., Action::Idle),
+            (1, 20., Action::Pending),
+            (5, 20., Action::Sent),
+        ] {
+            sleep(Duration::from_secs(elapsed)).await;
+            let mut reading = sample(Power::OnBattery).unwrap();
+            reading.battery_percent = Some(battery);
+            rule.apply(
+                &config,
+                dir.path(),
+                &live,
+                Ok(reading),
+                SystemTime::now(),
+                || async {
+                    calls += 1;
+                    Ok(())
+                },
+            )
+            .await;
+            assert_eq!(live.lock().unwrap().decision.action, action);
+        }
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
     fn shutdown_command_can_only_target_this_pc() {
         let system = Path::new("System32");
-        let cmd = command(system);
+        let forced = command(system, true);
+        assert_eq!(
+            forced.as_std().get_args().collect::<Vec<_>>(),
+            ["/s", "/t", "0", "/f"]
+        );
+        let cmd = command(system, false);
         assert_eq!(cmd.as_std().get_program(), system.join("shutdown.exe"));
         assert_eq!(
             cmd.as_std().get_args().collect::<Vec<_>>(),

@@ -17,6 +17,7 @@ pub enum Power {
     #[default]
     Unknown,
     Online,
+    Calibrating,
     OnBattery,
     LowBattery,
     ForcedShutdown,
@@ -36,6 +37,7 @@ fn power(status: &str) -> Power {
     let has = |flag| status.split_ascii_whitespace().any(|v| v == flag);
     match (has("FSD"), has("OL"), has("OB"), has("LB")) {
         (true, ..) => Power::ForcedShutdown,
+        _ if has("CAL") => Power::Calibrating,
         (_, true, false, _) => Power::Online,
         (_, false, true, true) => Power::LowBattery,
         (_, false, true, false) => Power::OnBattery,
@@ -89,10 +91,13 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
         .get_mut()
         .write_all(format!("{query}\n").as_bytes())
         .await?;
-    ensure!(
-        line(&mut socket).await? == format!("BEGIN {query}"),
-        "UPS unavailable"
-    );
+    match line(&mut socket).await?.as_str() {
+        "ERR DATA-STALE" => bail!("NUT data is stale"),
+        "ERR ACCESS-DENIED" => bail!("NUT access denied"),
+        "ERR UNKNOWN-UPS" => bail!("Unknown UPS name"),
+        "ERR DRIVER-NOT-CONNECTED" => bail!("NUT driver disconnected"),
+        response => ensure!(response == format!("BEGIN {query}"), "UPS unavailable"),
+    }
     let end = format!("END {query}");
     let prefix = format!("VAR {} ", nut.ups);
     let mut sample = Sample::default();
@@ -175,6 +180,8 @@ mod tests {
             assert_eq!(power(flags), Power::Unknown);
         }
         assert_eq!(power("OL LB"), Power::Online);
+        assert_eq!(power("OB LB CAL"), Power::Calibrating);
+        assert_eq!(power("FSD CAL"), Power::ForcedShutdown);
         assert_eq!(power("FSD OL"), Power::ForcedShutdown);
         assert_eq!(power("OB LB"), Power::LowBattery);
     }

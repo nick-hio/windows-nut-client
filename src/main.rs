@@ -38,6 +38,10 @@ struct Args {
     /// Validate settings and exit without monitoring or requesting shutdown
     #[arg(long)]
     check: bool,
+    /// Required in the integration-only build. This binary cannot shut down Windows.
+    #[cfg(feature = "test-recorder")]
+    #[arg(long, required = true)]
+    record_shutdown: bool,
 }
 
 struct Server {
@@ -107,7 +111,7 @@ async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     server.authorize(&headers)?;
     let live = server.live.lock().unwrap();
     let sample = live.current(&server.config);
-    let decision = live.decision(&sample);
+    let decision = live.decision(&server.config);
     let nut = &server.config.nut;
     Ok(Json(json!({
         "state":sample, "nut_error":live.error, "host":nut.host, "ups":nut.ups,
@@ -167,7 +171,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
             "Configuration changed. Reload or restart after external edits.".into(),
         ));
     }
-    config::write(&server.path.with_extension("yaml.bak"), &server.raw).map_err(io_error)?;
+    config::write(&server.path.with_added_extension("bak"), &server.raw).map_err(io_error)?;
     config::write(&server.path, &raw).map_err(io_error)?;
     server.worker.abort();
     let _ = (&mut server.worker).await;

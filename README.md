@@ -16,7 +16,8 @@ With no existing settings or environment overrides, the first launch creates `co
 1. Open [the dashboard](http://127.0.0.1:8080/) and enter the token value.
 2. Open **Configuration**, set `nut.host` and `nut.ups`, and save. Verify the UPS status and readings. Keep the server and network path powered throughout outages.
 3. Use **Edit rules** to test your thresholds in **Dry run**. Confirm startup after reboot if using the task. Check that the account running the monitor can shut down the PC.
-4. Save your work before clearing **Dry run**. A live rule can shut down Windows immediately if its condition already applies.
+4. For unattended operation, review [loss of contact and forced app closure](CONFIGURATION.md#unattended-operation). Both are off by default. Forced closure can discard unsaved work.
+5. Save your work before clearing **Dry run**. A live rule can shut down Windows immediately if its condition already applies.
 
 Use **Time zone** to change the **Updated** timestamp. This preference stays in your browser.
 
@@ -52,11 +53,11 @@ try {
 }
 ```
 
-`power` is `online`, `on_battery`, `low_battery`, `forced_shutdown` or `unknown`. Unavailable metrics are null. On startup, failed polls or samples older than `poll_seconds + 8` seconds, the API returns HTTP 200 with `unknown` and null readings. Treat connection failures as unknown too. Check the UTC `sampled_at` if your app needs a shorter freshness limit.
+`power` is `online`, `on_battery`, `low_battery`, `calibrating`, `forced_shutdown` or `unknown`. Unavailable metrics are null. On startup, failed polls or samples older than `poll_seconds + 8` seconds, the API returns HTTP 200 with `unknown` and null readings. Treat connection failures as unknown too. Check the UTC `sampled_at` if your app needs a shorter freshness limit.
 
 ## Configure this PC
 
-**Configuration** edits the full [YAML file](CONFIGURATION.md). **Edit rules** changes this PC’s shutdown settings. It rewrites the YAML and removes comments. Both editors validate the settings, save the previous file as `config.yaml.bak` and restart monitoring.
+**Configuration** edits the full [YAML file](CONFIGURATION.md). **Edit rules** changes this PC’s shutdown settings. It rewrites the YAML and removes comments. Both editors validate the settings, append `.bak` to the original filename for the backup and restart monitoring.
 
 ## Migrate from an older installation
 
@@ -70,7 +71,7 @@ Earlier versions used a `machines` section. This version rejects those files. It
 
 ## Development
 
-Use stable Rust with the Windows x64 MSVC toolchain and C++ build tools. Build from the repository root so Cargo uses the static Visual C++ runtime settings in `.cargo/config.toml`. From the repository root, run the checks below in PowerShell 7. Node checks the dashboard script. Python 3 runs only the simulated UPS.
+Use stable Rust with the Windows x64 MSVC toolchain and C++ build tools. Build from the repository root so Cargo uses the static Visual C++ runtime settings in `.cargo/config.toml`. Run these checks in PowerShell 7. Node checks the dashboard script. Python 3 runs only the simulated UPS.
 
 ```powershell
 cargo fmt --check
@@ -78,7 +79,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 node --check client/static/app.js
 cargo build --locked --release
-.\tests\integration.ps1 .\target\release\windows-nut-client.exe
+cargo build --locked --features test-recorder
+.\tests\integration.ps1 .\target\debug\windows-nut-client.exe
 ```
 
-The integration test runs the monitor in dry run against a simulated UPS. It covers credentials, configuration saves, port conflicts, power transitions, invalid and stalled replies, and restart recovery. Rust tests use mock commands for live shutdown decisions. Windows CI also tests the scheduled task on a disposable runner and checks runtime linkage. Only pushes to main publish the installation package.
+The integration test requires the debug build with `test-recorder`. This build replaces Windows shutdown with a file recorder and requires `--record-shutdown`. Never install it for protection. The test simulates a UPS and checks both dry run and live rules. It covers credentials, configuration saves, port conflicts, power transitions, invalid and stalled replies, and restart recovery. Rust tests use mock commands for live shutdown decisions. Windows CI also tests the scheduled task on a disposable runner and checks runtime linkage. Only pushes to main publish the installation package.

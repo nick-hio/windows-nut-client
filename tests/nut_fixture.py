@@ -10,6 +10,9 @@ class Handler(socketserver.StreamRequestHandler):
         if self.rfile.readline() != b"LIST VAR test\n":
             return
         mode = Path("mode").read_text().strip()
+        if mode == "stale":
+            self.wfile.write(b"ERR DATA-STALE\n")
+            return
         self.wfile.write(b"BEGIN LIST VAR test\n")
         if mode == "stall":
             time.sleep(10)  # Longer than the client's five-second timeout.

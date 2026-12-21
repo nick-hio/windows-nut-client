@@ -25,8 +25,9 @@ jobs:
           if ([Text.Encoding]::ASCII.GetString($bytes) -match 'VCRUNTIME[0-9_]+\.dll') {
             throw 'The executable requires a separate Visual C++ runtime'
           }
-      - name: Exercise the local monitor against a simulated UPS
-        run: ./tests/integration.ps1 ./target/release/windows-nut-client.exe
+      - run: cargo build --locked --features test-recorder
+      - name: Exercise the local monitor with shutdown replaced by a recorder
+        run: ./tests/integration.ps1 ./target/debug/windows-nut-client.exe
       - name: Check boot installation and battery settings
         shell: powershell
         run: .\tests\install.ps1

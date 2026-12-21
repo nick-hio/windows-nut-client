@@ -6,6 +6,8 @@ nut:
 poll_seconds: 5
 shutdown:
   dry_run: true
+  force: false
+  contact_loss_seconds: null
   battery_below: 25
   runtime_below_seconds: 300
   on_battery_seconds: null
