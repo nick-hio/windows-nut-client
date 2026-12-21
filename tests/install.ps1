@@ -29,3 +29,23 @@ try {
 }
 if (Test-Path (Join-Path $install 'settings.json')) { throw 'Credentials remain' }
 if (Get-ScheduledTask -TaskName WindowsNUTClient -ErrorAction SilentlyContinue) { throw 'Task remains' }
+
+# Exercise the real monitor as SYSTEM, with only the sample dry-run settings.
+Remove-Item Function:\Invoke-RestMethod
+& .\windows\InstallMonitor.ps1
+$dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
+try {
+    $task = Get-ScheduledTask -TaskName WindowsNUTMonitor
+    if ($task.Settings.StopIfGoingOnBatteries -or $task.Settings.DisallowStartIfOnBatteries) { throw 'Battery restriction' }
+    $tokenFile = Join-Path $dir '.env'
+    for ($i=0; $i -lt 30 -and !(Test-Path $tokenFile); $i++) { Start-Sleep 1 }
+    $admin = (Get-Content -LiteralPath $tokenFile -Raw).Trim().Split('=')[1]
+    if ($admin.Length -ne 64) { throw 'Missing generated token' }
+    $base = 'http://127.0.0.1:8080'
+    $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
+    if (!$status.machines.desktop.dry_run -or $status.machines.desktop.method -ne 'local') { throw 'Unsafe defaults' }
+    if ((Invoke-WebRequest $base -UseBasicParsing).Content -notmatch 'Windows NUT Client') { throw 'Missing dashboard' }
+} finally {
+    Stop-ScheduledTask -TaskName WindowsNUTMonitor
+    Unregister-ScheduledTask -TaskName WindowsNUTMonitor -Confirm:$false
+}

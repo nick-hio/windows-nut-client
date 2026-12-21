@@ -40,6 +40,7 @@ const labels = {
   dry_run: "Would shut down",
   sent: "Sent",
   ssh_error: "SSH failed",
+  local_error: "Shutdown failed",
 };
 async function api(path, body) {
   const response = await fetch("/api/" + path, {
@@ -51,10 +52,7 @@ async function api(path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!response.ok) {
-    const detail = (await response.json()).detail;
-    throw Error(
-      typeof detail === "string" ? detail : "Check your configuration.",
-    );
+    throw Error((await response.text()) || "Check your configuration.");
   }
   return response.json();
 }
@@ -94,10 +92,12 @@ function show(data) {
     row.querySelector("small").textContent =
       m.method === "ssh"
         ? "SSH"
-        : "PowerShell · " +
-          (m.last_seen
-            ? "Last seen " + formatDate(m.last_seen)
-            : "Awaiting agent");
+        : m.method === "local"
+          ? "This PC"
+          : "PowerShell · " +
+            (m.last_seen
+              ? "Last seen " + formatDate(m.last_seen)
+              : "Awaiting agent");
     row.querySelector(".mode").textContent = m.dry_run ? "Dry run" : "Live";
     row.querySelector(".mode").classList.toggle("live", !m.dry_run);
     row.querySelector(".action").textContent =

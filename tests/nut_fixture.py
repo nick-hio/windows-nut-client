@@ -1,4 +1,4 @@
-"""Loopback-only NUT fixture for integration.ps1, inside the test container."""
+"""Loopback-only NUT fixture for integration.ps1."""
 
 import socketserver
 import time
@@ -9,7 +9,7 @@ class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         if self.rfile.readline() != b"LIST VAR test\n":
             return
-        mode = Path("/tmp/mode").read_text().strip()
+        mode = Path("mode").read_text().strip()
         self.wfile.write(b"BEGIN LIST VAR test\n")
         if mode == "stall":
             time.sleep(10)  # Longer than the client's five-second timeout.
@@ -23,5 +23,6 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.write(b"END LIST VAR test\n")
 
 
-with socketserver.ThreadingTCPServer(("127.0.0.1", 3493), Handler) as server:
+with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+    Path("port").write_text(str(server.server_address[1]))
     server.serve_forever()

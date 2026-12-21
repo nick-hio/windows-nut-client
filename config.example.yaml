@@ -6,7 +6,7 @@ nut:
 poll_seconds: 5
 machines:
   desktop:
-    method: powershell
+    method: local
     dry_run: true
     battery_below: 25
     runtime_below_seconds: 300
