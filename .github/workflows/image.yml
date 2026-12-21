@@ -25,7 +25,11 @@ jobs:
       - run: python -m pip install -r requirements.txt pytest httpx2
       - run: python -m pytest -q
       - run: node --check client/static/app.js
-      - run: docker build -t windows-nut-client:test .
+      - name: Check the runtime user can load a build from a private checkout
+        run: |
+          chmod -R go-rwx client config.example.yaml
+          docker build -t windows-nut-client:test .
+          docker run --rm windows-nut-client:test python -c 'import client.app; from pathlib import Path; Path("config.example.yaml").read_text()'
       - run: docker run --rm windows-nut-client:test ssh -V
   publish:
     if: github.event_name == 'push'
