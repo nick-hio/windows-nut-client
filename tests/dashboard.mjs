@@ -187,3 +187,46 @@ test("missing telemetry distinguishes a retained countdown from contact loss", a
   await app.poll();
   assert.equal(app.ui.action.textContent, "Contact loss · 15s");
 });
+
+test("a confirmed save replaces stale mode before the reconnect refresh returns", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push(config);
+  await app.ui.settings.onclick();
+  let commit, respond;
+  app.replies.push(new Promise((resolve) => { commit = resolve; }));
+  const save = app.ui.edit.onsubmit(submit);
+  await app.poll();
+  await app.login();
+  app.replies.push(new Promise((resolve) => { respond = resolve; }));
+  commit(config);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(app.ui.editor.open, false);
+  assert.equal(app.ui.mode.textContent, "Live");
+  assert.equal(app.ui.power.textContent, "Unknown");
+  respond({ ...dry, dry_run: false });
+  await save;
+  assert.equal(app.ui.power.textContent, "Online");
+});
+
+test("a failed save stays visible on its draft across sign-in", async () => {
+  for (const reconnectFirst of [true, false]) {
+    const app = dashboard();
+    await app.login();
+    app.replies.push(config);
+    await app.ui.settings.onclick();
+    app.ui.fields.firstChild.value = "draft";
+    let fail;
+    app.replies.push(new Promise((_, reject) => { fail = reject; }));
+    const save = app.ui.edit.onsubmit(submit);
+    await app.poll();
+    if (reconnectFirst) await app.login();
+    fail(new Error("Save failed"));
+    await save;
+    if (!reconnectFirst) await app.login();
+    assert.equal(app.ui.editor.open, true);
+    assert.equal(app.ui.fields.firstChild.value, "draft");
+    assert.equal(app.ui.problem.textContent, "Save failed");
+    assert.equal(app.ui.save.disabled, false);
+  }
+});

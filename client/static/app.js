@@ -240,8 +240,8 @@ $("edit").onsubmit = async (event) => {
   $("save").disabled = true;
   const inputs = $("fields").querySelectorAll("input, textarea");
   for (const input of inputs) input.disabled = true;
-  const current = session;
   const request = ++editorRequest;
+  $("problem").textContent = "";
   try {
     const saved = await api("config", body);
     statusRequest++;
@@ -251,17 +251,14 @@ $("edit").onsubmit = async (event) => {
       resumeEditor = false;
       $("editor").close();
     }
-    if (current !== session) {
-      if (lastStatus) await refresh();
-      return;
-    }
-    // Apply the confirmed mode immediately. Discard pre-save telemetry
-    // while the restarted monitor acquires its first sample.
+    // Sign-in still in progress will fetch fresh status. An already visible
+    // dashboard must reflect the saved mode before the next network request.
+    if (!lastStatus) return;
     const { nut, shutdown } = saved.config;
     show({ ...nut, ...shutdown, state: { power: "unknown" }, action: "idle" }, performance.now());
     await refresh();
   } catch (error) {
-    if (current === session && request === editorRequest) $("problem").textContent = error.message;
+    if (request === editorRequest) $("problem").textContent = error.message;
   } finally {
     for (const input of inputs) input.disabled = false;
     $("save").disabled = false;

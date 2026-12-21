@@ -38,9 +38,9 @@ The ordinary thresholds and delay accept integer seconds from 0 to 604800. A nul
 
 ### Ordinary countdowns
 
-- On battery (`OB`), the first active trigger starts the delay. Consecutive qualifying readings share the countdown. Shutdown requires a fresh qualifying reading. Allow for polling, network delays and the time Windows needs to shut down.
+- On battery (`OB`), the first active trigger starts the delay. As long as every poll confirms at least one trigger, the countdown continues even when the trigger changes. Shutdown requires a fresh qualifying reading. Allow for polling, network delays and the time Windows needs to shut down.
 - The monitor remembers low charge and low runtime independently. Each expires after 60 seconds or `3 × (poll_seconds + 8)` seconds since its last confirmation, whichever is longer. A reading above its threshold clears that trigger immediately. Restored mains clears both.
-- If no trigger can be confirmed because a reading is missing, the dashboard shows **Awaiting UPS reading** while the timer is retained. A returning low reading resumes its own countdown. A new trigger that first qualifies after a gap starts its own delay. A valid `OB` still confirms contact. For unreliable metrics, consider a time-on-battery rule.
+- If no trigger can be confirmed because a reading is missing, the dashboard shows **Awaiting UPS reading** while the timer is retained. A gap ends the shared countdown. Each returning trigger resumes from its own first qualifying reading. A new trigger starts its own delay even when it appears alongside a returning one. A valid `OB` still confirms contact. For unreliable metrics, consider a time-on-battery rule.
 - A failed poll reports `unknown`. It cannot trigger ordinary shutdown. Duplicate status, charge, runtime or load fields invalidate the sample. An extended gap without battery confirmation restarts the ordinary timers. Repeated gaps longer than the interval above can prevent ordinary shutdown.
 - The monitor logs and clears outage history if the gap between completed polls exceeds the same interval. These intervals use a monotonic clock. Cached readings and shutdown requests must pass both wall-clock and monotonic age checks.
 

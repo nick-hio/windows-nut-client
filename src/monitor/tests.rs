@@ -1067,3 +1067,148 @@ async fn recovery_or_expiry_of_one_metric_does_not_reset_the_other() {
         }
     }
 }
+
+#[test]
+fn simultaneous_confirmation_after_a_gap_does_not_backdate_a_new_trigger() {
+    let mut config = example();
+    config.shutdown.delay_seconds = 20;
+    config.shutdown.dry_run = false;
+    let start = Instant::now();
+    for reverse in [false, true] {
+        for gap in [Power::Unknown, Power::OnBattery] {
+            let mut rule = Rule::default();
+            for (seconds, first, second, left) in [
+                (0, Some(true), Some(false), Some(20.)),
+                (5, None, None, None),
+                (10, Some(true), Some(true), Some(10.)),
+                (15, None, None, None),
+                (20, Some(false), Some(true), Some(10.)),
+                (25, Some(false), Some(true), Some(5.)),
+                (30, Some(false), Some(true), Some(0.)),
+            ] {
+                let (charge, runtime) = if reverse {
+                    (second, first)
+                } else {
+                    (first, second)
+                };
+                let reading = Sample {
+                    power: if charge.is_none() {
+                        gap
+                    } else {
+                        Power::OnBattery
+                    },
+                    battery_percent: charge.map(|low| if low { 20. } else { 80. }),
+                    runtime_seconds: runtime.map(|low| if low { 200. } else { 500. }),
+                    ..Default::default()
+                };
+                let decision = rule.evaluate(
+                    &config.shutdown,
+                    &reading,
+                    start + Duration::from_secs(seconds),
+                );
+                match left {
+                    None => assert_eq!(decision.action, Action::AwaitingMetric),
+                    Some(0.) => assert_eq!(decision.action, Action::Shutdown),
+                    Some(delay) => {
+                        assert_eq!(decision.remaining_seconds, Some(delay), "t={seconds}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn mains_recovery_cancels_a_running_command_before_it_completes() {
+    use std::cell::Cell;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    let live = Mutex::new(Live::default());
+    let mut readings = [Power::LowBattery, Power::Online].into_iter();
+    let poll = || std::future::ready(sample(readings.next().unwrap_or(Power::Online)));
+    let started = Cell::new(false);
+    let send = || async {
+        started.set(true);
+        sleep(Duration::from_secs(2)).await;
+        panic!("command continued after recovery");
+    };
+    let worker = drive(&config, dir.path(), &live, poll, send);
+    assert!(timeout(Duration::from_secs(4), worker).await.is_err());
+    assert!(started.get());
+    assert_eq!(live.lock().unwrap().decision.action, Action::Idle);
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_queued_emergency_does_not_repeat_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    rule.observe(
+        &config,
+        dir.path(),
+        &live,
+        sample(Power::ForcedShutdown),
+        SystemTime::now(),
+        true,
+    );
+    assert!(rule.queued.is_some());
+    sleep(Duration::from_secs(config.poll_seconds + 9)).await;
+    assert!(
+        rule.finish(&config, dir.path(), &live, Urgency::Normal, Ok(()))
+            .is_none()
+    );
+}
+
+// Enumerate five polls with each metric low, recovered or absent, plus a
+// completely failed poll. Check the final decision against the raw history.
+#[test]
+fn all_five_poll_combinations_respect_shared_and_independent_delays() {
+    let mut config = example();
+    config.shutdown.delay_seconds = 3;
+    config.shutdown.dry_run = false;
+    let start = Instant::now();
+    let values = [None, Some(true), Some(false)];
+    for mut code in 0..100_000 {
+        let mut rule = Rule::default();
+        let mut history = [[None; 2]; 5];
+        let mut action = Action::Idle;
+        for (i, pair) in history.iter_mut().enumerate() {
+            let digit = code % 10;
+            code /= 10;
+            let mut reading = Sample::default();
+            if digit < 9 {
+                *pair = [values[digit / 3], values[digit % 3]];
+                reading.power = Power::OnBattery;
+                reading.battery_percent = pair[0].map(|low| if low { 10. } else { 90. });
+                reading.runtime_seconds = pair[1].map(|low| if low { 200. } else { 500. });
+            }
+            action = rule
+                .evaluate(
+                    &config.shutdown,
+                    &reading,
+                    start + Duration::from_secs(i as u64),
+                )
+                .action;
+        }
+
+        // At second four, either every poll since second one qualified, or
+        // the currently active metric also qualified by second one and never recovered.
+        let continuous = history[1..].iter().all(|pair| pair.contains(&Some(true)));
+        let resumed = (0..2).any(|metric| {
+            history[4][metric] == Some(true)
+                && (0..=1).any(|i| {
+                    history[i][metric] == Some(true)
+                        && history[i..].iter().all(|pair| pair[metric] != Some(false))
+                })
+        });
+        assert_eq!(
+            action == Action::Shutdown,
+            continuous || resumed,
+            "{history:?}"
+        );
+    }
+}

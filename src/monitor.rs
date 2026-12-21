@@ -65,7 +65,7 @@ struct Countdown {
 
 #[derive(Default)]
 struct Thresholds {
-    active_since: Option<Instant>,
+    continuous_since: Option<Instant>,
     charge: Option<Countdown>,
     runtime: Option<Countdown>,
     duration: Option<Countdown>,
@@ -88,7 +88,13 @@ impl Thresholds {
         }
     }
 
-    fn update(&mut self, rules: &Shutdown, state: &Sample, elapsed: u64, now: Instant) {
+    fn update(
+        &mut self,
+        rules: &Shutdown,
+        state: &Sample,
+        elapsed: u64,
+        now: Instant,
+    ) -> Option<Instant> {
         let charge = rules
             .battery_below
             .zip(state.battery_percent)
@@ -98,36 +104,35 @@ impl Thresholds {
             .zip(state.runtime_seconds)
             .map(|(n, v)| v <= n as f64);
         let duration = rules.on_battery_seconds.map(|s| elapsed >= s);
-        let mut readings = [
+        // A metric owns its history. Never write the shared start back into
+        // another metric, even if both qualify on the same poll.
+        let mut earliest: Option<Instant> = None;
+        for (timer, reading) in [
             (&mut self.charge, charge),
             (&mut self.runtime, runtime),
             (&mut self.duration, duration),
-        ];
-
-        // Consecutive qualifying polls share the delay. Across a gap, only
-        // a freshly confirmed trigger may bring back its earlier start time.
-        let mut earliest = None;
-        for (timer, reading) in &mut readings {
+        ] {
             match reading {
                 Some(true) => {
-                    let start = timer.map_or(now, |t| t.start);
-                    earliest = Some(earliest.map_or(start, |other: Instant| other.min(start)));
+                    let active = timer.get_or_insert(Countdown {
+                        start: now,
+                        confirmed: now,
+                    });
+                    active.confirmed = now;
+                    earliest = Some(earliest.map_or(active.start, |t| t.min(active.start)));
                 }
-                Some(false) => **timer = None,
+                Some(false) => *timer = None,
                 None => {} // Missing metrics retain their own confirmation time.
             }
         }
-        self.active_since = earliest.map(|start| start.min(self.active_since.unwrap_or(now)));
-        if let Some(start) = self.active_since {
-            for (timer, reading) in readings {
-                if reading == Some(true) {
-                    *timer = Some(Countdown {
-                        start,
-                        confirmed: now,
-                    });
-                }
-            }
-        }
+
+        // The shared delay applies only while every poll qualifies. A gap
+        // ends this run, but a returning metric can resume its own timer.
+        let Some(first) = earliest else {
+            self.continuous_since = None;
+            return None;
+        };
+        Some(first.min(*self.continuous_since.get_or_insert(now)))
     }
 }
 
@@ -172,7 +177,7 @@ impl Rule {
             Power::Unknown => {
                 // Missing telemetry never satisfies an ordinary threshold. Only
                 // an explicit loss policy can act after a confirmed outage.
-                self.thresholds.active_since = None;
+                self.thresholds.continuous_since = None;
                 let Some((limit, last)) = rules.contact_loss_seconds.zip(self.last_battery) else {
                     return Decision::action(self.thresholds.waiting_action());
                 };
@@ -195,7 +200,7 @@ impl Rule {
         }
         let level = Urgency::from(state.power);
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
-        self.thresholds.update(rules, state, elapsed, now);
+        let pending = self.thresholds.update(rules, state, elapsed, now);
         if self
             .sent
             .is_some_and(|(sent, _)| rules.force || sent >= level)
@@ -205,7 +210,7 @@ impl Rule {
         if level != Urgency::Normal {
             return self.request(rules, level, now, 0.0);
         }
-        let Some(start) = self.thresholds.active_since else {
+        let Some(start) = pending else {
             return Decision::action(self.thresholds.waiting_action());
         };
         let left = rules.delay_seconds as f64 - now.duration_since(start).as_secs_f64();
