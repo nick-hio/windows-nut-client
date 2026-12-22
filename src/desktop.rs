@@ -11,7 +11,8 @@ use windows_sys::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject},
         System::{
-            Console::FreeConsole, LibraryLoader::GetModuleHandleW,
+            Console::{FreeConsole, GetConsoleProcessList},
+            LibraryLoader::GetModuleHandleW,
             RemoteDesktop::ProcessIdToSessionId,
         },
         UI::{Shell::*, WindowsAndMessaging::*},
@@ -31,6 +32,28 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 pub fn interactive() -> bool {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(std::process::id(), &mut session) != 0 && session != 0 }
+}
+
+fn owns_console() -> bool {
+    let mut process = 0;
+    unsafe { GetConsoleProcessList(&mut process, 1) == 1 }
+}
+
+pub fn startup_failure() {
+    // A console opened by Explorer closes as soon as main returns. Do not
+    // display raw parser errors, since they can contain credentials.
+    if owns_console() {
+        unsafe {
+            MessageBoxW(
+                null_mut(),
+                w!(
+                    "Cannot start monitoring. Check for another running copy, then verify config.yaml, .env and folder permissions."
+                ),
+                TITLE,
+                MB_ICONERROR,
+            );
+        }
+    }
 }
 
 pub fn available() -> bool {
@@ -54,7 +77,10 @@ pub fn launch(dir: &Path) -> oneshot::Receiver<()> {
             if run() {
                 let _ = exit.send(());
             } else {
-                crate::log::record(&directory, "Desktop unavailable. Monitoring continues.");
+                crate::log::record(
+                    &directory,
+                    "Desktop unavailable. Monitoring continues. Use Task Manager to stop it.",
+                );
             }
         });
     if let Err(error) = result {
@@ -144,7 +170,15 @@ fn run() -> bool {
         }
         // Detach only once there is a working replacement for the console.
         AVAILABLE.store(true, Relaxed);
-        FreeConsole();
+        if owns_console() {
+            FreeConsole();
+        } else {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "Monitoring. Use tray Exit or Ctrl+C to stop."
+            );
+        }
         ShowWindow(window, SW_SHOWNORMAL);
         notify(window, NIM_ADD);
         let mut msg = MSG::default();

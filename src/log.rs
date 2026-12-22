@@ -10,23 +10,45 @@ use std::{
     },
 };
 
-pub fn record(dir: &Path, message: impl std::fmt::Display) {
-    static QUEUE: OnceLock<SyncSender<(PathBuf, String)>> = OnceLock::new();
+struct Entry {
+    dir: PathBuf,
+    line: String,
+    done: Option<mpsc::Sender<()>>,
+}
+
+fn enqueue(dir: &Path, message: impl std::fmt::Display, done: Option<mpsc::Sender<()>>) {
+    static QUEUE: OnceLock<SyncSender<Entry>> = OnceLock::new();
     let sender = QUEUE.get_or_init(|| {
-        let (sender, receiver) = mpsc::sync_channel::<(PathBuf, String)>(128);
+        let (sender, receiver) = mpsc::sync_channel::<Entry>(128);
         let _ = std::thread::Builder::new()
             .name("monitor-log".into())
             .spawn(move || {
-                for (dir, line) in receiver {
-                    let _ = append(&dir, &line);
+                for entry in receiver {
+                    let _ = append(&entry.dir, &entry.line);
+                    if let Some(done) = entry.done {
+                        let _ = done.send(());
+                    }
                 }
             });
         sender
     });
-    let _ = sender.try_send((
-        dir.to_owned(),
-        format!("{} {message}", crate::nut::timestamp()),
-    ));
+    let _ = sender.try_send(Entry {
+        dir: dir.to_owned(),
+        line: format!("{} {message}", crate::nut::timestamp()),
+        done,
+    });
+}
+
+pub fn record(dir: &Path, message: impl std::fmt::Display) {
+    enqueue(dir, message, None);
+}
+
+// Monitoring has already stopped. Give the writer a bounded chance to
+// drain pending events and record the exit without hanging on a stalled disk.
+pub fn stopped(dir: &Path) {
+    let (done, written) = mpsc::channel();
+    enqueue(dir, "Monitoring stopped from desktop", Some(done));
+    let _ = written.recv_timeout(std::time::Duration::from_millis(250));
 }
 
 // On a fatal startup error the process may exit before the queue drains.

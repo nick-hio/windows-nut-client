@@ -51,9 +51,13 @@ try {
             if (![MonitorWindow]::PostMessageW($window, 0x8001, 1, 0x202)) { throw 'Cannot send tray click' }
             for ($i=0; $i -lt 50 -and ![MonitorWindow]::IsWindowVisible($window); $i++) { Start-Sleep -Milliseconds 100 }
             if (![MonitorWindow]::IsWindowVisible($window)) { throw 'Tray click did not restore window' }
+            if (![MonitorWindow]::PostMessageW($window, 0x10, 0, 0)) { throw 'Cannot hide restored window' }
+            for ($i=0; $i -lt 50 -and [MonitorWindow]::IsWindowVisible($window); $i++) { Start-Sleep -Milliseconds 100 }
+            if ([MonitorWindow]::IsWindowVisible($window)) { throw 'Window still visible' }
             if (![MonitorWindow]::PostMessageW($window, 0x111, 101, 0)) { throw 'Cannot send Exit' }
         }
         if (!$client.WaitForExit(5000) -or $client.ExitCode -ne 0) { throw 'Monitor did not exit cleanly' }
+        if ((Get-Content "$root/monitor.log" -Raw) -notmatch 'Monitoring stopped from desktop') { throw 'Missing exit log' }
         Remove-Item "$root/monitor.log"
         Write-Host "Close behavior passed (keep_running_on_close=$keep)"
     }

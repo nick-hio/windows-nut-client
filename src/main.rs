@@ -287,8 +287,16 @@ fn has_desktop() -> bool {
     false
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn run_until_exit(monitor: impl Future<Output = Result<()>>) -> Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(monitor);
+    // Dropping the TCP future cannot cancel a blocking system DNS lookup.
+    // Give tasks time to finish, but keep Exit usable during a network outage.
+    runtime.shutdown_timeout(std::time::Duration::from_millis(500));
+    result
+}
+
+fn main() -> Result<()> {
     let args = Args::parse();
     let path = match &args.config {
         Some(path) => std::path::absolute(path)?,
@@ -297,10 +305,17 @@ async fn main() -> Result<()> {
     let dir = path
         .parent()
         .context("Expected a configuration file path")?;
-    let result = serve(&args, &path, dir).await;
+    let result = run_until_exit(serve(&args, &path, dir));
+    if !args.check && result.is_ok() {
+        log::stopped(dir);
+    }
     if result.is_err() && !args.check {
         // Parser diagnostics can contain configuration text. Keep them off disk.
         log::startup_failure(dir);
+        #[cfg(all(windows, not(feature = "test-recorder")))]
+        if !args.no_window && desktop::interactive() {
+            desktop::startup_failure();
+        }
     }
     result
 }
@@ -377,4 +392,21 @@ async fn listen(args: &Args, dir: &std::path::Path, app: Router) -> Result<()> {
     desktop::dashboard_ready(listener.local_addr()?.port());
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[test]
+fn exit_does_not_wait_for_a_stalled_resolver() {
+    let (release, blocked) = std::sync::mpsc::channel();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    run_until_exit(async move {
+        tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = blocked.recv_timeout(std::time::Duration::from_secs(5));
+        });
+        ready.await?;
+        Ok(())
+    })
+    .unwrap();
+    // If teardown waited for the entire timeout the receiver is already gone.
+    release.send(()).expect("Exit waited for the resolver");
 }

@@ -44,7 +44,7 @@ With no existing settings or environment overrides, the first launch creates `co
 
 Use **Time zone** to change the **Updated** timestamp. This preference stays in your browser.
 
-From a terminal, add `--no-window` to keep the monitor attached to the console. Press Ctrl+C to stop it. Without this option the monitor detaches from the console and the shell may wait until you choose **Exit**.
+When you launch from a terminal, keep that terminal open. Press Ctrl+C to stop monitoring. Add `--no-window` for console-only operation without the window and tray icon.
 
 Run `.\windows-nut-client.exe --no-window --config "$env:LOCALAPPDATA\WindowsNUTClient\config.yaml" --port 8081` for a custom path or port. The parent folder must exist. Use `--check` to validate existing settings and credentials without writing files or starting the monitor. The monitor locks a separate `.lock` file to prevent a second instance using the same configuration. Direct file edits require a restart.
 
