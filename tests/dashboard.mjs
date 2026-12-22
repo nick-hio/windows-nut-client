@@ -6,28 +6,33 @@ import { runInNewContext } from "node:vm";
 
 const read = (file) => readFileSync(new URL("../client/static/" + file, import.meta.url), "utf8");
 const submit = { preventDefault() {} };
-const dry = { dry_run: true, action: "idle", state: { power: "online" } };
+const dry = { rules: {}, history: [], generated_at_ms: 0, dry_run: true, action: "idle", state: { power: "online" } };
 const config = {
   revision: "a", yaml: "original", config: { nut: {}, shutdown: { dry_run: false } },
-  status: { dry_run: false, action: "idle", state: { power: "unknown" } },
+  status: { ...dry, dry_run: false, action: "idle", state: { power: "unknown" } },
 };
 
 function dashboard() {
   const ui = {};
-  for (const [, id] of read("index.html").matchAll(/id="([^"]+)"/g)) {
+  for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
-      style: {}, classList: { toggle() {} }, add() {}, open: false,
+      style: {}, classList: { toggle() {} }, add() {}, open: false, value: "",
+      setAttribute(key,value) { this[key] = value; },
+      removeAttribute(key) { delete this[key]; },
+      required: tag.includes("required"), disabled: false, hidden: tag.includes("hidden"),
       showModal() { this.open = true; },
       close() { this.open = false; },
-      children: [],
-      replaceChildren() { this.firstChild = null; this.children = []; },
-      append(child) { this.firstChild ??= child; this.children.push(child); },
-      querySelectorAll() { return this.children.map((child) => child.input ?? child); },
+      replaceChildren() {}, append() {}, reportValidity() { return true; },
+      get valueAsNumber() { return Number(this.value); },
     };
+  }
+  for (const [,id,body] of read("index.html").matchAll(/<form[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/form>/g)) {
+    ui[id].elements = Array.from(body.matchAll(/id="([^"]+)"/g), m => ui[m[1]]);
   }
   let poll, tick, now = 0;
   const replies = [], writes = [];
-  runInNewContext(read("app.js"), {
+  runInNewContext(read("history.js") + "\n" + read("app.js"), {
+    window: {}, structuredClone,
     document: {
       getElementById: (id) => ui[id],
       createElement: () => ({
@@ -40,7 +45,7 @@ function dashboard() {
     Option: function () {},
     AbortSignal,
     performance: { now: () => now },
-    Date: { now: () => now },
+    Date: class extends Date { static now() { return now; } },
     setTimeout(fn) { poll = fn; },
     clearTimeout() { poll = undefined; },
     setInterval(fn) { tick = fn; },
@@ -54,6 +59,10 @@ function dashboard() {
   });
   return {
     ui, replies, writes,
+    async openYaml() {
+      await ui.settings.onclick();
+      await ui.editYaml.onclick();
+    },
     login(data = dry) {
       ui.token.value = "test";
       replies.push(data);
@@ -71,8 +80,8 @@ test("a delayed update cannot restore dry run after a live save", async () => {
   app.replies.push(new Promise((resolve) => { release = resolve; }));
   const old = app.poll();
   app.replies.push(config, config, { ...dry, dry_run: false });
-  await app.ui.settings.onclick();
-  await app.ui.edit.onsubmit(submit);
+  await app.openYaml();
+  await app.ui.rawForm.onsubmit(submit);
   release(dry);
   await old;
   assert.equal(app.ui.mode.textContent, "Live");
@@ -87,16 +96,16 @@ test("disconnect ignores delayed editor loads and preserves an open draft", asyn
   await app.poll();
   release(config);
   await load;
-  assert.equal(app.ui.editor.open, false);
+  assert.equal(app.ui.configuration.hidden, true);
   await app.login();
   app.replies.push(config);
-  await app.ui.settings.onclick();
-  app.ui.fields.firstChild.value = "draft";
+  await app.openYaml();
+  app.ui.yaml.value = "draft";
   await app.poll();
-  assert.equal(app.ui.editor.open, false);
+  assert.equal(app.ui.raw.open, false);
   await app.login();
-  assert.equal(app.ui.editor.open, true);
-  assert.equal(app.ui.fields.firstChild.value, "draft");
+  assert.equal(app.ui.raw.open, true);
+  assert.equal(app.ui.yaml.value, "draft");
 });
 
 test("the countdown advances between polls and waits for confirmation", async () => {
@@ -124,10 +133,10 @@ test("a save completed during disconnect retires the saved draft", async () => {
     const app = dashboard();
     await app.login();
     app.replies.push(config);
-    await app.ui.settings.onclick();
+    await app.openYaml();
     let release;
     app.replies.push(new Promise((resolve) => { release = resolve; }));
-    const save = app.ui.edit.onsubmit(submit);
+    const save = app.ui.rawForm.onsubmit(submit);
     await app.poll();
     const live = { ...dry, dry_run: false };
     if (reconnectFirst) {
@@ -137,7 +146,7 @@ test("a save completed during disconnect retires the saved draft", async () => {
     release(config);
     await save;
     if (!reconnectFirst) await app.login(live);
-    assert.equal(app.ui.editor.open, false);
+    assert.equal(app.ui.raw.open, false);
     assert.equal(app.ui.mode.textContent, "Live");
   }
 });
@@ -150,11 +159,11 @@ test("rule editing keeps disabled limits null and enforces the contact-loss mini
   } } };
   app.replies.push(settings, config, dry);
   await app.ui.rules.onclick();
-  const inputs = Object.fromEntries(app.ui.fields.querySelectorAll().map((i) => [i.name, i]));
+  const inputs = app.ui;
   assert.equal(inputs.contact_loss_seconds.min, 10);
   assert.equal(inputs.delay_seconds.required, true);
   inputs.battery_below.value = "24";
-  await app.ui.edit.onsubmit(submit);
+  await app.ui.editorForm.onsubmit(submit);
   assert.equal(app.writes[0].config.shutdown.battery_below, 24);
   assert.equal(app.writes[0].config.shutdown.contact_loss_seconds, null);
   assert.equal(app.writes[0].config.shutdown.force, false);
@@ -164,20 +173,20 @@ test("a save during reauthentication invalidates the pre-save login status", asy
   const app = dashboard();
   await app.login();
   app.replies.push(config);
-  await app.ui.settings.onclick();
+  await app.openYaml();
   let completeSave, completeLogin;
   app.replies.push(new Promise((resolve) => { completeSave = resolve; }));
-  const save = app.ui.edit.onsubmit(submit);
+  const save = app.ui.rawForm.onsubmit(submit);
   await app.poll();
   const login = app.login(new Promise((resolve) => { completeLogin = resolve; }));
   app.replies.push({ ...dry, dry_run: false });
   completeSave(config);
   await save;
-  assert.equal(app.ui.overview.hidden, true);
+  assert.equal(app.ui.dashboard.hidden, true);
   completeLogin(dry);
   await login;
-  assert.equal(app.ui.overview.hidden, false);
-  assert.equal(app.ui.editor.open, false);
+  assert.equal(app.ui.dashboard.hidden, false);
+  assert.equal(app.ui.raw.open, false);
   assert.equal(app.ui.mode.textContent, "Live");
 });
 
@@ -195,16 +204,16 @@ test("a confirmed save replaces stale mode before the reconnect refresh returns"
   const app = dashboard();
   await app.login();
   app.replies.push(config);
-  await app.ui.settings.onclick();
+  await app.openYaml();
   let commit, respond;
   app.replies.push(new Promise((resolve) => { commit = resolve; }));
-  const save = app.ui.edit.onsubmit(submit);
+  const save = app.ui.rawForm.onsubmit(submit);
   await app.poll();
   await app.login();
   app.replies.push(new Promise((resolve) => { respond = resolve; }));
   commit(config);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(app.ui.editor.open, false);
+  assert.equal(app.ui.raw.open, false);
   assert.equal(app.ui.mode.textContent, "Live");
   assert.equal(app.ui.power.textContent, "Unknown");
   respond({ ...dry, dry_run: false });
@@ -217,30 +226,30 @@ test("a failed save stays visible on its draft across sign-in", async () => {
     const app = dashboard();
     await app.login();
     app.replies.push(config);
-    await app.ui.settings.onclick();
-    app.ui.fields.firstChild.value = "draft";
+    await app.openYaml();
+    app.ui.yaml.value = "draft";
     let fail;
     app.replies.push(new Promise((_, reject) => { fail = reject; }));
-    const save = app.ui.edit.onsubmit(submit);
+    const save = app.ui.rawForm.onsubmit(submit);
     await app.poll();
     if (reconnectFirst) await app.login();
     fail(new Error("Save failed"));
     await save;
     if (!reconnectFirst) await app.login();
-    assert.equal(app.ui.editor.open, true);
-    assert.equal(app.ui.fields.firstChild.value, "draft");
-    assert.equal(app.ui.problem.textContent, "Save failed");
-    assert.equal(app.ui.save.disabled, false);
+    assert.equal(app.ui.raw.open, true);
+    assert.equal(app.ui.yaml.value, "draft");
+    assert.equal(app.ui.rawProblem.textContent, "Save failed");
+    assert.equal(app.ui.rawsave.disabled, false);
   }
 });
 
 test("saving blocks dismissal and duplicate submissions until the request settles", async () => {
   for (const success of [true, false]) {
     const app = dashboard();
-    const { editor, edit, save, cancel, close, problem } = app.ui;
+    const { raw: editor, rawForm: edit, rawsave: save, rawcancel: cancel, rawClose: close, rawProblem: problem } = app.ui;
     await app.login();
     app.replies.push(config);
-    await app.ui.settings.onclick();
+    await app.openYaml();
     let finish;
     app.replies.push(new Promise((resolve) => { finish = resolve; }));
     const pending = edit.onsubmit(submit);
@@ -261,8 +270,7 @@ test("saving blocks dismissal and duplicate submissions until the request settle
       assert.equal(problem.textContent, "Disconnected");
       const retryEscape = new Event("cancel", { cancelable: true });
       editor.oncancel(retryEscape);
-      assert.equal(retryEscape.defaultPrevented, false);
-      cancel.onclick();
+      assert.equal(retryEscape.defaultPrevented, true);
       assert.equal(editor.open, false);
     }
   }
@@ -275,19 +283,18 @@ test("preferences preserve shutdown rules and reopen with the saved values", asy
   Object.assign(doc.config, { keep_running_on_close: true, power_api_enabled: true });
   app.replies.push(doc, doc, dry);
   await app.ui.preferences.onclick();
-  const inputs = app.ui.fields.querySelectorAll();
-  assert.deepEqual(inputs.map((input) => input.name), ["keep_running_on_close", "power_api_enabled"]);
-  for (const input of inputs) {
+  assert.equal(app.ui.keep_running_on_closeRow.hidden, false);
+  for (const input of [app.ui.keep_running_on_close, app.ui.power_api_enabled]) {
     assert.equal(input.checked, true);
     input.checked = false;
   }
-  await app.ui.edit.onsubmit(submit);
+  await app.ui.prefsForm.onsubmit(submit);
   assert.deepEqual(app.writes[0], { revision: "a", config: {
     ...config.config, keep_running_on_close: false, power_api_enabled: false,
   } });
   app.replies.push({ ...app.writes[0], desktop: true });
   await app.ui.preferences.onclick();
-  for (const input of app.ui.fields.querySelectorAll()) assert.equal(input.checked, false);
+  for (const input of [app.ui.keep_running_on_close, app.ui.power_api_enabled]) assert.equal(input.checked, false);
 });
 
 test("a boot task only offers preferences that apply without a desktop", async () => {
@@ -295,7 +302,8 @@ test("a boot task only offers preferences that apply without a desktop", async (
   await app.login();
   app.replies.push({ ...config, desktop: false });
   await app.ui.preferences.onclick();
-  assert.deepEqual(app.ui.fields.querySelectorAll().map((i) => i.name), ["power_api_enabled"]);
+  assert.equal(app.ui.keep_running_on_closeRow.hidden, true);
+  assert.equal(app.ui.power_api_enabledRow.hidden, false);
 });
 
 test("a YAML preference save shows the continuing countdown before the next poll", async () => {
@@ -305,9 +313,9 @@ test("a YAML preference save shows the continuing countdown before the next poll
   let finish;
   app.replies.push(config, { ...config, status: { ...status, remaining_seconds: 9 } },
     new Promise((resolve) => { finish = resolve; }));
-  await app.ui.settings.onclick();
-  app.ui.fields.firstChild.value = "power_api_enabled: false";
-  const save = app.ui.edit.onsubmit(submit);
+  await app.openYaml();
+  app.ui.yaml.value = "power_api_enabled: false";
+  const save = app.ui.rawForm.onsubmit(submit);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(app.ui.power.textContent, "On battery");
   assert.equal(app.ui.action.textContent, "Pending · 9s");
@@ -315,4 +323,86 @@ test("a YAML preference save shows the continuing countdown before the next poll
   assert.equal(app.ui.action.textContent, "Pending · 8s");
   finish(dry);
   await save;
+});
+
+test("connection test uses the draft, ignores obsolete results and cancel restores saved fields", async () => {
+  const app = dashboard();
+  await app.login();
+  const { ui } = app;
+  const nut = { host: "saved", port: 3493, ups: "ups", authenticate: false };
+  app.replies.push({ ...config, config: { ...config.config, nut, poll_seconds: 5 } });
+  await ui.settings.onclick();
+  ui.host.value = "candidate";
+  ui.port.value = "3494";
+  ui.authenticate.checked = true;
+  let complete;
+  app.replies.push(new Promise(resolve => { complete = resolve; }));
+  const test = ui.test.onclick();
+  assert.deepEqual(app.writes[0].config.nut, { ...nut, host: "candidate", port: 3494, authenticate: true });
+  ui.host.value = "other";
+  ui.connectionForm.oninput();
+  complete({ connected: true });
+  await test;
+  assert.equal(ui.result.textContent, "");
+  ui.connectioncancel.onclick();
+  assert.equal(ui.host.value, "saved");
+  assert.equal(ui.authenticate.checked, false);
+});
+
+test("rule units preserve exact seconds and convert whole minutes", async () => {
+  const app = dashboard();
+  await app.login();
+  const shutdown = { runtime_below_seconds: 301, on_battery_seconds: 120, delay_seconds: 7 };
+  app.replies.push({ ...config, config: { poll_seconds: 5, shutdown } }, config, dry);
+  await app.ui.rules.onclick();
+  assert.equal(app.ui.runtime_below_secondsUnit.value, "sec");
+  assert.equal(app.ui.on_battery_seconds.value, 2);
+  app.ui.on_battery_seconds.value = "3";
+  await app.ui.editorForm.onsubmit(submit);
+  assert.equal(app.writes[0].config.shutdown.runtime_below_seconds, 301);
+  assert.equal(app.writes[0].config.shutdown.on_battery_seconds, 180);
+});
+
+test("history marks confirmed intervals without inferring restoration from gaps or missing data", () => {
+  const window = runInNewContext(read("history.js") + "\nhistoryWindow");
+  const samples = ["online","on_battery","low_battery","online","on_battery","unknown","online",
+    "on_battery","online","on_battery"].map((power,at) => ({power,at,gap:at === 8}));
+  const { events, intervals, points } = window(samples, 2, 11, "on_battery");
+  assert.equal(events.filter(e => e.restored).length, 1);
+  assert.equal(events.find(e => e.restored).at, 3);
+  assert.equal(points[0].at, 2);
+  assert.equal(intervals[0].start, 1);
+  assert.equal(intervals[0].end, 3);
+  assert.equal(intervals.at(-1).active, true);
+  assert.equal(intervals.at(-1).end, 11);
+});
+
+test("time zone preview can be saved without rewriting server config", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push({ ...config, config: { ...config.config, power_api_enabled: true } });
+  await app.ui.preferences.onclick();
+  app.ui.prefZone.value = "America/New_York";
+  app.ui.prefZone.onchange();
+  assert.match(app.ui.timePreview.textContent,/Dec 31, 1969/);
+  await app.ui.prefsForm.onsubmit(submit);
+  assert.equal(app.writes.length,0);
+  assert.equal(app.ui.timezone.value,"America/New_York");
+});
+
+test("range and time zone apply to real events and metrics", async () => {
+  const app = dashboard();
+  await app.login({ ...dry, generated_at_ms: 3600000,
+    state: { power: "online", sampled_at: "1970-01-01T01:00:00Z" },
+    history: [{ at: 600000, power: "on_battery", battery: 70, load: 15 },
+      { at: 3400000, power: "online", battery: 44, load: 24 }] });
+  app.ui.timezone.value = "UTC";
+  app.ui.timezone.onchange();
+  assert.match(app.ui.sample.textContent,/Jan 1, 1970/);
+  assert.match(app.ui.events.innerHTML,/On battery/);
+  app.ui.range15.onclick();
+  assert.doesNotMatch(app.ui.events.innerHTML,/On battery/);
+  assert.match(app.ui.events.innerHTML,/Power restored/);
+  assert.match(app.ui.plot.innerHTML,/44%/);
+  assert.match(app.ui.plot.innerHTML,/24%/);
 });

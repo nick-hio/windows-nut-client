@@ -1,6 +1,7 @@
 mod config;
 #[cfg(all(windows, not(feature = "test-recorder")))]
 mod desktop;
+mod history;
 mod log;
 mod monitor;
 mod nut;
@@ -59,9 +60,15 @@ struct Server {
 }
 
 impl Server {
-    fn start(path: PathBuf, secrets: Arc<Secrets>, raw: String, config: Config) -> Self {
+    fn start(
+        path: PathBuf,
+        secrets: Arc<Secrets>,
+        raw: String,
+        config: Config,
+        history: history::History,
+    ) -> Self {
         let config = Arc::new(config);
-        let live = Arc::new(Mutex::new(Live::default()));
+        let live = Arc::new(Mutex::new(Live::with_history(history)));
         let worker = tokio::spawn(monitor::run(
             config.clone(),
             secrets.clone(),
@@ -101,12 +108,16 @@ impl Server {
         let live = self.live.lock().unwrap();
         let sample = live.current(&self.config);
         let decision = live.decision(&self.config);
+        let history = live.history.snapshot();
+        let error = live.error.clone();
+        let shutdown_error = live.shutdown_error.clone();
+        drop(live);
         let nut = &self.config.nut;
         json!({
-            "state":sample, "nut_error":live.error, "host":nut.host, "ups":nut.ups,
+            "state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
-            "remaining_seconds":decision.remaining_seconds,"shutdown_error":live.shutdown_error
+            "remaining_seconds":decision.remaining_seconds,"shutdown_error":shutdown_error
         })
     }
 
@@ -149,6 +160,38 @@ struct Edit {
     config: Option<Config>,
 }
 
+impl Edit {
+    fn parse(&self, secrets: &Secrets) -> Result<(String, Config), ApiError> {
+        let invalid = |msg| (StatusCode::UNPROCESSABLE_ENTITY, msg);
+        let raw = match (&self.yaml, &self.config) {
+            (Some(raw), _) => config::normalize(raw),
+            (_, Some(config)) => {
+                serde_saphyr::to_string(config).map_err(|e| invalid(e.to_string()))?
+            }
+            _ => return Err(invalid("Provide a configuration".into())),
+        };
+        let config = config::parse(&raw, secrets).map_err(|e| invalid(e.to_string()))?;
+        Ok((raw, config))
+    }
+}
+
+async fn test_connection(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(edit): Json<Edit>,
+) -> Reply {
+    let secrets = {
+        let server = app.lock().await;
+        server.authorize(&headers)?;
+        server.secrets.clone()
+    };
+    let (_, config) = edit.parse(&secrets)?;
+    monitor::read(&config, &secrets)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({"connected":true})))
+}
+
 async fn save(State(app): State<Shared>, headers: HeaderMap, Json(edit): Json<Edit>) -> Reply {
     // Complete the worker swap even if the browser disconnects during a save.
     tokio::spawn(apply_edit(app, headers, edit))
@@ -164,15 +207,7 @@ async fn save(State(app): State<Shared>, headers: HeaderMap, Json(edit): Json<Ed
 async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     let mut server = app.lock().await;
     server.authorize(&headers)?;
-    let invalid = |msg| (StatusCode::UNPROCESSABLE_ENTITY, msg);
-    let raw = match (edit.yaml, edit.config) {
-        (Some(raw), _) => config::normalize(&raw),
-        (_, Some(config)) => {
-            serde_saphyr::to_string(&config).map_err(|e| invalid(e.to_string()))?
-        }
-        _ => return Err(invalid("Provide a configuration".into())),
-    };
-    let config = config::parse(&raw, &server.secrets).map_err(|e| invalid(e.to_string()))?;
+    let (raw, config) = edit.parse(&server.secrets)?;
     let io_error = |_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -201,7 +236,18 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     } else {
         server.worker.abort();
         let _ = (&mut server.worker).await;
-        *server = Server::start(server.path.clone(), server.secrets.clone(), raw, config);
+        let history = if config.nut == server.config.nut {
+            std::mem::take(&mut server.live.lock().unwrap().history)
+        } else {
+            Default::default()
+        };
+        *server = Server::start(
+            server.path.clone(),
+            server.secrets.clone(),
+            raw,
+            config,
+            history,
+        );
     }
     // Return the actual decision, including any preserved pending countdown.
     let mut saved = server.document();
@@ -241,38 +287,42 @@ async fn headers(req: axum::extract::Request, next: Next) -> Response {
 }
 
 fn router(server: Server) -> Router {
+    macro_rules! asset {
+        ($file:literal, $mime:literal) => {
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, $mime)],
+                    include_bytes!(concat!("../client/static/", $file)).as_slice(),
+                )
+            })
+        };
+    }
+
     Router::new()
         .route(
             "/",
             get(async || Html(include_str!("../client/static/index.html"))),
         )
+        .route("/style.css", asset!("style.css", "text/css"))
+        .route("/app.js", asset!("app.js", "text/javascript"))
+        .route("/history.js", asset!("history.js", "text/javascript"))
+        .route("/icon.svg", asset!("icon.svg", "image/svg+xml"))
+        .route("/icons.svg", asset!("icons.svg", "image/svg+xml"))
+        .route("/figtree.woff2", asset!("figtree.woff2", "font/woff2"))
         .route(
-            "/style.css",
-            get(async || {
-                (
-                    [(header::CONTENT_TYPE, "text/css")],
-                    include_str!("../client/static/style.css"),
-                )
-            }),
+            "/ibm-plex-sans.woff2",
+            asset!("ibm-plex-sans.woff2", "font/woff2"),
+        )
+        .route("/OFL.txt", asset!("OFL.txt", "text/plain"))
+        .route(
+            "/ibm-plex-sans-OFL.txt",
+            asset!("ibm-plex-sans-OFL.txt", "text/plain"),
         )
         .route(
-            "/app.js",
-            get(async || {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript")],
-                    include_str!("../client/static/app.js"),
-                )
-            }),
+            "/lucide-LICENSE.txt",
+            asset!("lucide-LICENSE.txt", "text/plain"),
         )
-        .route(
-            "/icon.svg",
-            get(async || {
-                (
-                    [(header::CONTENT_TYPE, "image/svg+xml")],
-                    include_str!("../client/static/icon.svg"),
-                )
-            }),
-        )
+        .route("/api/test-connection", axum::routing::put(test_connection))
         .route("/api/power", get(power))
         .route("/api/status", get(status))
         .route("/api/config", get(load).put(save))
@@ -351,7 +401,13 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     }
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::set_keep_running(config.keep_running_on_close);
-    let app = router(Server::start(path.to_owned(), secrets, raw, config));
+    let app = router(Server::start(
+        path.to_owned(),
+        secrets,
+        raw,
+        config,
+        Default::default(),
+    ));
     log::record(dir, "Monitoring started");
     #[cfg(all(windows, not(feature = "test-recorder")))]
     if !args.no_window && desktop::interactive() {

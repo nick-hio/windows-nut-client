@@ -116,6 +116,18 @@ try {
     Expect-Http agent/desktop 404 $auth
     Expect-Http power 405 @{} @{x=1}
     $doc = Invoke-RestMethod "$base/api/config" -Headers $auth
+    # The API normalizes line endings, so compare the file itself before and after.
+    $configHash = (Get-FileHash "$root/config.yaml").Hash
+    $probe = @{revision=$doc.revision; config=$doc.config}
+    Expect-Http test-connection 401 @{} $probe
+    Expect-Http test-connection 200 $auth $probe
+    $probe.config.nut.ups = 'other'
+    Expect-Http test-connection 502 $auth $probe
+    $probe.config.nut.ups = 'test'
+    Expect-Http test-connection 422 $auth @{revision=$doc.revision; yaml='invalid'}
+    if ((Test-Path "$root/config.yaml.bak") -or (Get-FileHash "$root/config.yaml").Hash -ne $configHash) {
+        throw 'Testing a connection wrote configuration'
+    }
     foreach ($invalid in 'extra: true', 'machines: {pc: {method: powershell}}', '  method: ssh') {
         Expect-Http config 422 $auth @{revision=$doc.revision; yaml=$doc.yaml.TrimEnd()+[Environment]::NewLine+$invalid}
     }
@@ -138,6 +150,10 @@ try {
     $prefs.config.keep_running_on_close = $false
     Start-Sleep -Milliseconds 1300
     $before = Invoke-RestMethod "$base/api/status" -Headers $auth
+    Expect-Http test-connection 200 $auth $probe
+    if ($before.history.power -notcontains 'on_battery' -or $before.history.power -notcontains 'online') {
+        throw 'Missing power transition'
+    }
     Expect-Http config 401 @{} @{revision=$prefs.revision; config=$prefs.config}
     $body = @{revision=$prefs.revision; config=$prefs.config} | ConvertTo-Json -Depth 10
     $saved = Invoke-RestMethod "$base/api/config" -Method Put -ContentType application/json -Headers $auth -Body $body
