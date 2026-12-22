@@ -264,3 +264,33 @@ test("saving blocks dismissal and duplicate submissions until the request settle
     }
   }
 });
+
+test("preferences preserve shutdown rules and reopen with the saved values", async () => {
+  const app = dashboard();
+  await app.login();
+  const doc = { ...structuredClone(config), desktop: true };
+  Object.assign(doc.config, { keep_running_on_close: true, power_api_enabled: true });
+  app.replies.push(doc, doc, dry);
+  await app.ui.preferences.onclick();
+  const inputs = app.ui.fields.querySelectorAll();
+  assert.deepEqual(inputs.map((input) => input.name), ["keep_running_on_close", "power_api_enabled"]);
+  for (const input of inputs) {
+    assert.equal(input.checked, true);
+    input.checked = false;
+  }
+  await app.ui.edit.onsubmit(submit);
+  assert.deepEqual(app.writes[0], { revision: "a", config: {
+    ...config.config, keep_running_on_close: false, power_api_enabled: false,
+  } });
+  app.replies.push({ ...app.writes[0], desktop: true });
+  await app.ui.preferences.onclick();
+  for (const input of app.ui.fields.querySelectorAll()) assert.equal(input.checked, false);
+});
+
+test("a boot task only offers preferences that apply without a desktop", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push({ ...config, desktop: false });
+  await app.ui.preferences.onclick();
+  assert.deepEqual(app.ui.fields.querySelectorAll().map((i) => i.name), ["power_api_enabled"]);
+});

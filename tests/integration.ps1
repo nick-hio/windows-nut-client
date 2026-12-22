@@ -132,6 +132,24 @@ try {
     Wait-State online idle
     Set-Sample OB
     Wait-State on_battery pending
+    # Changing preferences must not clear the active shutdown timer.
+    $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth
+    $prefs.config.power_api_enabled = $false
+    $prefs.config.keep_running_on_close = $false
+    Start-Sleep -Milliseconds 1300
+    $before = Invoke-RestMethod "$base/api/status" -Headers $auth
+    Expect-Http config 401 @{} @{revision=$prefs.revision; config=$prefs.config}
+    Expect-Http config 200 $auth @{revision=$prefs.revision; config=$prefs.config}
+    Expect-Http power 404
+    Expect-Http power 404 $auth
+    $after = Invoke-RestMethod "$base/api/status" -Headers $auth
+    if ($after.action -ne 'pending' -or $after.remaining_seconds -gt $before.remaining_seconds) {
+        throw 'Changing preferences interrupted monitoring'
+    }
+    $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth
+    if ($prefs.config.power_api_enabled -or $prefs.config.keep_running_on_close) { throw 'Preferences lost' }
+    Expect-Http config 200 $auth @{revision=$prefs.revision; yaml=$doc.yaml}
+    Expect-Http power 200
     Set-Sample OL
     Wait-State online idle
     Set-Sample OB_LB_CAL

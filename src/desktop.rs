@@ -1,0 +1,258 @@
+//! The interactive Windows controller. All HWNDs and shell calls stay on one
+//! thread. A missing shell (including session zero) must never stop polling.
+use std::{
+    path::Path,
+    ptr::{null, null_mut},
+    sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering::Relaxed},
+};
+use tokio::sync::oneshot;
+use windows_sys::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject},
+        System::{
+            Console::FreeConsole, LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::ProcessIdToSessionId,
+        },
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
+
+const TITLE: *const u16 = w!("Windows NUT Client");
+const TRAY: u32 = WM_APP + 1;
+const OPEN: usize = 100;
+const EXIT: usize = 101;
+static PORT: AtomicU16 = AtomicU16::new(0);
+static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+pub fn interactive() -> bool {
+    let mut session = 0;
+    unsafe { ProcessIdToSessionId(std::process::id(), &mut session) != 0 && session != 0 }
+}
+
+pub fn set_keep_running(keep: bool) {
+    KEEP_RUNNING.store(keep, Relaxed);
+}
+
+pub fn dashboard_ready(port: u16) {
+    PORT.store(port, Relaxed);
+}
+
+pub fn launch(dir: &Path) -> oneshot::Receiver<()> {
+    let (exit, receiver) = oneshot::channel();
+    let directory = dir.to_owned();
+    let result = std::thread::Builder::new()
+        .name("desktop".into())
+        .spawn(move || {
+            if run() {
+                let _ = exit.send(());
+            } else {
+                crate::log::record(&directory, "Desktop unavailable. Monitoring continues.");
+            }
+        });
+    if let Err(error) = result {
+        crate::log::record(dir, format_args!("Cannot start desktop: {error}"));
+    }
+    receiver
+}
+
+fn run() -> bool {
+    // SAFETY: the class and strings remain valid for the process lifetime.
+    // The message loop owns the window, button and icon until it exits.
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        let png = include_bytes!("../windows/icon.png");
+        let icon = CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, 1, 0x30000, 0, 0, 0);
+        let icon = if icon.is_null() {
+            LoadIconW(null_mut(), IDI_APPLICATION)
+        } else {
+            icon
+        };
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            hIcon: icon,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: (COLOR_BTNFACE + 1) as _,
+            lpszClassName: w!("WindowsNUTController"),
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return false;
+        }
+        TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
+        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let mut rect = windows_sys::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: 300,
+            bottom: 84,
+        };
+        AdjustWindowRect(&mut rect, style, 0);
+        let window = CreateWindowExW(
+            0,
+            class.lpszClassName,
+            TITLE,
+            style,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if window.is_null() {
+            return false;
+        }
+        for (command, label, left, width, style) in [
+            (OPEN, w!("&Open dashboard"), 20, 166, BS_DEFPUSHBUTTON),
+            (EXIT, w!("E&xit"), 198, 82, BS_PUSHBUTTON),
+        ] {
+            let button = CreateWindowExW(
+                0,
+                w!("BUTTON"),
+                label,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | style as u32,
+                left,
+                22,
+                width,
+                40,
+                window,
+                command as _,
+                instance,
+                null(),
+            );
+            if button.is_null() {
+                DestroyWindow(window);
+                return false;
+            }
+            SendMessageW(
+                button,
+                WM_SETFONT,
+                GetStockObject(DEFAULT_GUI_FONT) as usize,
+                1,
+            );
+        }
+        // Detach only once there is a working replacement for the console.
+        FreeConsole();
+        ShowWindow(window, SW_SHOWNORMAL);
+        notify(window, NIM_ADD);
+        let mut msg = MSG::default();
+        loop {
+            match GetMessageW(&mut msg, null_mut(), 0, 0) {
+                -1 => return false,
+                0 => return true,
+                _ if IsDialogMessageW(window, &msg) == 0 => {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn notify(window: HWND, action: u32) -> bool {
+    // SAFETY: only called for the controller HWND, during its lifetime.
+    unsafe {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: window,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: TRAY,
+            hIcon: GetClassLongPtrW(window, GCLP_HICON) as _,
+            ..Default::default()
+        };
+        for (dest, ch) in data
+            .szTip
+            .iter_mut()
+            .zip("Windows NUT Client".encode_utf16())
+        {
+            *dest = ch;
+        }
+        Shell_NotifyIconW(action, &data) != 0
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    window: HWND,
+    message: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    // SAFETY: Windows dispatches messages on the owning desktop thread.
+    // No pointers from message parameters are dereferenced.
+    unsafe {
+        match message {
+            WM_CLOSE if KEEP_RUNNING.load(Relaxed) => {
+                // Never hide the only way out if Explorer is unavailable.
+                if notify(window, NIM_MODIFY) || notify(window, NIM_ADD) {
+                    ShowWindow(window, SW_HIDE);
+                } else {
+                    ShowWindow(window, SW_MINIMIZE);
+                }
+            }
+            WM_DESTROY => {
+                notify(window, NIM_DELETE);
+                PostQuitMessage(0);
+            }
+            TRAY if lp as u32 == WM_LBUTTONUP => {
+                ShowWindow(window, SW_RESTORE);
+                SetForegroundWindow(window);
+            }
+            TRAY if lp as u32 == WM_RBUTTONUP => {
+                let menu = CreatePopupMenu();
+                let mut cursor = POINT::default();
+                GetCursorPos(&mut cursor);
+                AppendMenuW(menu, MF_STRING, OPEN, w!("Open dashboard"));
+                AppendMenuW(menu, MF_STRING, EXIT, w!("Exit"));
+                SetForegroundWindow(window);
+                TrackPopupMenu(menu, TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window, null());
+                PostMessageW(window, WM_NULL, 0, 0);
+                DestroyMenu(menu);
+            }
+            WM_COMMAND if wp == EXIT => {
+                DestroyWindow(window);
+            }
+            WM_COMMAND if wp == OPEN => {
+                let port = PORT.load(Relaxed);
+                if port == 0 {
+                    MessageBoxW(
+                        window,
+                        w!("Dashboard unavailable. Check monitor.log."),
+                        TITLE,
+                        MB_ICONWARNING,
+                    );
+                } else {
+                    let url: Vec<_> = format!("http://127.0.0.1:{port}/\0")
+                        .encode_utf16()
+                        .collect();
+                    if ShellExecuteW(
+                        window,
+                        w!("open"),
+                        url.as_ptr(),
+                        null(),
+                        null(),
+                        SW_SHOWNORMAL,
+                    ) as usize
+                        <= 32
+                    {
+                        MessageBoxW(window, url.as_ptr(), TITLE, MB_ICONINFORMATION);
+                    }
+                }
+            }
+            id if id != 0 && id == TASKBAR_CREATED.load(Relaxed) => {
+                if !notify(window, NIM_ADD) && !notify(window, NIM_MODIFY) {
+                    ShowWindow(window, SW_RESTORE);
+                }
+            }
+            _ => return DefWindowProcW(window, message, wp, lp),
+        }
+    }
+    0
+}

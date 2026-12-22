@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-let token, timer, edit, editingRules, lastStatus;
+let token, timer, edit, editorMode, lastStatus;
 let resumeEditor = false;
 let session = 0, statusRequest = 0, editorRequest = 0;
 let countdown, deadline;
@@ -130,7 +130,7 @@ async function refresh() {
     lastStatus = undefined;
     resumeEditor = $("editor").open;
     $("editor").close();
-    $("overview").hidden = $("logout").hidden = true;
+    $("overview").hidden = $("preferences").hidden = $("logout").hidden = true;
     $("login").hidden = false;
     $("error").textContent = "Disconnected. Check the monitor and sign in again.";
   }
@@ -153,7 +153,7 @@ $("login").onsubmit = async (event) => {
     $("error").textContent = "";
     $("login").hidden = true;
     $("token").value = "";
-    $("overview").hidden = $("logout").hidden = false;
+    $("overview").hidden = $("preferences").hidden = $("logout").hidden = false;
     timer = setTimeout(refresh, 3000);
     if (resumeEditor) {
       resumeEditor = false;
@@ -164,13 +164,14 @@ $("login").onsubmit = async (event) => {
   }
 };
 $("logout").onclick = () => location.reload();
-$("settings").onclick = () => openEditor(false);
-$("rules").onclick = () => openEditor(true);
+$("settings").onclick = () => openEditor("yaml");
+$("preferences").onclick = () => openEditor("preferences");
+$("rules").onclick = () => openEditor("rules");
 $("cancel").onclick = $("close").onclick = () => $("editor").close();
 $("editor").oncancel = (event) => {
   if ($("save").disabled) event.preventDefault();
 };
-async function openEditor(rulesOnly) {
+async function openEditor(mode) {
   const current = session;
   const request = ++editorRequest;
   try {
@@ -181,20 +182,24 @@ async function openEditor(rulesOnly) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
     return;
   }
-  editingRules = rulesOnly;
+  editorMode = mode;
   $("problem").textContent = "";
-  $("title").textContent = rulesOnly ? "Shutdown rules" : "Configuration";
+  $("title").textContent = { rules: "Shutdown rules", yaml: "Configuration", preferences: "Preferences" }[mode];
   const fields = $("fields");
   fields.replaceChildren();
-  if (!rulesOnly) {
+  if (mode === "yaml") {
     const area = document.createElement("textarea");
     area.setAttribute("aria-label", "Configuration YAML");
     area.spellcheck = false;
     area.value = edit.yaml;
     fields.append(area);
   } else {
-    const rules = edit.config.shutdown;
-    for (const [key, label] of [
+    const preferences = mode === "preferences";
+    const values = preferences ? edit.config : edit.config.shutdown;
+    const options = preferences ? [
+      ["keep_running_on_close", "Keep running when the Windows app window closes"],
+      ["power_api_enabled", "Enable local power API (/api/power)"],
+    ] : [
       ["battery_below", "Battery at or below (%)"],
       ["runtime_below_seconds", "Runtime at or below (s)"],
       ["on_battery_seconds", "Time on battery (s)"],
@@ -202,15 +207,17 @@ async function openEditor(rulesOnly) {
       ["contact_loss_seconds", "Lost contact on battery (s)"],
       ["force", "Force apps to close (unsaved work may be lost)"],
       ["dry_run", "Dry run"],
-    ]) {
+    ];
+    for (const [key, label] of options) {
+      if (key === "keep_running_on_close" && !edit.desktop) continue;
       const field = document.createElement("label"),
         input = document.createElement("input");
       input.name = key;
       field.textContent = label;
-      if (key === "dry_run" || key === "force") {
+      if (preferences || key === "dry_run" || key === "force") {
         input.type = "checkbox";
-        input.checked = rules[key];
-        field.className = "check wide";
+        input.checked = values[key];
+        field.className = "check wide pointer";
         field.prepend(input);
       } else {
         input.type = "number";
@@ -218,7 +225,7 @@ async function openEditor(rulesOnly) {
         input.max = key === "battery_below" ? 100 : 604800;
         input.required = key === "delay_seconds";
         input.placeholder = "Disabled";
-        input.value = rules[key] ?? "";
+        input.value = values[key] ?? "";
         field.append(input);
       }
       fields.append(field);
@@ -230,10 +237,12 @@ $("edit").onsubmit = async (event) => {
   event.preventDefault();
   if ($("save").disabled) return;
   const body = { revision: edit.revision };
-  if (editingRules) {
+  const preferencesOnly = editorMode === "preferences";
+  if (editorMode !== "yaml") {
     body.config = edit.config;
+    const values = editorMode === "rules" ? body.config.shutdown : body.config;
     for (const input of $("fields").querySelectorAll("input")) {
-      body.config.shutdown[input.name] =
+      values[input.name] =
         input.type === "checkbox"
           ? input.checked
           : input.value === ""
@@ -260,8 +269,10 @@ $("edit").onsubmit = async (event) => {
     // Sign-in still in progress will fetch fresh status. An already visible
     // dashboard must reflect the saved mode before the next network request.
     if (!lastStatus) return;
-    const { nut, shutdown } = saved.config;
-    show({ ...nut, ...shutdown, state: { power: "unknown" }, action: "idle" }, performance.now());
+    if (!preferencesOnly) {
+      const { nut, shutdown } = saved.config;
+      show({ ...nut, ...shutdown, state: { power: "unknown" }, action: "idle" }, performance.now());
+    }
   } catch (error) {
     if (request === editorRequest) $("problem").textContent = error.message;
     return;

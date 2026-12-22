@@ -37,6 +37,8 @@ try {
     if ($admin.Length -ne 64) { throw 'Missing generated token' }
     $base = "http://127.0.0.1:$port"
     $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
+    $prefs = Invoke-RestMethod "$base/api/config" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
+    if ($prefs.desktop) { throw 'Unexpected interactive controller for SYSTEM task' }
     if (!$status.dry_run -or $status.machines) { throw 'Unsafe defaults' }
     if ((Invoke-WebRequest $base -UseBasicParsing).Content -notmatch 'Windows NUT Client') { throw 'Missing dashboard' }
 } finally {

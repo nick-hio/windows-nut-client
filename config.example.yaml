@@ -4,6 +4,8 @@ nut:
   ups: ups
   authenticate: false
 poll_seconds: 5
+power_api_enabled: true
+keep_running_on_close: true
 shutdown:
   dry_run: true
   force: false

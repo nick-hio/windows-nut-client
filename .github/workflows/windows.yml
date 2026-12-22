@@ -40,5 +40,6 @@ jobs:
             target/release/windows-nut-client.exe
             windows/InstallMonitor.ps1
             README.md
+            docs/*.png
             CONFIGURATION.md
             config.example.yaml

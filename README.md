@@ -2,14 +2,35 @@
 
 Install the Windows x64 executable on each PC you want to protect. Each copy reads a Network UPS Tools (NUT) server and can shut down only the PC running it. Multiple PCs can use the same UPS and choose their own thresholds. Keep the NUT server and network available throughout the outage.
 
+![Dashboard with simulated online UPS readings and dry run enabled](docs/overview.png)
+
 ## Run on Windows
 
 Download and extract **windows-nut-client-x64** from a trusted [successful push to main](https://github.com/nick-hio/windows-nut-client/actions/workflows/windows.yml?query=branch%3Amain+event%3Apush), or [build from source](#development). Use a private, writable folder. Anyone who can modify the executable or configuration, or read the admin token, can control shutdown.
 
-Choose one way to start the monitor.
+Choose **one** way to run the monitor on each PC.
 
-- **Run directly** with `.\target\release\windows-nut-client.exe`. You can move the executable by itself. Keep the process running. Closing the console stops monitoring.
-- **Run at boot** from a trusted copy of the extracted package. Open Windows PowerShell as administrator and run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1`. This copies only the executable into a new `%ProgramFiles%\WindowsNUTClient` folder and starts the `WindowsNUTMonitor` task as SYSTEM. It runs before sign-in, can start on battery and continues on battery. The installed copy starts with fresh settings. Append `-Port 8081` to use another port. The installer checks that the installed executable serves the API before reporting success.
+### Start at system startup
+
+For continuous protection, install the scheduled task. From the extracted package, run this command in Windows PowerShell as administrator.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1
+```
+
+The installer copies the executable to a new `%ProgramFiles%\WindowsNUTClient` folder with fresh settings. It starts `WindowsNUTMonitor` as SYSTEM and checks the power API. Append `-Port 8081` to choose another port.
+
+The task runs before sign-in, can start on battery and keeps running on battery. It has no desktop window or tray icon. Use the browser dashboard to manage it. To turn automatic startup off or back on, run `Disable-ScheduledTask WindowsNUTMonitor` or `Enable-ScheduledTask WindowsNUTMonitor` as administrator. Use `Stop-ScheduledTask` or `Start-ScheduledTask` with the same task name to stop or start it now.
+
+### Run while signed in
+
+Open `target\release\windows-nut-client.exe` and select **Open dashboard**. You can move the executable by itself to a private, writable folder.
+
+- Closing the Windows app window keeps monitoring active by default. Click the lightning bolt in the taskbar notification area to restore the window.
+- To stop monitoring, right-click the tray icon and choose **Exit**. The icon may be under **Show hidden icons**.
+- To stop monitoring when you close the window, clear **Keep running when the Windows app window closes** in **Preferences**. Closing a browser tab never stops monitoring. Signing out of Windows stops a direct launch.
+
+### Set up the monitor
 
 With no existing settings or environment overrides, the first launch creates `config.yaml` and a random `WNC_ADMIN_TOKEN` in `.env` beside the running executable. Read that file as administrator for the boot installation. Keep the token private.
 
@@ -18,6 +39,8 @@ With no existing settings or environment overrides, the first launch creates `co
 3. Use **Edit rules** to test your thresholds in **Dry run**. For the boot task, verify startup after both a restart and a cold power-on. Check that the account running the monitor can shut down the PC.
 4. For unattended operation, review [loss of contact and forced app closure](CONFIGURATION.md#unattended-operation). Both are off by default. Open apps and signed-in users can block shutdown. Forced closure can discard unsaved work.
 5. Save your work before clearing **Dry run**. A live rule can shut down Windows immediately if its condition already applies.
+
+<img src="docs/rules.png" width="540" alt="Shutdown rules with battery and runtime thresholds in dry run" />
 
 Use **Time zone** to change the **Updated** timestamp. This preference stays in your browser.
 
@@ -33,7 +56,9 @@ To remove the boot task, run `Stop-ScheduledTask WindowsNUTMonitor` then `Unregi
 
 ## Read UPS power from another app
 
-Any local process can call `GET http://127.0.0.1:8080/api/power` without credentials. The server listens only on IPv4 loopback and accepts HTTP host names `127.0.0.1` and `localhost`. Reads return the cached sample without polling NUT. Keep this route off remote proxies. Dashboard status and configuration still require the admin token.
+In **Preferences**, clear **Enable local power API** to disable `/api/power`. The endpoint then returns HTTP 404. Monitoring and the authenticated dashboard keep working.
+
+By default, any local process can call `GET http://127.0.0.1:8080/api/power` without credentials. The server listens only on IPv4 loopback and accepts HTTP host names `127.0.0.1` and `localhost`. Reads return the cached sample without polling NUT. Keep this route off remote proxies. Dashboard status and configuration still require the admin token.
 
 ```powershell
 try {
@@ -57,17 +82,7 @@ try {
 
 ## Configure this PC
 
-**Configuration** edits the full [YAML file](CONFIGURATION.md). **Edit rules** changes this PC’s shutdown settings. It rewrites the YAML and removes comments. Both editors validate the settings, append `.bak` to the original filename for the backup and restart monitoring.
-
-## Migrate from an older installation
-
-Earlier versions used a `machines` section. This version rejects those files. It never converts a remote shutdown rule into a live local one.
-
-1. Back up your existing configuration and credentials. Set up the new monitor in dry run on each PC while mains power is available.
-2. Start with [config.example.yaml](config.example.yaml). Copy the connection settings into `nut` and only this PC’s thresholds and delay into `shutdown`. Keep `dry_run: true`. Use `true` and `false` for YAML booleans.
-3. Keep the new admin token on each PC. If NUT requires authentication, add its credentials as literal `KEY=value` lines in `.env`. Remove Compose quoting and inline comments. Omit agent tokens, SSH settings and keys.
-4. For the boot installation, edit the files in `%ProgramFiles%\WindowsNUTClient` as administrator. Stop `WindowsNUTMonitor` before replacing files. Run `.\windows-nut-client.exe --check` in that folder, restart the task and verify the readings. For a direct installation, follow the same steps beside the executable and restart it.
-5. Switch scripts that read the old state file to the [local power API](#read-ups-power-from-another-app). Remove the old PowerShell task with its installed `Uninstall.ps1`. Disable the corresponding rules on the old controller. Once all PCs have migrated, stop the old container and disable automatic restart. Check that only one controller can shut down each PC before you enable live rules.
+**Configuration** edits the full [YAML file](CONFIGURATION.md). **Edit rules** changes this PC’s shutdown settings. **Preferences** controls the Windows app window and local power API. The last two editors rewrite the YAML and remove comments. Each save validates the settings and appends `.bak` to the original filename for the backup. Changes to the NUT connection, polling interval or shutdown rules restart monitoring and reset timers. Changes to preferences take effect immediately without resetting timers.
 
 ## Development
 
@@ -83,5 +98,7 @@ cargo build --locked --release
 cargo build --locked --features test-recorder
 .\tests\integration.ps1 .\target\debug\windows-nut-client.exe
 ```
+
+To test the window and tray on a signed-in Windows desktop with Explorer, run `.\tests\desktop.ps1 .\target\release\windows-nut-client.exe`. It uses an isolated dry-run configuration.
 
 The integration test requires the debug build with `test-recorder`. This build replaces Windows shutdown with a file recorder and requires `--record-shutdown`. Never install it for protection. The test simulates a UPS and checks both dry run and live rules. It covers credentials, configuration saves, port conflicts, power transitions, invalid and stalled replies, and restart recovery. Rust tests use mock commands for live shutdown decisions. Windows CI also tests the scheduled task on a disposable runner and checks runtime linkage. Only pushes to main publish the installation package.

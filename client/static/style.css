@@ -324,6 +324,9 @@ textarea {
 textarea {
   grid-column: 1/-1;
 }
+.check:hover {
+  color: #504ed6;
+}
 .check {
   display: flex;
   align-items: center;
@@ -413,5 +416,16 @@ footer {
   }
   dialog {
     padding: 18px;
+  }
+}
+
+@media (max-width: 520px) {
+  header .wrap {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 12px 0;
+  }
+  header .bar .bar {
+    gap: 8px;
   }
 }

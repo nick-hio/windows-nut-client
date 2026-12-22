@@ -3,16 +3,20 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, env, fs, io::Write, path::Path};
 use tempfile::NamedTempFile;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub nut: Nut,
     #[serde(default = "interval")]
     pub poll_seconds: u64,
+    #[serde(default = "enabled")]
+    pub power_api_enabled: bool,
+    #[serde(default = "enabled")]
+    pub keep_running_on_close: bool,
     pub shutdown: Shutdown,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Nut {
     pub host: String,
@@ -23,10 +27,10 @@ pub struct Nut {
     pub authenticate: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Shutdown {
-    #[serde(default = "dry_run")]
+    #[serde(default = "enabled")]
     pub dry_run: bool,
     #[serde(default)]
     pub force: bool,
@@ -47,7 +51,7 @@ fn interval() -> u64 {
 fn delay() -> u64 {
     60
 }
-fn dry_run() -> bool {
+fn enabled() -> bool {
     true
 }
 
@@ -189,8 +193,12 @@ mod tests {
         let mut secrets = Secrets::test();
         assert!(parse(example, &secrets).unwrap().shutdown.dry_run);
         let minimal = "nut: {host: localhost, ups: ups}\nshutdown: {}";
-        assert!(parse(minimal, &secrets).unwrap().shutdown.dry_run);
+        let defaults = parse(minimal, &secrets).unwrap();
+        assert!(defaults.shutdown.dry_run);
+        assert!(defaults.keep_running_on_close && defaults.power_api_enabled);
         for bad in [
+            "power_api_enabled: true",
+            "keep_running_on_close: true",
             "extra: true",
             "poll_seconds: 1",
             "  dry_run: false",

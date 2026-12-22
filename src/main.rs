@@ -1,4 +1,6 @@
 mod config;
+#[cfg(all(windows, not(feature = "test-recorder")))]
+mod desktop;
 mod log;
 mod monitor;
 mod nut;
@@ -93,7 +95,10 @@ impl Server {
     }
 
     fn document(&self) -> Json<Value> {
-        Json(json!({"yaml":self.raw,"config":*self.config,"revision":self.revision()}))
+        Json(json!({
+            "yaml": self.raw, "config": *self.config, "revision": self.revision(),
+            "desktop": has_desktop()
+        }))
     }
 }
 
@@ -101,9 +106,12 @@ type Shared = Arc<AsyncMutex<Server>>;
 type ApiError = (StatusCode, String);
 type Reply = Result<Json<Value>, ApiError>;
 
-async fn power(State(app): State<Shared>) -> Json<nut::Sample> {
+async fn power(State(app): State<Shared>) -> Result<Json<nut::Sample>, StatusCode> {
     let server = app.lock().await;
-    Json(server.live.lock().unwrap().current(&server.config))
+    if !server.config.power_api_enabled {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(server.live.lock().unwrap().current(&server.config)))
 }
 
 async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
@@ -174,6 +182,17 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     }
     config::write(&server.path.with_added_extension("bak"), &server.raw).map_err(io_error)?;
     config::write(&server.path, &raw).map_err(io_error)?;
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    desktop::set_keep_running(config.keep_running_on_close);
+    // Desktop and API preferences must not interrupt a shutdown countdown.
+    if config.nut == server.config.nut
+        && config.poll_seconds == server.config.poll_seconds
+        && config.shutdown == server.config.shutdown
+    {
+        server.raw = raw;
+        server.config = Arc::new(config);
+        return Ok(server.document());
+    }
     server.worker.abort();
     let _ = (&mut server.worker).await;
     *server = Server::start(server.path.clone(), server.secrets.clone(), raw, config);
@@ -251,6 +270,13 @@ fn router(server: Server) -> Router {
         .with_state(Arc::new(AsyncMutex::new(server)))
 }
 
+fn has_desktop() -> bool {
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    return desktop::interactive();
+    #[cfg(not(all(windows, not(feature = "test-recorder"))))]
+    false
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
@@ -298,8 +324,22 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         println!("Configuration valid");
         return Ok(());
     }
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    desktop::set_keep_running(config.keep_running_on_close);
     let app = router(Server::start(path.to_owned(), secrets, raw, config));
     log::record(dir, "Monitoring started");
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    if has_desktop() {
+        let exit = desktop::launch(dir);
+        tokio::select! {
+            Ok(()) = exit => return Ok(()),
+            result = listen(args, dir, app) => return result,
+        }
+    }
+    listen(args, dir, app).await
+}
+
+async fn listen(args: &Args, dir: &std::path::Path, app: Router) -> Result<()> {
     let mut reported = false;
     let listener = loop {
         match TcpListener::bind(("127.0.0.1", args.port)).await {
@@ -323,6 +363,8 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         dir,
         format_args!("Dashboard listening on http://{}/", listener.local_addr()?),
     );
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    desktop::dashboard_ready(listener.local_addr()?.port());
     axum::serve(listener, app).await?;
     Ok(())
 }
