@@ -139,7 +139,9 @@ try {
     Start-Sleep -Milliseconds 1300
     $before = Invoke-RestMethod "$base/api/status" -Headers $auth
     Expect-Http config 401 @{} @{revision=$prefs.revision; config=$prefs.config}
-    Expect-Http config 200 $auth @{revision=$prefs.revision; config=$prefs.config}
+    $body = @{revision=$prefs.revision; config=$prefs.config} | ConvertTo-Json -Depth 10
+    $saved = Invoke-RestMethod "$base/api/config" -Method Put -ContentType application/json -Headers $auth -Body $body
+    if ($saved.status.action -ne 'pending') { throw 'Save response lost pending countdown' }
     Expect-Http power 404
     Expect-Http power 404 $auth
     $after = Invoke-RestMethod "$base/api/status" -Headers $auth

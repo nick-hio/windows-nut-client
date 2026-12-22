@@ -23,6 +23,7 @@ const TITLE: *const u16 = w!("Windows NUT Client");
 const TRAY: u32 = WM_APP + 1;
 const OPEN: usize = 100;
 const EXIT: usize = 101;
+static AVAILABLE: AtomicBool = AtomicBool::new(false);
 static PORT: AtomicU16 = AtomicU16::new(0);
 static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -30,6 +31,10 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 pub fn interactive() -> bool {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(std::process::id(), &mut session) != 0 && session != 0 }
+}
+
+pub fn available() -> bool {
+    AVAILABLE.load(Relaxed)
 }
 
 pub fn set_keep_running(keep: bool) {
@@ -138,13 +143,17 @@ fn run() -> bool {
             );
         }
         // Detach only once there is a working replacement for the console.
+        AVAILABLE.store(true, Relaxed);
         FreeConsole();
         ShowWindow(window, SW_SHOWNORMAL);
         notify(window, NIM_ADD);
         let mut msg = MSG::default();
         loop {
             match GetMessageW(&mut msg, null_mut(), 0, 0) {
-                -1 => return false,
+                -1 => {
+                    DestroyWindow(window);
+                    return false;
+                }
                 0 => return true,
                 _ if IsDialogMessageW(window, &msg) == 0 => {
                     TranslateMessage(&msg);
@@ -198,6 +207,7 @@ unsafe extern "system" fn window_proc(
                 }
             }
             WM_DESTROY => {
+                AVAILABLE.store(false, Relaxed);
                 notify(window, NIM_DELETE);
                 PostQuitMessage(0);
             }
@@ -217,7 +227,18 @@ unsafe extern "system" fn window_proc(
                 DestroyMenu(menu);
             }
             WM_COMMAND if wp == EXIT => {
-                DestroyWindow(window);
+                // The window button is next to Open dashboard. The explicit
+                // tray command (no control HWND) exits without another prompt.
+                if lp == 0
+                    || MessageBoxW(
+                        window,
+                        w!("Stop UPS monitoring and exit?"),
+                        TITLE,
+                        MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+                    ) == IDYES
+                {
+                    DestroyWindow(window);
+                }
             }
             WM_COMMAND if wp == OPEN => {
                 let port = PORT.load(Relaxed);

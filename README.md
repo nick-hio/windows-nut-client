@@ -44,7 +44,9 @@ With no existing settings or environment overrides, the first launch creates `co
 
 Use **Time zone** to change the **Updated** timestamp. This preference stays in your browser.
 
-Run `.\windows-nut-client.exe --config "$env:LOCALAPPDATA\WindowsNUTClient\config.yaml" --port 8081` for a custom path or port. The parent folder must exist. Use `--check` to validate existing settings and credentials without writing files or starting the monitor. The monitor locks a separate `.lock` file to prevent a second instance using the same configuration. Direct file edits require a restart.
+From a terminal, add `--no-window` to keep the monitor attached to the console. Press Ctrl+C to stop it. Without this option the monitor detaches from the console and the shell may wait until you choose **Exit**.
+
+Run `.\windows-nut-client.exe --no-window --config "$env:LOCALAPPDATA\WindowsNUTClient\config.yaml" --port 8081` for a custom path or port. The parent folder must exist. Use `--check` to validate existing settings and credentials without writing files or starting the monitor. The monitor locks a separate `.lock` file to prevent a second instance using the same configuration. Direct file edits require a restart.
 
 If the dashboard port becomes unavailable at boot, UPS monitoring and local shutdown continue. The monitor retries every three seconds. The dashboard and power API are unavailable until the listener starts. Verify the port owner before entering credentials. Check `monitor.log` beside the YAML for startup, UPS and shutdown events. The log rotates at 1 MiB and keeps one previous file. The monitor can skip log entries if the disk stalls. If the dashboard loses contact with the monitor, sign in again to resume any open edits in the same tab. Reloading the page discards unsaved changes.
 

@@ -47,7 +47,10 @@ try {
             for ($i=0; $i -lt 50 -and [MonitorWindow]::IsWindowVisible($window); $i++) { Start-Sleep -Milliseconds 100 }
             if ($client.HasExited -or [MonitorWindow]::IsWindowVisible($window)) { throw 'Close did not hide to tray' }
             $null = Invoke-RestMethod "$base/api/status" -Headers $auth -UseBasicParsing
-            # Invoke the same WM_COMMAND as the tray Exit item.
+            # Simulate Explorer's left-click notification, then the tray Exit command.
+            if (![MonitorWindow]::PostMessageW($window, 0x8001, 1, 0x202)) { throw 'Cannot send tray click' }
+            for ($i=0; $i -lt 50 -and ![MonitorWindow]::IsWindowVisible($window); $i++) { Start-Sleep -Milliseconds 100 }
+            if (![MonitorWindow]::IsWindowVisible($window)) { throw 'Tray click did not restore window' }
             if (![MonitorWindow]::PostMessageW($window, 0x111, 101, 0)) { throw 'Cannot send Exit' }
         }
         if (!$client.WaitForExit(5000) -or $client.ExitCode -ne 0) { throw 'Monitor did not exit cleanly' }
@@ -57,5 +60,14 @@ try {
 } finally {
     $env:WNC_ADMIN_TOKEN = $original
     if ($client -and !$client.HasExited) { $client.Kill(); $client.WaitForExit() }
-    if (Test-Path $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+    # Windows can briefly retain the executable after WaitForExit returns.
+    for ($attempt = 0; Test-Path -LiteralPath $root; $attempt++) {
+        try {
+            Remove-Item -LiteralPath $root -Recurse -Force
+            break
+        } catch [UnauthorizedAccessException], [IO.IOException] {
+            if ($attempt -ge 49) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
 }

@@ -7,7 +7,10 @@ import { runInNewContext } from "node:vm";
 const read = (file) => readFileSync(new URL("../client/static/" + file, import.meta.url), "utf8");
 const submit = { preventDefault() {} };
 const dry = { dry_run: true, action: "idle", state: { power: "online" } };
-const config = { revision: "a", yaml: "original", config: { nut: {}, shutdown: { dry_run: false } } };
+const config = {
+  revision: "a", yaml: "original", config: { nut: {}, shutdown: { dry_run: false } },
+  status: { dry_run: false, action: "idle", state: { power: "unknown" } },
+};
 
 function dashboard() {
   const ui = {};
@@ -293,4 +296,23 @@ test("a boot task only offers preferences that apply without a desktop", async (
   app.replies.push({ ...config, desktop: false });
   await app.ui.preferences.onclick();
   assert.deepEqual(app.ui.fields.querySelectorAll().map((i) => i.name), ["power_api_enabled"]);
+});
+
+test("a YAML preference save shows the continuing countdown before the next poll", async () => {
+  const app = dashboard();
+  const status = { ...dry, action: "pending", remaining_seconds: 12, state: { power: "on_battery" } };
+  await app.login(status);
+  let finish;
+  app.replies.push(config, { ...config, status: { ...status, remaining_seconds: 9 } },
+    new Promise((resolve) => { finish = resolve; }));
+  await app.ui.settings.onclick();
+  app.ui.fields.firstChild.value = "power_api_enabled: false";
+  const save = app.ui.edit.onsubmit(submit);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(app.ui.power.textContent, "On battery");
+  assert.equal(app.ui.action.textContent, "Pending · 9s");
+  app.advance(1000);
+  assert.equal(app.ui.action.textContent, "Pending · 8s");
+  finish(dry);
+  await save;
 });

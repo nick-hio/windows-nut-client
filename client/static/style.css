@@ -34,7 +34,7 @@ footer {
 .bar {
   justify-content: space-between;
 }
-header .bar {
+header .wrap {
   height: 76px;
 }
 .brand {

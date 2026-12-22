@@ -237,7 +237,6 @@ $("edit").onsubmit = async (event) => {
   event.preventDefault();
   if ($("save").disabled) return;
   const body = { revision: edit.revision };
-  const preferencesOnly = editorMode === "preferences";
   if (editorMode !== "yaml") {
     body.config = edit.config;
     const values = editorMode === "rules" ? body.config.shutdown : body.config;
@@ -258,6 +257,7 @@ $("edit").onsubmit = async (event) => {
   const request = ++editorRequest;
   $("problem").textContent = "";
   try {
+    const requestedAt = performance.now();
     const saved = await api("config", body);
     statusRequest++;
     // A status request can disconnect while this save is committing.
@@ -269,10 +269,7 @@ $("edit").onsubmit = async (event) => {
     // Sign-in still in progress will fetch fresh status. An already visible
     // dashboard must reflect the saved mode before the next network request.
     if (!lastStatus) return;
-    if (!preferencesOnly) {
-      const { nut, shutdown } = saved.config;
-      show({ ...nut, ...shutdown, state: { power: "unknown" }, action: "idle" }, performance.now());
-    }
+    show(saved.status, requestedAt);
   } catch (error) {
     if (request === editorRequest) $("problem").textContent = error.message;
     return;

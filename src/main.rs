@@ -37,6 +37,9 @@ struct Args {
     /// Dashboard and read-only power API port
     #[arg(long, default_value_t = 8080)]
     port: u16,
+    /// Keep the monitor attached to the terminal without a desktop window or tray
+    #[arg(long)]
+    no_window: bool,
     /// Validate settings and exit without monitoring or requesting shutdown
     #[arg(long)]
     check: bool,
@@ -94,6 +97,19 @@ impl Server {
             .collect()
     }
 
+    fn status(&self) -> Value {
+        let live = self.live.lock().unwrap();
+        let sample = live.current(&self.config);
+        let decision = live.decision(&self.config);
+        let nut = &self.config.nut;
+        json!({
+            "state":sample, "nut_error":live.error, "host":nut.host, "ups":nut.ups,
+            "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
+            "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
+            "remaining_seconds":decision.remaining_seconds,"shutdown_error":live.shutdown_error
+        })
+    }
+
     fn document(&self) -> Json<Value> {
         Json(json!({
             "yaml": self.raw, "config": *self.config, "revision": self.revision(),
@@ -117,16 +133,7 @@ async fn power(State(app): State<Shared>) -> Result<Json<nut::Sample>, StatusCod
 async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     let server = app.lock().await;
     server.authorize(&headers)?;
-    let live = server.live.lock().unwrap();
-    let sample = live.current(&server.config);
-    let decision = live.decision(&server.config);
-    let nut = &server.config.nut;
-    Ok(Json(json!({
-        "state":sample, "nut_error":live.error, "host":nut.host, "ups":nut.ups,
-        "dry_run":server.config.shutdown.dry_run, "force":server.config.shutdown.force,
-        "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
-        "remaining_seconds":decision.remaining_seconds,"shutdown_error":live.shutdown_error
-    })))
+    Ok(Json(server.status()))
 }
 
 async fn load(State(app): State<Shared>, headers: HeaderMap) -> Reply {
@@ -191,12 +198,15 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     {
         server.raw = raw;
         server.config = Arc::new(config);
-        return Ok(server.document());
+    } else {
+        server.worker.abort();
+        let _ = (&mut server.worker).await;
+        *server = Server::start(server.path.clone(), server.secrets.clone(), raw, config);
     }
-    server.worker.abort();
-    let _ = (&mut server.worker).await;
-    *server = Server::start(server.path.clone(), server.secrets.clone(), raw, config);
-    Ok(server.document())
+    // Return the actual decision, including any preserved pending countdown.
+    let mut saved = server.document();
+    saved.0["status"] = server.status();
+    Ok(saved)
 }
 
 async fn headers(req: axum::extract::Request, next: Next) -> Response {
@@ -272,7 +282,7 @@ fn router(server: Server) -> Router {
 
 fn has_desktop() -> bool {
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    return desktop::interactive();
+    return desktop::available();
     #[cfg(not(all(windows, not(feature = "test-recorder"))))]
     false
 }
@@ -329,7 +339,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let app = router(Server::start(path.to_owned(), secrets, raw, config));
     log::record(dir, "Monitoring started");
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    if has_desktop() {
+    if !args.no_window && desktop::interactive() {
         let exit = desktop::launch(dir);
         tokio::select! {
             Ok(()) = exit => return Ok(()),
