@@ -1,106 +1,224 @@
-# Run against a locally built Linux image. No production configuration or UPS.
-param([string]$Image = 'windows-nut-client:test')
+# Exercise the local monitor and a simulated UPS in a temporary directory.
+param([Parameter(Mandatory)][string]$Binary)
 $ErrorActionPreference = 'Stop'
 $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
-$jobs = @()
-$container = $null
-$tokens = @{desktop=[guid]::NewGuid().ToString('N'); spare=[guid]::NewGuid().ToString('N')}
-
-function Invoke-Docker {
-    & docker @args
-    if ($LASTEXITCODE) { throw "Docker $($args[0]) failed" }
-}
-
+$fixture = $client = $null
+$admin = [guid]::NewGuid().ToString('N')
+$auth = @{Authorization="Bearer $admin"}
 function Set-Sample([string]$Mode) {
-    Invoke-Docker exec $container sh -c "echo $Mode > /tmp/next && mv /tmp/next /tmp/mode"
-}
-
-function Start-Fixture {
-    Invoke-Docker start $container | Out-Null
-    Set-Sample OL
-    Invoke-Docker exec -d $container python /tmp/nut_fixture.py
-}
-
-function Wait-State([string]$Power, [string]$Desktop, [string]$Spare) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(30)
-    $expected = @{desktop=$Desktop; spare=$Spare}
-    do {
-        foreach ($job in $jobs) {
-            if ($job.State -ne 'Running') {
-                Receive-Job -Job $job
-                throw 'Agent stopped unexpectedly'
-            }
+    [IO.File]::WriteAllText("$root/next", $Mode)
+    # The Python fixture briefly opens mode without Windows delete sharing.
+    # Keep each update atomic and fail if contention persists.
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            [IO.File]::Move("$root/next", "$root/mode", $true)
+            return
+        } catch [UnauthorizedAccessException], [IO.IOException] {
+            if ($attempt -ge 40) { throw }
+            Start-Sleep -Milliseconds 50
         }
-        $matched = $true
-        foreach ($name in $tokens.Keys) {
-            $file = "$root/$name/state.json"
-            try {
-                $raw = [IO.File]::ReadAllText($file)
-            } catch {
-                # A new or replacing state file can be missing or locked until the next poll.
-                $cause = $_.Exception.GetBaseException()
-                if ($cause -isnot [IO.FileNotFoundException] -and
-                    !($cause -is [IO.IOException] -and ($cause.HResult -band 0xffff) -eq 32)) { throw }
-                $matched = $false
-                continue
+    }
+}
+
+function Start-Client([switch]$Busy) {
+    $script:client = Start-Process -FilePath $exe -ArgumentList "--record-shutdown --port $port" -PassThru -NoNewWindow
+    if ($Busy) {
+        try {
+            for ($i=0; $i -lt 100; $i++) {
+                if ($client.HasExited) { throw 'Port conflict stopped monitoring' }
+                if ((Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue) -match 'UPS Online') { break }
+                Start-Sleep -Milliseconds 100
             }
-            $state = $raw | ConvertFrom-Json
-            if (Test-Path -LiteralPath "$root/$name/requests.txt") { throw "Shutdown requested by $name" }
-            if ($state.power -ne $Power -or $state.action -ne $expected[$name]) {
-                $matched = $false
-                continue
+            if ($i -eq 100) { throw 'No monitoring while port occupied' }
+        } finally { $listener.Stop() }
+    }
+    for ($i=0; $i -lt 100; $i++) {
+        if ($client.HasExited) { throw "Client exited with $($client.ExitCode)" }
+        try { $null = Invoke-RestMethod "$base/api/power" -TimeoutSec 2; return } catch { Start-Sleep -Milliseconds 100 }
+    }
+    throw 'Client never started'
+}
+
+function Expect-Http($Path, $Code, $Headers=@{}, $Body=$null) {
+    $params = @{Uri="$base/api/$Path"; Headers=$Headers; SkipHttpErrorCheck=$true}
+    if ($Body) {
+        $params.Method = 'Put'
+        $params.ContentType = 'application/json'
+        $params.Body = $Body | ConvertTo-Json -Depth 10
+    }
+    $reply = Invoke-WebRequest @params
+    if ($reply.StatusCode -ne $Code) { throw "$Path returned $($reply.StatusCode), expected $Code" }
+}
+
+function Wait-State([string]$Power, [string]$Action, [switch]$Live, [switch]$RejectPending) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        if ($client.HasExited) { throw 'Monitor stopped unexpectedly' }
+        $status = Invoke-RestMethod "$base/api/status" -Headers $auth -TimeoutSec 2
+        $public = Invoke-RestMethod "$base/api/power" -TimeoutSec 2
+        if ($RejectPending -and $status.state.power -eq $Power -and $status.action -eq 'pending') {
+            throw 'Ordinary countdown restarted'
+        }
+        if ($status.state.power -eq $Power -and $status.action -eq $Action -and $public.power -eq $Power) {
+            if ($status.dry_run -eq $Live.IsPresent -or $status.machines) { throw 'Unexpected shutdown mode' }
+            if ($public.PSObject.Properties.Name -join ',' -ne 'power,status,sampled_at,battery_percent,runtime_seconds,load_percent') {
+                throw 'Unexpected public fields'
             }
             if ($Power -eq 'unknown') {
-                if ($null -ne $state.battery_percent -or $state.sampled_at) { throw "Stale data for $name" }
-            } elseif ($state.battery_percent -ne 20 -or !$state.sampled_at) {
-                throw "Missing telemetry for $name"
+                if (!$status.nut_error) { throw 'Missing diagnostic' }
+                foreach ($sample in $public,$status.state) {
+                    if ($sample.sampled_at -or $null -ne $sample.battery_percent) { throw 'Stale sample' }
+                }
+            } elseif ($public.battery_percent -ne 20 -or !$public.sampled_at -or $status.nut_error) {
+                throw 'Missing telemetry'
             }
-        }
-        if ($matched) {
-            Write-Host "$Power - desktop $Desktop, spare $Spare"
+            Write-Host "$Power - $Action"
             return
         }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Timed out awaiting $Power ($Desktop, $Spare)"
+    throw "Timed out awaiting $Power ($Action)"
 }
 
+$inheritedToken = $env:WNC_ADMIN_TOKEN
 try {
-    # Keep the same loopback port across a container stop/start.
+    Remove-Item Env:WNC_ADMIN_TOKEN -ErrorAction SilentlyContinue
+    # Keep the same loopback port across a client restart.
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
     $port = $listener.LocalEndpoint.Port
-    $listener.Stop()
-    $container = Invoke-Docker create -p "127.0.0.1:${port}:8080" `
-        -e "WNC_ADMIN_TOKEN=$([guid]::NewGuid().ToString('N'))" `
-        -e "WNC_AGENT_DESKTOP=$($tokens.desktop)" -e "WNC_AGENT_SPARE=$($tokens.spare)" $Image
-    Invoke-Docker cp "$PSScriptRoot/integration.yaml" "${container}:/config/config.yaml"
-    Invoke-Docker cp "$PSScriptRoot/nut_fixture.py" "${container}:/tmp/nut_fixture.py"
-    Start-Fixture
-    foreach ($name in $tokens.Keys) {
-        $folder = Join-Path $root $name
-        & "$PSScriptRoot/New-TestAgent.ps1" $folder "http://127.0.0.1:$port/api/agent/$name" $tokens[$name]
-        $jobs += Start-Job -ScriptBlock { param($path) & $path } -ArgumentList "$folder/Agent.ps1"
-    }
-    Wait-State online idle idle
-    Set-Sample OB
-    Wait-State on_battery pending idle
+    $base = "http://127.0.0.1:$port"
+    New-Item -ItemType Directory -Path $root | Out-Null
+    $exe = Join-Path $root (Split-Path $Binary -Leaf)
+    Copy-Item -LiteralPath $Binary -Destination $exe
     Set-Sample OL
-    Wait-State online idle idle
-    Set-Sample OB_LB
-    Wait-State low_battery dry_run dry_run
-    foreach ($fault in 'malformed','stall') {
-        Set-Sample $fault
-        Wait-State unknown idle idle
-        Set-Sample OL
-        Wait-State online idle idle
+    Copy-Item "$PSScriptRoot/nut_fixture.py" $root
+    $python = if ($IsWindows) { 'python' } else { 'python3' }
+    $fixture = Start-Process $python -ArgumentList 'nut_fixture.py' -WorkingDirectory $root -PassThru -NoNewWindow
+    for ($i=0; $i -lt 100 -and !(Test-Path "$root/port"); $i++) { Start-Sleep -Milliseconds 100 }
+    $nutPort = Get-Content "$root/port"
+    (Get-Content "$PSScriptRoot/integration.yaml" -Raw).Replace('ups: test',"ups: test, port: $nutPort") |
+        Set-Content "$root/config.yaml" -Encoding utf8NoBOM -NoNewline
+    & $exe --record-shutdown --check 2>$null
+    if ($LASTEXITCODE -eq 0 -or (Test-Path "$root/.env")) { throw 'Check should fail without credentials and leave no file' }
+    "WNC_ADMIN_TOKEN=$admin" |
+        Set-Content "$root/.env" -Encoding utf8BOM
+    & $exe --record-shutdown --check
+    if ($LASTEXITCODE) { throw 'Validation failed' }
+    Start-Client -Busy
+    $second = Start-Process -FilePath $exe -ArgumentList "--record-shutdown --port 0" -NoNewWindow -PassThru
+    if (!$second.WaitForExit(5000)) { $second.Kill(); throw 'Duplicate monitor started' }
+    if (!$second.ExitCode) { throw 'Duplicate monitor returned success' }
+    Expect-Http power 400 @{Host="unrelated.invalid"}
+    Expect-Http power 200 @{Host="localhost:$port"}
+    Expect-Http status 401
+    Expect-Http config 401
+    Expect-Http agent/desktop 404 $auth
+    Expect-Http power 405 @{} @{x=1}
+    $doc = Invoke-RestMethod "$base/api/config" -Headers $auth
+    foreach ($invalid in 'extra: true', 'machines: {pc: {method: powershell}}', '  method: ssh') {
+        Expect-Http config 422 $auth @{revision=$doc.revision; yaml=$doc.yaml.TrimEnd()+[Environment]::NewLine+$invalid}
     }
-    Invoke-Docker stop $container | Out-Null
-    Wait-State unknown idle idle
-    Start-Fixture
-    Wait-State online idle idle
+    $doc.config.shutdown.delay_seconds = 22
+    $edit = @{revision=$doc.revision; config=$doc.config}
+    [IO.File]::AppendAllText("$root/config.yaml", [Environment]::NewLine + '# external change')
+    Expect-Http config 409 $auth $edit
+    [IO.File]::WriteAllText("$root/config.yaml", $doc.yaml)
+    Expect-Http config 200 $auth $edit
+    Expect-Http config 409 $auth $edit
+    $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
+    if ($saved.config.shutdown.delay_seconds -ne 22 -or !(Test-Path "$root/config.yaml.bak")) { throw 'Save failed' }
+    Expect-Http config 200 $auth @{revision=$saved.revision; yaml=([char]0xfeff + $doc.yaml)}
+    Wait-State online idle
+    Set-Sample OB
+    Wait-State on_battery pending
+    # Changing preferences must not clear the active shutdown timer.
+    $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth
+    $prefs.config.power_api_enabled = $false
+    $prefs.config.keep_running_on_close = $false
+    Start-Sleep -Milliseconds 1300
+    $before = Invoke-RestMethod "$base/api/status" -Headers $auth
+    Expect-Http config 401 @{} @{revision=$prefs.revision; config=$prefs.config}
+    $body = @{revision=$prefs.revision; config=$prefs.config} | ConvertTo-Json -Depth 10
+    $saved = Invoke-RestMethod "$base/api/config" -Method Put -ContentType application/json -Headers $auth -Body $body
+    if ($saved.status.action -ne 'pending') { throw 'Save response lost pending countdown' }
+    Expect-Http power 404
+    Expect-Http power 404 $auth
+    $after = Invoke-RestMethod "$base/api/status" -Headers $auth
+    if ($after.action -ne 'pending' -or $after.remaining_seconds -gt $before.remaining_seconds) {
+        throw 'Changing preferences interrupted monitoring'
+    }
+    $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth
+    if ($prefs.config.power_api_enabled -or $prefs.config.keep_running_on_close) { throw 'Preferences lost' }
+    Expect-Http config 200 $auth @{revision=$prefs.revision; yaml=$doc.yaml}
+    Expect-Http power 200
+    Set-Sample OL
+    Wait-State online idle
+    Set-Sample OB_LB_CAL
+    Wait-State calibrating idle
+    Set-Sample OB_LB
+    Wait-State low_battery dry_run
+    Set-Sample FSD
+    Wait-State forced_shutdown dry_run
+    Set-Sample OL
+    Wait-State online idle
+    foreach ($fault in 'malformed','duplicate','stall') {
+        Set-Sample $fault
+        Wait-State unknown idle
+        Set-Sample OL
+        Wait-State online idle
+    }
+    if (Test-Path "$root/requests.txt") { throw 'Dry run invoked shutdown' }
+    $doc = Invoke-RestMethod "$base/api/config" -Headers $auth
+    $doc.config.shutdown.dry_run = $false
+    $doc.config.shutdown.force = $true
+    $doc.config.shutdown.contact_loss_seconds = 3
+    Expect-Http config 200 $auth @{revision=$doc.revision; config=$doc.config}
+    Set-Sample OB
+    Wait-State on_battery pending -Live
+    Set-Sample stale
+    Wait-State unknown sent -Live
+    if ((Get-Content "$root/requests.txt" -Raw).Trim() -ne '/s /t 0 /f') { throw 'Wrong recorded request' }
+    Set-Sample OL
+    Wait-State online idle -Live
+    $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
+    # A brief missing sample must not restart the normal delay. Later
+    # escalation may repeat an accepted, unforced request once per level.
+    $saved.config.shutdown.force = $false
+    $saved.config.shutdown.contact_loss_seconds = $null
+    $saved.config.shutdown.delay_seconds = 3
+    Expect-Http config 200 $auth @{revision=$saved.revision; config=$saved.config}
+    Set-Sample OB
+    Wait-State on_battery pending -Live
+    Set-Sample stale
+    Wait-State unknown awaiting_metric -Live
+    Start-Sleep -Milliseconds 2200
+    Set-Sample OB
+    # The next valid sample must confirm the elapsed countdown. A restarted
+    # delay would report Pending on that sample, even on a slow runner.
+    Wait-State on_battery sent -Live -RejectPending
+    Set-Sample OB_LB
+    Wait-State low_battery sent -Live
+    Start-Sleep -Milliseconds 2200
+    $recorded = (Get-Content "$root/requests.txt") -join ','
+    if ($recorded -ne '/s /t 0 /f,/s /t 0,/s /t 0') { throw "Unexpected command sequence $recorded" }
+    Set-Sample OL_CAL
+    Wait-State calibrating idle -Live
+    Set-Sample OB_LB
+    Wait-State low_battery sent -Live
+    if (@(Get-Content "$root/requests.txt").Count -ne 4) { throw 'Mains recovery during calibration ignored' }
+    Set-Sample OL
+    $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
+    Expect-Http config 200 $auth @{revision=$saved.revision; yaml=$doc.yaml}
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    Start-Client
+    Wait-State online idle
 } finally {
-    foreach ($job in $jobs) { Remove-Job -Job $job -Force }
+    $env:WNC_ADMIN_TOKEN = $inheritedToken
+    $listener.Stop()
+    foreach ($p in $client,$fixture) {
+        if ($p -and !$p.HasExited) { $p.Kill(); $p.WaitForExit() }
+    }
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
-    if ($container) { Invoke-Docker rm -f $container | Out-Null }
 }

@@ -1,0 +1,566 @@
+use crate::{
+    config::{Config, Secrets, Shutdown},
+    log,
+    nut::{self, Power, Sample},
+};
+use serde::Serialize;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
+};
+use tokio::{
+    process::Command,
+    time::{Instant, sleep, timeout},
+};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    #[default]
+    Idle,
+    Pending,
+    AwaitingMetric,
+    DryRun,
+    Shutdown,
+    Sent,
+    LocalError,
+}
+
+#[derive(Default, Clone, Serialize)]
+pub struct Decision {
+    pub action: Action,
+    pub remaining_seconds: Option<f64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Urgency {
+    Normal,
+    LowBattery,
+    ForcedShutdown,
+}
+
+impl From<Power> for Urgency {
+    fn from(power: Power) -> Self {
+        match power {
+            Power::LowBattery => Self::LowBattery,
+            Power::ForcedShutdown => Self::ForcedShutdown,
+            _ => Self::Normal,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Request {
+    level: Urgency,
+    acquired: SystemTime,
+    observed: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct Countdown {
+    start: Instant,
+    confirmed: Instant,
+}
+
+#[derive(Default)]
+struct Thresholds {
+    continuous_since: Option<Instant>,
+    charge: Option<Countdown>,
+    runtime: Option<Countdown>,
+    duration: Option<Countdown>,
+}
+
+impl Thresholds {
+    fn expire(&mut self, now: Instant, continuity: Duration) {
+        for timer in [&mut self.charge, &mut self.runtime, &mut self.duration] {
+            if timer.is_some_and(|t| now.duration_since(t.confirmed) > continuity) {
+                *timer = None;
+            }
+        }
+    }
+
+    fn waiting_action(&self) -> Action {
+        if self.charge.is_some() || self.runtime.is_some() || self.duration.is_some() {
+            Action::AwaitingMetric
+        } else {
+            Action::Idle
+        }
+    }
+
+    fn update(
+        &mut self,
+        rules: &Shutdown,
+        state: &Sample,
+        elapsed: u64,
+        now: Instant,
+    ) -> Option<Instant> {
+        let charge = rules
+            .battery_below
+            .zip(state.battery_percent)
+            .map(|(n, v)| v <= f64::from(n));
+        let runtime = rules
+            .runtime_below_seconds
+            .zip(state.runtime_seconds)
+            .map(|(n, v)| v <= n as f64);
+        let duration = rules.on_battery_seconds.map(|s| elapsed >= s);
+        // A metric owns its history. Never write the shared start back into
+        // another metric, even if both qualify on the same poll.
+        let mut earliest: Option<Instant> = None;
+        for (timer, reading) in [
+            (&mut self.charge, charge),
+            (&mut self.runtime, runtime),
+            (&mut self.duration, duration),
+        ] {
+            match reading {
+                Some(true) => {
+                    let active = timer.get_or_insert(Countdown {
+                        start: now,
+                        confirmed: now,
+                    });
+                    active.confirmed = now;
+                    earliest = Some(earliest.map_or(active.start, |t| t.min(active.start)));
+                }
+                Some(false) => *timer = None,
+                None => {} // Missing metrics retain their own confirmation time.
+            }
+        }
+
+        // The shared delay applies only while every poll qualifies. A gap
+        // ends this run, but a returning metric can resume its own timer.
+        let Some(first) = earliest else {
+            self.continuous_since = None;
+            return None;
+        };
+        Some(first.min(*self.continuous_since.get_or_insert(now)))
+    }
+}
+
+#[derive(Default)]
+struct Rule {
+    since: Option<Instant>,
+    last_battery: Option<Instant>,
+    thresholds: Thresholds,
+    missed_poll: bool,
+    sent: Option<(Urgency, Instant)>,
+    retry: Option<(Urgency, Instant)>,
+    queued: Option<Request>,
+}
+
+impl Rule {
+    fn clear_timers(&mut self) {
+        self.since = None;
+        self.thresholds = Thresholds::default();
+        self.last_battery = None;
+        self.missed_poll = false;
+        self.queued = None;
+    }
+
+    fn evaluate(&mut self, rules: &Shutdown, state: &Sample, now: Instant) -> Decision {
+        use Action::*;
+        // Windows may accept a request and subsequently cancel it. Require
+        // the current policy to qualify again before repeating the request.
+        if self.sent.is_some_and(|(_, until)| now >= until) {
+            self.sent = None;
+        }
+        let previous_miss = self.missed_poll;
+        self.missed_poll = state.power == Power::Unknown;
+        match state.power {
+            Power::Online | Power::Calibrating => {
+                if state.mains_restored() {
+                    *self = Self::default();
+                } else {
+                    self.clear_timers();
+                }
+                return Decision::default();
+            }
+            Power::Unknown => {
+                // Missing telemetry never satisfies an ordinary threshold. Only
+                // an explicit loss policy can act after a confirmed outage.
+                self.thresholds.continuous_since = None;
+                let Some((limit, last)) = rules.contact_loss_seconds.zip(self.last_battery) else {
+                    return Decision::action(self.thresholds.waiting_action());
+                };
+                if self.sent.is_some() {
+                    return Decision::action(Sent);
+                }
+                let left = limit as f64 - now.duration_since(last).as_secs_f64();
+                // One slow request can exceed a short configured limit.
+                if !previous_miss && left <= 0.0 {
+                    return Decision {
+                        action: Pending,
+                        remaining_seconds: Some(0.0),
+                    };
+                }
+                return self.request(rules, Urgency::Normal, now, left);
+            }
+            Power::OnBattery | Power::LowBattery | Power::ForcedShutdown => {
+                self.last_battery = Some(now);
+            }
+        }
+        let level = Urgency::from(state.power);
+        let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
+        let pending = self.thresholds.update(rules, state, elapsed, now);
+        if self
+            .sent
+            .is_some_and(|(sent, _)| rules.force || sent >= level)
+        {
+            return Decision::action(Sent);
+        }
+        if level != Urgency::Normal {
+            return self.request(rules, level, now, 0.0);
+        }
+        let Some(start) = pending else {
+            return Decision::action(self.thresholds.waiting_action());
+        };
+        let left = rules.delay_seconds as f64 - now.duration_since(start).as_secs_f64();
+        self.request(rules, level, now, left)
+    }
+
+    fn request(&self, rules: &Shutdown, level: Urgency, now: Instant, left: f64) -> Decision {
+        if left > 0.0 {
+            return Decision {
+                action: Action::Pending,
+                remaining_seconds: Some(left),
+            };
+        }
+        if self
+            .retry
+            .is_some_and(|(failed, until)| level <= failed && until > now)
+        {
+            return Decision::action(Action::LocalError);
+        }
+        Decision::action(if rules.dry_run {
+            Action::DryRun
+        } else {
+            Action::Shutdown
+        })
+    }
+}
+
+impl Decision {
+    fn action(action: Action) -> Self {
+        Self {
+            action,
+            remaining_seconds: None,
+        }
+    }
+}
+
+fn command(system: &Path, force: bool) -> Command {
+    let mut cmd = Command::new(system.join("shutdown.exe"));
+    cmd.args(["/s", "/t", "0"]);
+    if force {
+        cmd.arg("/f");
+    }
+    cmd
+}
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(7);
+
+#[cfg(not(feature = "test-recorder"))]
+async fn dispatch(force: bool, _dir: &Path) -> Result<(), String> {
+    use std::process::Stdio;
+    let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
+    let mut cmd = command(&PathBuf::from(root).join("System32"), force);
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let status = cmd.status().await.map_err(|err| err.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(status.to_string())
+    }
+}
+
+#[cfg(feature = "test-recorder")]
+async fn dispatch(force: bool, dir: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let cmd = command(Path::new("System32"), force);
+    let args = cmd
+        .as_std()
+        .get_args()
+        .map(|v| v.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("requests.txt"))
+        .map_err(|e| e.to_string())?;
+    writeln!(file, "{args}").map_err(|e| e.to_string())
+}
+
+#[derive(Default)]
+pub struct Live {
+    pub sample: Sample,
+    pub error: Option<String>,
+    pub shutdown_error: Option<String>,
+    decision: Decision,
+    checked: Option<SystemTime>,
+    observed: Option<Instant>,
+}
+
+fn fresh(at: SystemTime, observed: Instant, config: &Config) -> bool {
+    let limit = Duration::from_secs(config.poll_seconds + 8);
+    // Wall time catches sleep on clocks that pause during suspend. Monotonic
+    // time prevents a clock correction from extending a sample's lifetime.
+    observed.elapsed() <= limit && at.elapsed().is_ok_and(|age| age <= limit)
+}
+
+impl Live {
+    fn fresh(&self, config: &Config) -> bool {
+        self.checked
+            .zip(self.observed)
+            .is_some_and(|(at, observed)| fresh(at, observed, config))
+    }
+
+    pub fn current(&self, config: &Config) -> Sample {
+        if self.fresh(config) {
+            self.sample.clone()
+        } else {
+            Sample::default()
+        }
+    }
+
+    pub fn decision(&self, config: &Config) -> Decision {
+        if !self.fresh(config) {
+            return Decision::default();
+        }
+        let mut decision = self.decision.clone();
+        if let (Some(left), Some(at)) = (&mut decision.remaining_seconds, self.observed) {
+            *left = (*left - at.elapsed().as_secs_f64()).max(0.0);
+        }
+        decision
+    }
+}
+
+type Reading = Result<Sample, String>;
+
+async fn read(config: &Config, secrets: &Secrets) -> Reading {
+    let start = SystemTime::now();
+    let limit = Duration::from_secs(5);
+    let sample = timeout(limit, nut::read(&config.nut, secrets))
+        .await
+        .map_err(|_| "NUT timed out")?
+        .map_err(|e| e.to_string())?;
+    // A suspended host may wake with an old reply still buffered.
+    if !start.elapsed().is_ok_and(|age| age <= limit) {
+        return Err("NUT response expired".into());
+    }
+    if sample.power == Power::Unknown {
+        return Err("Missing or ambiguous UPS status".into());
+    }
+    Ok(sample)
+}
+
+pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live: Arc<Mutex<Live>>) {
+    drive(
+        &config,
+        &dir,
+        &live,
+        || read(&config, &secrets),
+        || dispatch(config.shutdown.force, &dir),
+    )
+    .await
+}
+
+type CommandResult = Result<(), String>;
+
+// Poll independently of the command timeout. Pin the read across command
+// completions so neither DNS nor an in-progress NUT read has to restart.
+async fn drive<R, D>(
+    config: &Config,
+    dir: &Path,
+    live: &Mutex<Live>,
+    mut poll: impl FnMut() -> R,
+    send: impl Fn() -> D,
+) where
+    R: Future<Output = Reading>,
+    D: Future<Output = CommandResult>,
+{
+    let mut rule = Rule::default();
+    let mut command: Option<std::pin::Pin<Box<_>>> = None;
+    let mut wait = Duration::ZERO;
+    loop {
+        let pause = wait;
+        let next = async {
+            sleep(pause).await;
+            poll().await
+        };
+        tokio::pin!(next);
+        let reading = loop {
+            tokio::select! {
+                biased;
+                // Process a simultaneous recovery before acting on an escalation.
+                reading = &mut next => break reading,
+                result = async { command.as_mut().unwrap().await }, if command.is_some() => {
+                    command = None;
+                    match result {
+                        Some((level, result)) => {
+                            if let Some(request) = rule.finish(config, dir, live, level, result) {
+                                command = Some(Box::pin(attempt(config, live, request, &send)));
+                            }
+                        }
+                        None => {
+                            live.lock().unwrap().checked = None;
+                            log::record(dir, "Cancelled shutdown because the reading expired");
+                        }
+                    }
+                }
+            }
+        };
+        let acquired = SystemTime::now();
+        wait = Duration::from_secs(config.poll_seconds);
+        if matches!(&reading, Ok(s) if s.mains_restored()) {
+            command = None;
+        }
+        if let Some(request) = rule.observe(config, dir, live, reading, acquired, command.is_some())
+        {
+            command = Some(Box::pin(attempt(config, live, request, &send)));
+        }
+    }
+}
+
+async fn attempt<F: Future<Output = CommandResult>>(
+    config: &Config,
+    live: &Mutex<Live>,
+    request: Request,
+    send: impl FnOnce() -> F,
+) -> Option<(Urgency, CommandResult)> {
+    if !live.lock().unwrap().fresh(config) || !fresh(request.acquired, request.observed, config) {
+        return None;
+    }
+    let result = timeout(COMMAND_TIMEOUT, send())
+        .await
+        .unwrap_or_else(|_| Err("command timed out".into()));
+    Some((request.level, result))
+}
+
+impl Rule {
+    fn observe(
+        &mut self,
+        config: &Config,
+        dir: &Path,
+        live: &Mutex<Live>,
+        reading: Reading,
+        acquired: SystemTime,
+        running: bool,
+    ) -> Option<Request> {
+        let (sample, error) = match reading {
+            Ok(sample) => (sample, None),
+            Err(err) => (Sample::default(), Some(err)),
+        };
+        let now = Instant::now();
+        let mut state = live.lock().unwrap();
+        // Bridge intermittent outages for one minute or three slow poll
+        // intervals, whichever is longer. Never extend telemetry freshness.
+        // Contact loss has its own timer based on the last confirmed outage.
+        let continuity = Duration::from_secs(60.max(3 * (config.poll_seconds + 8)));
+        // A late poll or wall-clock adjustment can invalidate the old
+        // reading without ending a confirmed outage. A long pause in
+        // monitoring invalidates even the opt-in loss-of-contact rule.
+        if state
+            .observed
+            .is_some_and(|last| now.duration_since(last) > continuity)
+        {
+            if self.last_battery.is_some() {
+                log::record(dir, "Cleared outage history after a long gap between polls");
+            }
+            self.clear_timers();
+        } else if self
+            .last_battery
+            .is_some_and(|last| now.duration_since(last) > continuity)
+        {
+            self.since = None;
+            self.thresholds = Thresholds::default();
+        }
+        self.thresholds.expire(now, continuity);
+        if !fresh(acquired, now, config) {
+            state.checked = None;
+            self.queued = None;
+            return None;
+        }
+        if sample.mains_restored() {
+            state.shutdown_error = None;
+        }
+        let mut decision = self.evaluate(&config.shutdown, &sample, now);
+        let request = Request {
+            level: Urgency::from(sample.power),
+            acquired,
+            observed: now,
+        };
+        if running {
+            // Preserve a brief urgent signal across failed polls. A newer
+            // valid reading supersedes it, including calibration or recovery.
+            if sample.power != Power::Unknown {
+                self.queued = (request.level > Urgency::Normal
+                    && decision.action == Action::Shutdown)
+                    .then_some(request);
+            }
+            decision = Decision::action(Action::Shutdown);
+        }
+        let launch = !running && decision.action == Action::Shutdown;
+        if state.sample.power != sample.power
+            || state.error != error
+            || state.decision.action != decision.action
+        {
+            log::record(
+                dir,
+                format_args!(
+                    "UPS {:?}, action {:?} {}",
+                    sample.power,
+                    decision.action,
+                    error.as_deref().unwrap_or("")
+                ),
+            );
+        }
+        state.decision = decision;
+        state.sample = sample;
+        state.error = error;
+        state.checked = Some(acquired);
+        state.observed = Some(now);
+        launch.then_some(request)
+    }
+
+    fn finish(
+        &mut self,
+        config: &Config,
+        dir: &Path,
+        live: &Mutex<Live>,
+        level: Urgency,
+        result: CommandResult,
+    ) -> Option<Request> {
+        let escalate = result.is_err() || !config.shutdown.force;
+        let mut state = live.lock().unwrap();
+        state.decision = Decision::action(match result {
+            Ok(()) => {
+                self.sent = Some((level, Instant::now() + Duration::from_secs(120)));
+                self.retry = None;
+                state.shutdown_error = None;
+                log::record(dir, "Shutdown command succeeded");
+                Action::Sent
+            }
+            Err(err) => {
+                self.retry = Some((level, Instant::now() + Duration::from_secs(30)));
+                log::record(dir, format_args!("Shutdown failed: {err}"));
+                state.shutdown_error = Some(err);
+                Action::LocalError
+            }
+        });
+        let next = self
+            .queued
+            .take()
+            .filter(|r| escalate && r.level > level && fresh(r.acquired, r.observed, config));
+        if next.is_some() {
+            state.decision = Decision::action(Action::Shutdown);
+            log::record(dir, "Retrying shutdown after UPS escalation");
+        }
+        next
+    }
+}
+
+#[cfg(test)]
+mod tests;

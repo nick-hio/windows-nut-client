@@ -30,7 +30,10 @@
             ><svg><use href="#bolt" /></svg></span
           >Windows NUT Client
         </div>
-        <button hidden id="logout">Sign out</button>
+        <div class="bar">
+          <button hidden id="preferences">Preferences</button>
+          <button hidden id="logout">Sign out</button>
+        </div>
       </div>
     </header>
     <main class="wrap">
@@ -72,11 +75,18 @@
             <div>Load<strong id="load"></strong></div>
           </div>
         </div>
-        <div class="bar">
-          <h2>Machines <span id="count"></span></h2>
-          <span role="status" id="notice"></span>
+        <div class="panel shutdown">
+          <div class="identity">
+            <span class="icon"><svg><use href="#pc" /></svg></span>
+            <h2>This PC</h2>
+          </div>
+          <span class="mode" id="mode"></span>
+          <span id="action"></span>
+          <button id="rules">Edit rules</button>
         </div>
-        <div class="panel" id="machines"></div>
+        <div role="alert" id="failure"></div>
+        <div id="warning" hidden>Open apps or signed-in users can block shutdown without forced closure.</div>
+        <div role="status" id="notice"></div>
       </section>
     </main>
     <dialog id="editor">
@@ -93,17 +103,5 @@
         </footer>
       </form>
     </dialog>
-    <template id="row"
-      ><div class="machine">
-        <div class="identity">
-          <span class="icon"
-            ><svg><use href="#pc" /></svg
-          ></span>
-          <div><b></b><small></small></div>
-        </div>
-        <span class="mode"></span><span class="action"></span
-        ><button>Edit rules</button>
-      </div></template
-    >
   </body>
 </html>

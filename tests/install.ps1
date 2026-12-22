@@ -2,30 +2,46 @@
 #Requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'CI only' }
-$root = Join-Path $env:ProgramData ([Guid]::NewGuid().ToString())
-$install = Join-Path $root 'Custom Agent'
-$state = Join-Path $root 'Custom State'
-New-Item -ItemType Directory -Path $root | Out-Null
-$token = ConvertTo-SecureString ([Guid]::NewGuid().ToString('N')) -AsPlainText -Force
-# Only the install preflight is stubbed. The new task must record a connection failure.
-function Invoke-RestMethod { return @{power='unknown';action='idle'} }
+$probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$probe.Start()
+$port = $probe.LocalEndpoint.Port
 try {
-    & .\windows\Install.ps1 -InstallDirectory $install -StateDirectory $root -Token $token
-    throw 'Existing directory accepted'
+    & .\windows\InstallMonitor.ps1 -Port $port
+    throw 'Busy installation port accepted'
 } catch {
-    if ($_.Exception.Message -notlike '*Already exists*') { throw }
-}
-if ((Test-Path $install) -or !(Test-Path $root)) { throw 'Incorrect rollback' }
-& .\windows\Install.ps1 -InstallDirectory $install -StateDirectory $state -Token $token -Server 'http://127.0.0.1:1'
-try {
-    $file = Join-Path $state 'state.json'
-    for ($i=0; $i -lt 30 -and !(Test-Path $file); $i++) { Start-Sleep 1 }
-    if ((Get-Content $file -Raw | ConvertFrom-Json).power -ne 'unknown') { throw 'Missing offline state' }
-    if (!(Get-Acl (Join-Path $install 'settings.json')).Access) { throw 'No ACL' }
-    $task = Get-ScheduledTask -TaskName WindowsNUTClient
-    if ($task.Settings.StopIfGoingOnBatteries -or $task.Settings.DisallowStartIfOnBatteries) { throw 'Battery restriction' }
+    if ($_.Exception.Message -notlike '*Select another -Port*') { throw }
 } finally {
-    & (Join-Path $install 'Uninstall.ps1')
+    $probe.Stop()
 }
-if (Test-Path (Join-Path $install 'settings.json')) { throw 'Credentials remain' }
-if (Get-ScheduledTask -TaskName WindowsNUTClient -ErrorAction SilentlyContinue) { throw 'Task remains' }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1 -Port $port
+if ($LASTEXITCODE) { throw "Boot installer failed with exit code $LASTEXITCODE" }
+$dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
+try {
+    $task = Get-ScheduledTask -TaskName WindowsNUTMonitor
+    if ($task.Settings.StopIfGoingOnBatteries -or $task.Settings.DisallowStartIfOnBatteries) { throw 'Battery restriction' }
+    if ($task.Principal.UserId -notin @('SYSTEM', 'NT AUTHORITY\SYSTEM', 'S-1-5-18')) { throw 'Wrong task account' }
+    if ($task.Triggers.CimClass.CimClassName -notcontains 'MSFT_TaskBootTrigger') { throw 'Missing startup trigger' }
+    if ([Xml.XmlConvert]::ToTimeSpan($task.Settings.ExecutionTimeLimit) -ne [TimeSpan]::Zero) { throw 'Task time limit' }
+    $tokenFile = Join-Path $dir '.env'
+    for ($i=0; $i -lt 30 -and !(Test-Path $tokenFile); $i++) { Start-Sleep 1 }
+    foreach ($path in $dir,$tokenFile,(Join-Path $dir 'windows-nut-client.exe')) {
+        $acl = Get-Acl -LiteralPath $path
+        if ($path -eq $dir -and !$acl.AreAccessRulesProtected) { throw 'Inherited installation ACL' }
+        foreach ($entry in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($entry.AccessControlType -eq 'Allow' -and $entry.IdentityReference.Value -notin @('S-1-5-18','S-1-5-32-544')) {
+                throw "Unexpected access to $path"
+            }
+        }
+    }
+    $admin = (Get-Content -LiteralPath $tokenFile -Raw).Trim().Split('=')[1]
+    if ($admin.Length -ne 64) { throw 'Missing generated token' }
+    $base = "http://127.0.0.1:$port"
+    $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
+    $prefs = Invoke-RestMethod "$base/api/config" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
+    if ($prefs.desktop) { throw 'Unexpected interactive controller for SYSTEM task' }
+    if (!$status.dry_run -or $status.machines) { throw 'Unsafe defaults' }
+    if ((Invoke-WebRequest $base -UseBasicParsing).Content -notmatch 'Windows NUT Client') { throw 'Missing dashboard' }
+} finally {
+    Stop-ScheduledTask -TaskName WindowsNUTMonitor
+    Unregister-ScheduledTask -TaskName WindowsNUTMonitor -Confirm:$false
+}

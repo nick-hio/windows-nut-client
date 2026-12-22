@@ -4,11 +4,13 @@ nut:
   ups: ups
   authenticate: false
 poll_seconds: 5
-machines:
-  desktop:
-    method: powershell
-    dry_run: true
-    battery_below: 25
-    runtime_below_seconds: 300
-    on_battery_seconds: null
-    delay_seconds: 60
+power_api_enabled: true
+keep_running_on_close: true
+shutdown:
+  dry_run: true
+  force: false
+  contact_loss_seconds: null
+  battery_below: 25
+  runtime_below_seconds: 300
+  on_battery_seconds: null
+  delay_seconds: 60

@@ -34,7 +34,7 @@ footer {
 .bar {
   justify-content: space-between;
 }
-header .bar {
+header .wrap {
   height: 76px;
 }
 .brand {
@@ -166,7 +166,7 @@ dialog {
     radial-gradient(ellipse at top right, #434897, transparent 72%), #192447;
   border-radius: 22px;
   color: #c8d1ec;
-  margin: 22px 0 36px;
+  margin: 22px 0;
   padding: 36px 44px;
   font-size: 14px;
 }
@@ -174,8 +174,7 @@ dialog {
   font-weight: 500;
   overflow-wrap: anywhere;
 }
-#sample,
-.identity small {
+#sample {
   text-wrap: balance;
 }
 .source h2 {
@@ -235,30 +234,23 @@ strong {
   display: grid;
   gap: 18px;
 }
-#count,
 .mode {
   display: inline-block;
   border-radius: 20px;
-  background: #e9edf6;
-  color: #566483;
+  background: #fff2d9;
+  color: #865910;
   font-size: 13px;
   padding: 4px 10px;
   vertical-align: middle;
   font-weight: 600;
 }
-#machines {
-  margin-top: 16px;
-}
-.machine {
+.shutdown {
   display: grid;
-  grid-template-columns: 2fr 1fr 1fr auto;
+  grid-template-columns: 1.4fr 1fr 1.4fr auto;
   justify-items: start;
   align-items: center;
   gap: 14px;
   padding: 22px 24px;
-}
-.machine + .machine {
-  border-top: 1px solid #e1e6ee;
 }
 .identity {
   overflow-wrap: anywhere;
@@ -267,23 +259,25 @@ strong {
 .icon {
   flex-shrink: 0;
 }
-small,
 #notice {
   display: block;
   color: #68768d;
   font-size: 13px;
   margin-top: 3px;
 }
-.mode {
-  background: #fff2d9;
-  color: #865910;
-}
 .live {
   background: #d9f7ed;
   color: #176f59;
 }
-.action {
+#action {
   font-size: 14px;
+}
+#failure:not(:empty),
+#warning {
+  margin-top: 10px;
+  font-size: 14px;
+  color: #98410d;
+  overflow-wrap: anywhere;
 }
 dialog {
   width: min(580px, 94%);
@@ -329,6 +323,9 @@ textarea {
 .wide,
 textarea {
   grid-column: 1/-1;
+}
+.check:not(:has(:disabled)):hover {
+  color: #504ed6;
 }
 .check {
   display: flex;
@@ -403,11 +400,11 @@ footer {
     border-top: 1px solid #ffffff30;
     padding: 16px 0 0;
   }
-  .machine {
+  .shutdown {
     grid-template-columns: 1fr auto;
     padding: 16px;
   }
-  .machine button,
+  .shutdown button,
   .mode {
     justify-self: end;
   }
@@ -419,5 +416,16 @@ footer {
   }
   dialog {
     padding: 18px;
+  }
+}
+
+@media (max-width: 520px) {
+  header .wrap {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 12px 0;
+  }
+  header .bar .bar {
+    gap: 8px;
   }
 }

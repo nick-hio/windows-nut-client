@@ -1,101 +1,106 @@
-# windows-nut-client
+# Windows NUT Client
 
-Monitor a Network UPS Tools (NUT) server from a Linux container and shut down one or more Windows PCs during a power outage. Use the dashboard to edit shutdown rules or manage the same configuration in YAML.
+Install the Windows x64 executable on each PC you want to protect. Each copy reads a Network UPS Tools (NUT) server and can shut down only the PC running it. Multiple PCs can use the same UPS and choose their own thresholds. Keep the NUT server and network available throughout the outage.
 
-![Dashboard showing UPS charge, runtime, load and three Windows machines](docs/screenshots/overview.png)
+![Dashboard with simulated online UPS readings and dry run enabled](docs/overview.png)
 
-Use **Time zone** to change the dates and times shown for **Updated** and **Last seen**. The dashboard defaults to your browser’s local time and remembers your choice in that browser. State files stay in UTC.
+## Run on Windows
 
-| Method | Windows setup | Local power file |
-| --- | --- | --- |
-| PowerShell | A startup task polls the container every five seconds. Works on the Docker host or a remote PC. | Yes |
-| SSH | The container connects to Windows OpenSSH when shutdown is due. | No |
+Download and extract **windows-nut-client-x64** from a trusted [successful push to main](https://github.com/nick-hio/windows-nut-client/actions/workflows/windows.yml?query=branch%3Amain+event%3Apush), or [build from source](#development). Use a private, writable folder. Anyone who can modify the executable or configuration, or read the admin token, can control shutdown.
 
-## Start on a Windows Docker host
+Choose **one** way to run the monitor on each PC.
 
-Use Docker Compose with Linux containers and an existing NUT server. Start with one machine named `desktop`. The sample has **dry run enabled**.
+### Start at system startup
 
-1. From the repository root, run these commands in PowerShell.
-
-   ```powershell
-   Copy-Item .env.example .env
-   New-Item -ItemType Directory config
-   Copy-Item config.example.yaml config\config.yaml
-   ```
-
-2. In `.env`, set `WNC_ADMIN_TOKEN` and `WNC_AGENT_DESKTOP` to different random alphanumeric values of at least 32 characters. Use a password manager. Keep this file private. In `config\config.yaml`, set `nut.host` and `nut.ups` to the server address and UPS name as seen from Docker. For a Linux host, give UID 10001 write access to the config directory and read access to its files.
-3. Run `docker compose up -d --build`. Open [the dashboard](http://127.0.0.1:8080) and sign in with the admin token. Check the status and battery reading. An unknown state can mean a wrong name, a NUT access restriction, or an unreachable server. Check `docker compose logs client` for startup errors.
-4. Review the scripts in [windows](windows) and run the installer from an elevated Windows PowerShell 5.1 session. Enter the **machine token** when prompted.
-
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\Install.ps1
-   ```
-
-5. Verify that **Last seen** updates and [read the state file](#read-the-state-file). Check your rules in dry run. When ready, open **Edit rules**, clear **Dry run**, and save. A live rule can shut down a machine immediately if its condition already applies. Save your work first.
-
-The Windows task runs as SYSTEM at boot and starts immediately after installation. If Docker starts only after sign-in, monitoring on that host begins only once Docker and the container are running. Check restart behavior before relying on this setup. Keep the NUT server and network path powered during outages.
-
-## Custom installation
-
-Choose new local folders under trusted, existing parents. Regular users must not be able to replace the installed scripts or their parent folders. Use NTFS. The defaults are `%ProgramData%\WindowsNUTClient` and its `state` subdirectory.
+For continuous protection, install the scheduled task. From the extracted package, run this command in Windows PowerShell as administrator.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\Install.ps1 `
-  -InstallDirectory 'C:\ProgramData\UPS Agent' `
-  -StateDirectory 'C:\ProgramData\UPS State' `
-  -Machine desktop -Server http://127.0.0.1:8080
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1
 ```
 
-The installer creates one task called `WindowsNUTClient`. Only SYSTEM and administrators get access to the scripts and machine token. Local users get read access to the state directory. Use a trusted HTTPS endpoint for a remote agent. The supplied Compose file binds to loopback. For remote access, use a TLS reverse proxy that forwards the Authorization header and restrict access to trusted clients. Only expose the relevant `/api/agent/<name>` routes to remote machines.
+The installer copies the executable to a new `%ProgramFiles%\WindowsNUTClient` folder with fresh settings. It starts `WindowsNUTMonitor` as SYSTEM and checks the power API. Append `-Port 8081` to choose another port.
 
-To uninstall, run the **installed** `Uninstall.ps1` as administrator. It removes the task, agent and settings. Remove the remaining uninstall script and state files manually after checking the paths. To reinstall, choose fresh directories or remove the old ones first.
+The task runs before sign-in, can start on battery and keeps running on battery. It has no desktop window or tray icon. Use the browser dashboard to manage it. To turn automatic startup off or back on, run `Disable-ScheduledTask WindowsNUTMonitor` or `Enable-ScheduledTask WindowsNUTMonitor` as administrator. Use `Stop-ScheduledTask` or `Start-ScheduledTask` with the same task name to stop or start it now.
 
-## Read the state file
+### Run while signed in
 
-The agent replaces `state.json` on each poll. Scripts need no network access or tokens. Read the file by path each time. Treat missing, unreadable, unknown or stale data as unavailable.
+Open `target\release\windows-nut-client.exe` and select **Open dashboard**. You can move the executable by itself to a private, writable folder.
+
+- Closing the Windows app window keeps monitoring active by default. Click the lightning bolt in the taskbar notification area to restore the window.
+- To stop monitoring, right-click the tray icon and choose **Exit**. The icon may be under **Show hidden icons**.
+- To stop monitoring when you close the window, clear **Keep running when the Windows app window closes** in **Preferences**. Closing a browser tab never stops monitoring. Signing out of Windows stops a direct launch.
+
+### Set up the monitor
+
+With no existing settings or environment overrides, the first launch creates `config.yaml` and a random `WNC_ADMIN_TOKEN` in `.env` beside the running executable. Read that file as administrator for the boot installation. Keep the token private.
+
+1. Open [the dashboard](http://127.0.0.1:8080/) and enter the token value.
+2. Open **Configuration**, set `nut.host` and `nut.ups`, and save. Verify the UPS status and readings. Keep the server and network path powered throughout outages.
+3. Use **Edit rules** to test your thresholds in **Dry run**. For the boot task, verify startup after both a restart and a cold power-on. Check that the account running the monitor can shut down the PC.
+4. For unattended operation, review [loss of contact and forced app closure](CONFIGURATION.md#unattended-operation). Both are off by default. Open apps and signed-in users can block shutdown. Forced closure can discard unsaved work.
+5. Save your work before clearing **Dry run**. A live rule can shut down Windows immediately if its condition already applies.
+
+<img src="docs/rules.png" width="540" alt="Shutdown rules with battery and runtime thresholds in dry run" />
+
+Use **Time zone** to change the **Updated** timestamp. This preference stays in your browser.
+
+When you launch from a terminal, keep that terminal open. Press Ctrl+C to stop monitoring. Add `--no-window` for console-only operation without the window and tray icon.
+
+Run `.\windows-nut-client.exe --no-window --config "$env:LOCALAPPDATA\WindowsNUTClient\config.yaml" --port 8081` for a custom path or port. The parent folder must exist. Use `--check` to validate existing settings and credentials without writing files or starting the monitor. The monitor locks a separate `.lock` file to prevent a second instance using the same configuration. Direct file edits require a restart.
+
+If the dashboard port becomes unavailable at boot, UPS monitoring and local shutdown continue. The monitor retries every three seconds. The dashboard and power API are unavailable until the listener starts. Verify the port owner before entering credentials. Check `monitor.log` beside the YAML for startup, UPS and shutdown events. The log rotates at 1 MiB and keeps one previous file. The monitor can skip log entries if the disk stalls. If the dashboard loses contact with the monitor, sign in again to resume any open edits in the same tab. Reloading the page discards unsaved changes.
+
+### Upgrade or remove the boot task
+
+Upgrade while on mains power. Stop `WindowsNUTMonitor` with `Stop-ScheduledTask` as administrator. Wait for it to stop. Back up the installation folder privately. Replace only `windows-nut-client.exe` in `%ProgramFiles%\WindowsNUTClient` with the trusted build. Run `.\windows-nut-client.exe --check` there. After validation, run `Start-ScheduledTask WindowsNUTMonitor` and verify current readings. If startup fails, stop the task and restore the backup.
+
+To remove the boot task, run `Stop-ScheduledTask WindowsNUTMonitor` then `Unregister-ScheduledTask WindowsNUTMonitor` as administrator. Back up your settings before removing the installed folder.
+
+## Read UPS power from another app
+
+In **Preferences**, clear **Enable local power API** to disable `/api/power`. The endpoint then returns HTTP 404. Monitoring and the authenticated dashboard keep working.
+
+By default, any local process can call `GET http://127.0.0.1:8080/api/power` without credentials. The server listens only on IPv4 loopback and accepts HTTP host names `127.0.0.1` and `localhost`. Reads return the cached sample without polling NUT. Keep this route off remote proxies. Dashboard status and configuration still require the admin token.
 
 ```powershell
-$file = "$env:ProgramData\WindowsNUTClient\state\state.json"
-$power = 'unknown'
 try {
-    $state = Get-Content -LiteralPath $file -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-    $age = [DateTimeOffset]::UtcNow - [DateTimeOffset]$state.updated_at
-    if ($age.TotalSeconds -ge 0 -and $age.TotalSeconds -lt 20) { $power = $state.power }
-} catch { $power = 'unknown' }
-$power
+    $ups = Invoke-RestMethod http://127.0.0.1:8080/api/power -TimeoutSec 2 -ErrorAction Stop
+    $ups.power
+} catch { 'unknown' }
 ```
 
-During replacement, Windows can briefly report a missing file or sharing violation (error 32). This can affect both PowerShell `Get-Content` and .NET `File.ReadAllText`. Treat the state as unknown until the next successful read.
+```json
+{
+  "power": "on_battery",
+  "status": "OB DISCHRG",
+  "sampled_at": "2026-10-12T19:35:10Z",
+  "battery_percent": 72,
+  "runtime_seconds": 900,
+  "load_percent": 31
+}
+```
 
-| Field | Meaning |
-| --- | --- |
-| `power` | `online`, `on_battery`, `low_battery`, `forced_shutdown` or `unknown` |
-| `updated_at` | UTC timestamp of the Windows write |
-| `sampled_at`, `status` | UTC sample time and NUT status flags when available |
-| `battery_percent`, `runtime_seconds`, `load_percent` | UPS readings, null or absent when unavailable |
-| `action`, `remaining_seconds` | `idle`, `pending`, `dry_run` or `shutdown`, plus the latest countdown when available |
+`power` is `online`, `on_battery`, `low_battery`, `calibrating`, `forced_shutdown` or `unknown`. Unavailable metrics are null. On startup, failed polls or samples older than `poll_seconds + 8` seconds, the API returns HTTP 200 with `unknown` and null readings. Treat connection failures as unknown too. Check the UTC `sampled_at` if your app needs a shorter freshness limit.
 
-Loss of the API or UPS connection produces `unknown` and no shutdown request. A stopped task leaves its last file in place. Check `sampled_at` too if the age of the UPS reading matters.
+## Configure this PC
 
-## Configuration and multiple machines
-
-See the [YAML reference](CONFIGURATION.md) for every property, timing, credentials and a mixed PowerShell and SSH example.
-
-**Configuration** edits the full YAML. **Edit rules** changes one machine and rewrites the YAML with normalized formatting, removing comments. Both validate before saving, keep the previous file in `config/config.yaml.bak` and restart monitoring. Direct file edits require `docker compose restart client`. After environment changes, run `docker compose up -d --force-recreate`.
-
-<img src="docs/screenshots/shutdown-rules.png" width="640" alt="Shutdown rules for a desktop with battery and runtime thresholds, a 30-second delay and dry run enabled">
+**Configuration** edits the full [YAML file](CONFIGURATION.md). **Edit rules** changes this PC’s shutdown settings. **Preferences** controls the Windows app window and local power API. The last two editors rewrite the YAML and remove comments. Each save validates the settings and appends `.bak` to the original filename for the backup. Changes to the NUT connection, polling interval or shutdown rules restart monitoring and reset timers. Changes to preferences take effect immediately without resetting timers.
 
 ## Development
 
-Use Python 3.14. Run `python -m pip install -r requirements.txt pytest httpx2`, `python -m pytest -q`, and `pwsh -File tests/agent.ps1`. Windows CI also exercises installation and removal on a disposable runner. Tests never request a real shutdown.
-
-To run the short integration test from PowerShell with Docker in Linux container mode, use a local test image.
+Use stable Rust with the Windows x64 MSVC toolchain and C++ build tools. Build from the repository root so Cargo uses the static Visual C++ runtime settings in `.cargo/config.toml`. Run these checks in PowerShell 7. Node checks the dashboard script. Python 3 runs only the simulated UPS.
 
 ```powershell
-docker build -t windows-nut-client:test .
-.\tests\integration.ps1
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+node --check client/static/app.js
+node --test tests/dashboard.mjs
+cargo build --locked --release
+cargo build --locked --features test-recorder
+.\tests\integration.ps1 .\target\debug\windows-nut-client.exe
 ```
 
-The test runs two temporary agents against a simulated UPS. It checks separate thresholds, countdown cancellation, low battery, malformed and stalled replies, and recovery after the container stops and starts. It uses a loopback port and replaces the shutdown executable in each test copy with a recorder. No administrator access or live UPS is required.
+To test the window and tray on a signed-in Windows desktop with Explorer, run `.\tests\desktop.ps1 .\target\release\windows-nut-client.exe`. It uses an isolated dry-run configuration.
 
-Compose builds locally. After successful checks on a push to main, the workflow publishes a Linux amd64 image to GitHub Container Registry under the repository path with `latest` and commit SHA tags. Check package visibility before relying on anonymous pulls.
+The integration test requires the debug build with `test-recorder`. This build replaces Windows shutdown with a file recorder and requires `--record-shutdown`. Never install it for protection. The test simulates a UPS and checks both dry run and live rules. It covers credentials, configuration saves, port conflicts, power transitions, invalid and stalled replies, and restart recovery. Rust tests use mock commands for live shutdown decisions. Windows CI also tests the scheduled task on a disposable runner and checks runtime linkage. Only pushes to main publish the installation package.

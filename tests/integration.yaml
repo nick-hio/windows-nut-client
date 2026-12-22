@@ -1,5 +1,6 @@
 nut: {host: 127.0.0.1, ups: test}
 poll_seconds: 1
-machines:
-  desktop: {dry_run: true, battery_below: 30, delay_seconds: 20}
-  spare: {dry_run: true, battery_below: 10, delay_seconds: 0}
+shutdown:
+  dry_run: true
+  battery_below: 30
+  delay_seconds: 20
