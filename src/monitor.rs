@@ -295,6 +295,7 @@ async fn dispatch(force: bool, dir: &Path) -> Result<(), String> {
 
 #[derive(Default)]
 pub struct Live {
+    pub history: crate::history::History,
     pub sample: Sample,
     pub error: Option<String>,
     pub shutdown_error: Option<String>,
@@ -311,6 +312,13 @@ fn fresh(at: SystemTime, observed: Instant, config: &Config) -> bool {
 }
 
 impl Live {
+    pub fn with_history(history: crate::history::History) -> Self {
+        Self {
+            history,
+            ..Default::default()
+        }
+    }
+
     fn fresh(&self, config: &Config) -> bool {
         self.checked
             .zip(self.observed)
@@ -339,7 +347,7 @@ impl Live {
 
 type Reading = Result<Sample, String>;
 
-async fn read(config: &Config, secrets: &Secrets) -> Reading {
+pub async fn read(config: &Config, secrets: &Secrets) -> Reading {
     let start = SystemTime::now();
     let limit = Duration::from_secs(5);
     let sample = timeout(limit, nut::read(&config.nut, secrets))
@@ -518,6 +526,11 @@ impl Rule {
             );
         }
         state.decision = decision;
+        state.history.record(
+            chrono::DateTime::<chrono::Utc>::from(acquired).timestamp_millis(),
+            &sample,
+            config.poll_seconds,
+        );
         state.sample = sample;
         state.error = error;
         state.checked = Some(acquired);

@@ -6,100 +6,523 @@
     <title>Windows NUT Client</title>
     <link rel="icon" href="/icon.svg" />
     <link rel="stylesheet" href="/style.css" />
+
+    <script defer src="/history.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
-    <svg class="sprite" xmlns="http://www.w3.org/2000/svg">
-      <symbol id="bolt" viewBox="0 0 24 24">
-        <path d="M14 2 4 14h7l-1 8 10-12h-7z" />
-      </symbol>
-      <symbol id="pc" viewBox="0 0 24 24">
-        <rect x="2" y="4" width="20" height="14" rx="2" />
-        <path d="M8 21h8m-4 0v-3" />
-      </symbol>
-      <symbol id="sliders" viewBox="0 0 24 24">
-        <path d="M3 7h4m6 0h8M3 17h9m6 0h3" />
-        <circle cx="10" cy="7" r="3" />
-        <circle cx="15" cy="17" r="3" />
-      </symbol>
-    </svg>
-    <header>
-      <div class="wrap bar">
-        <div class="brand">
-          <span class="logo"
-            ><svg><use href="#bolt" /></svg></span
-          >Windows NUT Client
-        </div>
-        <div class="bar">
-          <button hidden id="preferences">Preferences</button>
-          <button hidden id="logout">Sign out</button>
-        </div>
+    <form class="sheet" id="login">
+      <div class="logo">
+        <span>
+          <svg aria-hidden="true"><use href="/icons.svg#zap" /></svg>
+        </span>
+        Windows NUT Client
       </div>
-    </header>
-    <main class="wrap">
-      <form id="login" class="panel">
-        <h1>Sign in</h1>
-        <label
-          >Admin token<input
-            required
-            type="password"
-            id="token"
-            autocomplete="current-password"
-        /></label>
-        <button class="primary">Open dashboard</button>
-        <div role="alert" id="error"></div>
-      </form>
-      <section id="overview" hidden>
-        <div class="bar toolbar">
-          <h1>Overview</h1>
-          <label>Time zone<select id="timezone" class="pointer"></select></label>
-          <button id="settings">
-            <svg><use href="#sliders" /></svg>Configuration
+      <h1>Sign in</h1>
+      <label>
+        Admin token
+        <input required type="password" id="token" autocomplete="current-password" />
+      </label>
+      <button class="pointer primary">Open dashboard</button>
+      <div role="alert" id="error"></div>
+    </form>
+    <div class="prismShell" id="dashboard" hidden>
+      <aside>
+        <div class="logo">
+          <span>
+            <svg aria-hidden="true"><use href="/icons.svg#zap" /></svg>
+          </span>
+          Windows NUT Client
+        </div>
+        <nav>
+          <button class="pointer" type="button" id="home">
+            <svg aria-hidden="true"><use href="/icons.svg#layout-dashboard" /></svg>
+            Overview
+          </button>
+          <button class="pointer" type="button" id="settings">
+            <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>
+            Configuration
+          </button>
+          <button class="pointer" type="button" id="preferences">
+            <svg aria-hidden="true"><use href="/icons.svg#settings" /></svg>
+            Preferences
+          </button>
+        </nav>
+        <div class="swirl"></div>
+        <section class="local sheet">
+          <div class="computer">
+            <div>
+              <h2 class="pc">This PC</h2>
+              <div class="row">
+                <span class="idle" id="action"></span>
+                <span class="mode">
+                  <svg aria-hidden="true"><use href="/icons.svg#flask-conical" /></svg>
+                  <span id="mode"></span>
+                </span>
+              </div>
+            </div>
+            <div class="display"><div></div></div>
+          </div>
+          <h2>Shutdown rules</h2>
+          <div class="row rule charge" id="battery_belowSummary">
+            <span>
+              <svg aria-hidden="true"><use href="/icons.svg#battery-low" /></svg>
+              Battery at or below
+            </span>
+            <b id="battery_belowValue"></b>
+          </div>
+          <div class="row rule runtime" id="runtime_below_secondsSummary">
+            <span>
+              <svg aria-hidden="true"><use href="/icons.svg#timer" /></svg>
+              Runtime at or below
+            </span>
+            <b id="runtime_below_secondsValue"></b>
+          </div>
+          <div class="row rule elapsed" id="on_battery_secondsSummary">
+            <span>
+              <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>
+              Time on battery
+            </span>
+            <b id="on_battery_secondsValue"></b>
+          </div>
+          <div class="row rule delay" id="delay_secondsSummary">
+            <span>
+              <svg aria-hidden="true"><use href="/icons.svg#hourglass" /></svg>
+              Shutdown delay
+            </span>
+            <b id="delay_secondsValue"></b>
+          </div>
+          <div class="row rule loss" id="contact_loss_secondsSummary">
+            <span>
+              <svg aria-hidden="true"><use href="/icons.svg#unplug" /></svg>
+              Lost contact on battery
+            </span>
+            <b id="contact_loss_secondsValue"></b>
+          </div>
+          <div class="row rule" id="forceSummary">
+            <span>
+              <svg aria-hidden="true"><use href="/icons.svg#triangle-exclamation-point" /></svg>
+              Force apps to close
+            </span>
+            <b>On</b>
+          </div>
+          <button class="pointer primary" type="button" id="rules">
+            <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg>
+            Edit rules
+          </button>
+        </section>
+        <button class="pointer logout" type="button" id="logout">
+          <svg aria-hidden="true"><use href="/icons.svg#log-out" /></svg>
+          Sign out
+        </button>
+      </aside>
+      <main>
+        <div id="failure" role="alert"></div>
+        <div id="warning" hidden>Open apps or signed-in users can block shutdown without forced closure.</div>
+        <div id="notice" role="status"></div>
+        <section id="overview">
+          <div class="row heading">
+            <h1>Overview</h1>
+            <div class="row stamp">
+              <span id="sample"></span>
+              <select class="pointer" id="timezone" aria-label="Time zone"></select>
+            </div>
+          </div>
+          <section class="sheet readings">
+            <div class="line">
+              <div class="online" id="indicator">
+                <svg aria-hidden="true"><use href="/icons.svg#circle-check" /></svg>
+                <span id="power"></span>
+              </div>
+              <span class="source" id="source"></span>
+            </div>
+            <div class="numbers">
+              <div class="metric">
+                <div class="key">
+                  <span class="series"></span>
+                  Battery charge
+                </div>
+                <strong id="battery"></strong>
+                <div class="cell">
+                  <div id="charge">
+                    <svg aria-hidden="true"><use href="/icons.svg#zap" /></svg>
+                  </div>
+                </div>
+              </div>
+              <div class="metric">
+                <div class="key">
+                  <svg aria-hidden="true"><use href="/icons.svg#timer" /></svg>
+                  Runtime
+                </div>
+                <strong id="runtime"></strong>
+              </div>
+              <div class="metric">
+                <div class="key">
+                  <span class="series"></span>
+                  UPS load
+                </div>
+                <strong id="load"></strong>
+              </div>
+            </div>
+          </section>
+          <section class="sheet history">
+            <div class="row">
+              <h2>Power history</h2>
+              <div class="tabs" role="group" aria-label="History range">
+                <button class="pointer" type="button" id="range15">15 min</button>
+                <button class="pointer" type="button" id="range60">1 hour</button>
+                <button class="pointer" type="button" id="range360">6 hours</button>
+                <button class="pointer" type="button" id="range1440">24 hours</button>
+              </div>
+            </div>
+            <div class="row sub" id="intervals"></div>
+            <div id="plot"></div>
+          </section>
+          <section class="sheet events">
+            <div class="row">
+              <h2>Power events</h2>
+              <span class="dates" id="dates"></span>
+            </div>
+            <div id="events"></div>
+          </section>
+        </section>
+        <section id="configuration" hidden>
+          <div class="row heading">
+            <h1>Configuration</h1>
+            <div class="row server">
+              <div id="serverPower" class="online">
+                <svg aria-hidden="true"><use href="/icons.svg#circle-check" /></svg>
+                <span id="serverState"></span>
+              </div>
+              <span class="source" id="serverSource"></span>
+            </div>
+          </div>
+          <div class="connection">
+            <form class="sheet fields" id="connectionForm">
+              <label class="formrow">
+                <span class="row">
+                  <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
+                  NUT server
+                </span>
+                <input id="host" type="text" maxlength="253" spellcheck="false" required />
+              </label>
+              <label class="formrow">
+                <span class="row">
+                  <svg aria-hidden="true"><use href="/icons.svg#ethernet-port" /></svg>
+                  Port
+                </span>
+                <input id="port" type="number" min="1" max="65535" required />
+              </label>
+              <label class="formrow">
+                <span class="row">
+                  <svg aria-hidden="true"><use href="/icons.svg#plug" /></svg>
+                  UPS name
+                </span>
+                <input id="ups" type="text" maxlength="100" spellcheck="false" required />
+              </label>
+              <label class="formrow">
+                <span class="row">
+                  <svg aria-hidden="true"><use href="/icons.svg#refresh-cw" /></svg>
+                  Poll interval (seconds)
+                </span>
+                <input id="poll_seconds" type="number" min="1" max="60" required />
+              </label>
+              <label class="formrow pointer" id="authenticateRow">
+                <span class="square">
+                  <svg aria-hidden="true"><use href="/icons.svg#lock-keyhole" /></svg>
+                </span>
+                <span><b>Authentication</b></span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  class="switch pointer"
+                  id="authenticate"
+                  aria-label="Authentication"
+                />
+              </label>
+              <div role="status" id="result"></div>
+              <footer class="actions">
+                <button class="pointer test" type="button" id="test">
+                  <svg aria-hidden="true"><use href="/icons.svg#plug-zap" /></svg>
+                  Test connection
+                </button>
+                <button class="pointer" type="button" id="connectioncancel">Cancel</button>
+                <button class="pointer primary" type="submit" id="connectionsave">Save changes</button>
+              </footer>
+            </form>
+            <section class="sheet code">
+              <div class="row">
+                <h2>
+                  <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>
+                  config.yaml
+                </h2>
+                <button class="pointer copy" type="button" id="copy">
+                  <svg aria-hidden="true"><use href="/icons.svg#copy" /></svg>
+                  Copy YAML
+                </button>
+              </div>
+              <pre id="preview" tabindex="0" aria-label="Saved YAML"></pre>
+              <div class="row">
+                <button class="pointer" type="button" id="editYaml">
+                  <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg>
+                  Edit YAML
+                </button>
+              </div>
+            </section>
+          </div>
+        </section>
+        <section id="prefs" hidden>
+          <div class="row heading"><h1>Preferences</h1></div>
+          <form class="prefs" id="prefsForm">
+            <h2>Windows app</h2>
+            <div class="settings sheet">
+              <label class="formrow pointer" id="keep_running_on_closeRow">
+                <span class="square">
+                  <svg aria-hidden="true"><use href="/icons.svg#app-window" /></svg>
+                </span>
+                <span>
+                  <b>Keep monitoring when the window closes</b>
+                  <span class="hint">Run in the Windows notification area</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  class="switch pointer"
+                  id="keep_running_on_close"
+                  aria-label="Keep monitoring when the window closes"
+                />
+              </label>
+              <label class="formrow pointer" id="power_api_enabledRow">
+                <span class="square">
+                  <svg aria-hidden="true"><use href="/icons.svg#cable" /></svg>
+                </span>
+                <span>
+                  <b>Local power API</b>
+                  <span class="hint">Allow local apps to read /api/power</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  class="switch pointer"
+                  id="power_api_enabled"
+                  aria-label="Local power API"
+                />
+              </label>
+            </div>
+            <h2>Dashboard</h2>
+            <div class="settings sheet">
+              <label class="formrow">
+                <span class="square">
+                  <svg aria-hidden="true"><use href="/icons.svg#globe" /></svg>
+                </span>
+                <span>
+                  <b>Time zone</b>
+                  <span class="hint">Saved in this browser</span>
+                </span>
+                <select class="pointer drop" id="prefZone"></select>
+              </label>
+              <div class="example">
+                Time preview
+                <time id="timePreview"></time>
+              </div>
+            </div>
+            <footer class="actions">
+              <button class="pointer" type="button" id="prefscancel">Cancel</button>
+              <button class="pointer primary" type="submit" id="prefssave">Save changes</button>
+            </footer>
+          </form>
+        </section>
+      </main>
+    </div>
+    <dialog id="editor" aria-labelledby="editorTitle">
+      <form id="editorForm">
+        <div class="row dialoghead">
+          <h2 id="editorTitle">
+            Edit rules
+            <span class="scope">
+              <svg aria-hidden="true"><use href="/icons.svg#monitor" /></svg>
+              This PC
+            </span>
+          </h2>
+          <button type="button" class="close pointer" id="editorClose" aria-label="Close">
+            <svg aria-hidden="true"><use href="/icons.svg#x" /></svg>
           </button>
         </div>
-        <div class="hero">
-          <div class="source">
-            <div class="eyebrow" id="source"></div>
-            <h2 id="power"></h2>
-            <div id="sample"></div>
+        <div class="dry">
+          <label class="formrow pointer" id="dry_runRow">
+            <span class="square">
+              <svg aria-hidden="true"><use href="/icons.svg#flask-conical" /></svg>
+            </span>
+            <span>
+              <b>Dry run</b>
+              <span class="hint">Report when this PC would shut down without turning it off.</span>
+            </span>
+            <input type="checkbox" role="switch" class="switch pointer" id="dry_run" aria-label="Dry run" />
+          </label>
+        </div>
+        <h3>On battery, start the delay when any enabled rule applies</h3>
+        <div class="list">
+          <div class="criterion charge">
+            <label class="fieldname" for="battery_below">
+              <svg aria-hidden="true"><use href="/icons.svg#battery-low" /></svg>
+              <span>Battery at or below</span>
+            </label>
+            <div class="numfield">
+              <input
+                id="battery_below"
+                type="number"
+                inputmode="numeric"
+                required
+                min="0"
+                aria-describedby="battery_belowUnit"
+              />
+              <span id="battery_belowUnit"></span>
+            </div>
+            <input
+              type="checkbox"
+              class="switch pointer"
+              role="switch"
+              id="battery_belowEnabled"
+              aria-label="Enable battery at or below"
+            />
           </div>
-          <div class="meter">
-            <svg viewBox="0 0 120 120">
-              <circle cx="60" cy="60" r="52" />
-              <circle id="charge" cx="60" cy="60" r="52" pathLength="100" />
-            </svg>
-            <div><strong id="battery"></strong>Battery</div>
+          <div class="criterion runtime">
+            <label class="fieldname" for="runtime_below_seconds">
+              <svg aria-hidden="true"><use href="/icons.svg#timer" /></svg>
+              <span>Runtime at or below</span>
+            </label>
+            <div class="numfield">
+              <input
+                id="runtime_below_seconds"
+                type="number"
+                inputmode="numeric"
+                required
+                min="0"
+                aria-describedby="runtime_below_secondsUnit"
+              />
+              <select id="runtime_below_secondsUnit" class="pointer" aria-label="Runtime unit">
+                <option value="min">min</option>
+                <option value="sec">sec</option>
+              </select>
+            </div>
+            <input
+              type="checkbox"
+              class="switch pointer"
+              role="switch"
+              id="runtime_below_secondsEnabled"
+              aria-label="Enable runtime at or below"
+            />
           </div>
-          <div class="metrics">
-            <div>Runtime<strong id="runtime"></strong></div>
-            <div>Load<strong id="load"></strong></div>
+          <div class="criterion elapsed">
+            <label class="fieldname" for="on_battery_seconds">
+              <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>
+              <span>Time on battery</span>
+            </label>
+            <div class="numfield">
+              <input
+                id="on_battery_seconds"
+                type="number"
+                inputmode="numeric"
+                required
+                min="0"
+                aria-describedby="on_battery_secondsUnit"
+              />
+              <select id="on_battery_secondsUnit" class="pointer" aria-label="Time on battery unit">
+                <option value="min">min</option>
+                <option value="sec">sec</option>
+              </select>
+            </div>
+            <input
+              type="checkbox"
+              class="switch pointer"
+              role="switch"
+              id="on_battery_secondsEnabled"
+              aria-label="Enable time on battery"
+            />
           </div>
         </div>
-        <div class="panel shutdown">
-          <div class="identity">
-            <span class="icon"><svg><use href="#pc" /></svg></span>
-            <h2>This PC</h2>
+        <div class="criterion delay">
+          <label class="fieldname" for="delay_seconds">
+            <svg aria-hidden="true"><use href="/icons.svg#hourglass" /></svg>
+            <span>Shutdown delay</span>
+          </label>
+          <div class="numfield">
+            <input
+              id="delay_seconds"
+              type="number"
+              inputmode="numeric"
+              required
+              min="0"
+              aria-describedby="delay_secondsUnit"
+            />
+            <span id="delay_secondsUnit"></span>
           </div>
-          <span class="mode" id="mode"></span>
-          <span id="action"></span>
-          <button id="rules">Edit rules</button>
         </div>
-        <div role="alert" id="failure"></div>
-        <div id="warning" hidden>Open apps or signed-in users can block shutdown without forced closure.</div>
-        <div role="status" id="notice"></div>
-      </section>
-    </main>
-    <dialog id="editor">
-      <form id="edit">
-        <div class="bar">
-          <h2 id="title">Configuration</h2>
-          <button type="button" id="close" aria-label="Close">×</button>
+        <div class="safety">
+          <div class="criterion loss">
+            <label class="fieldname" for="contact_loss_seconds">
+              <svg aria-hidden="true"><use href="/icons.svg#unplug" /></svg>
+              <span>
+                Lost contact on battery
+                <span class="hint">Bypasses the shutdown delay.</span>
+              </span>
+            </label>
+            <div class="numfield">
+              <input
+                id="contact_loss_seconds"
+                type="number"
+                inputmode="numeric"
+                required
+                min="0"
+                aria-describedby="contact_loss_secondsUnit"
+              />
+              <span id="contact_loss_secondsUnit"></span>
+            </div>
+            <input
+              type="checkbox"
+              class="switch pointer"
+              role="switch"
+              id="contact_loss_secondsEnabled"
+              aria-label="Enable lost contact on battery"
+            />
+          </div>
+          <label class="formrow pointer" id="forceRow">
+            <span class="square">
+              <svg aria-hidden="true"><use href="/icons.svg#triangle-exclamation-point" /></svg>
+            </span>
+            <span>
+              <b>Force apps to close</b>
+              <span class="hint">Unsaved work may be lost.</span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              class="switch pointer"
+              id="force"
+              aria-label="Force apps to close"
+            />
+          </label>
         </div>
-        <div id="fields"></div>
-        <div role="alert" id="problem"></div>
-        <footer>
-          <button type="button" id="cancel">Cancel</button
-          ><button class="primary" id="save">Save changes</button>
+        <div role="alert" id="editorProblem"></div>
+        <footer class="actions">
+          <button class="pointer" type="button" id="editorcancel">Cancel</button>
+          <button class="pointer primary" type="submit" id="editorsave">Save changes</button>
+        </footer>
+      </form>
+    </dialog>
+    <dialog id="raw" aria-labelledby="rawTitle">
+      <form id="rawForm">
+        <div class="row dialoghead">
+          <h2 id="rawTitle">Edit YAML</h2>
+          <button type="button" class="close pointer" id="rawClose" aria-label="Close">
+            <svg aria-hidden="true"><use href="/icons.svg#x" /></svg>
+          </button>
+        </div>
+        <textarea aria-label="Configuration YAML" id="yaml" required spellcheck="false"></textarea>
+        <div role="alert" id="rawProblem"></div>
+        <footer class="actions">
+          <button class="pointer" type="button" id="rawcancel">Cancel</button>
+          <button class="pointer primary" type="submit" id="rawsave">Save changes</button>
         </footer>
       </form>
     </dialog>

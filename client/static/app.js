@@ -1,14 +1,22 @@
 const $ = (id) => document.getElementById(id);
-let token, timer, edit, editorMode, lastStatus;
-let resumeEditor = false;
-let session = 0, statusRequest = 0, editorRequest = 0;
-let countdown, deadline;
+let token, timer, lastStatus, countdown, deadline;
+let session = 0,
+  statusRequest = 0,
+  editorRequest = 0,
+  probeRequest = 0;
+let page = "overview",
+  edit,
+  modal,
+  saving = false,
+  dirty = false;
 const zone = $("timezone");
 const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
-zone.add(new Option(`Local (${local})`, ""));
-zone.add(new Option("UTC", "UTC"));
-for (const name of Intl.supportedValuesOf?.("timeZone") ?? [])
-  zone.add(new Option(name.replaceAll("_", " "), name));
+for (const select of [zone, $("prefZone")]) {
+  select.add(new Option(`Local (${local})`, ""));
+  select.add(new Option("UTC", "UTC"));
+  for (const name of Intl.supportedValuesOf?.("timeZone") ?? [])
+    select.add(new Option(name.replaceAll("_", " "), name));
+}
 try {
   zone.value = localStorage.getItem("wnc.timeZone") || "";
   if (zone.selectedIndex < 0) zone.value = "";
@@ -23,13 +31,36 @@ zone.onchange = () => {
     // Keep the selection for this page only.
   }
 };
-function formatDate(timestamp) {
-  return new Date(timestamp).toLocaleString(undefined, {
-    timeZone: zone.value || undefined,
-    dateStyle: "short",
-    timeStyle: "medium",
-  });
+const clockOptions = {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+  timeZoneName: "short",
+};
+function formatter(options, select = zone) {
+  return new Intl.DateTimeFormat("en-US", { timeZone: select.value || undefined, ...options });
 }
+function formatDate(timestamp, select = zone) {
+  const date = new Date(timestamp);
+  return (
+    formatter({ dateStyle: "medium" }, select).format(date) +
+    " · " +
+    formatter(clockOptions, select).format(date)
+  );
+}
+$("prefZone").onchange = () => {
+  $("timePreview").textContent = formatDate(Date.now(), $("prefZone"));
+};
+for (const m of [15, 60, 360, 1440]) {
+  $("range" + m).onclick = () => {
+    minutes = m;
+    renderHistory(lastStatus);
+  };
+}
+window.onresize = () => {
+  if (lastStatus && page === "overview") renderHistory(lastStatus);
+};
 const labels = {
   online: "Online",
   calibrating: "Calibrating",
@@ -84,33 +115,45 @@ function show(data, requestedAt) {
   }
   lastStatus = data;
   const state = data.state;
-  $("source").textContent = data.ups + " @ " + data.host;
-  $("power").textContent = labels[state.power];
-  $("power").className = state.power;
+  $("source").textContent = $("serverSource").textContent = data.ups + " @ " + data.host;
+  $("power").textContent = $("serverState").textContent = labels[state.power];
+  for (const id of ["indicator", "serverPower"]) $(id).classList.toggle("alert", state.power !== "online");
   $("sample").textContent = state.sampled_at
     ? "Updated " + formatDate(state.sampled_at)
     : data.nut_error || "No current UPS data";
-  $("charge").style.strokeDasharray = (state.battery_percent ?? 0) + " 100";
-  for (const [id, value] of [
-    ["battery", state.battery_percent],
-    ["load", state.load_percent],
-  ])
-    $(id).textContent = value == null ? "—" : value + "%";
+  $("charge").style.width = (state.battery_percent ?? 0) + "%";
   const seconds = state.runtime_seconds;
-  $("runtime").textContent =
-    seconds == null
-      ? "—"
-      : seconds < 60
-        ? seconds + " sec"
-        : Math.floor(seconds / 60) + " min";
+  for (const [id, value, unit] of [
+    ["battery", state.battery_percent, "%"],
+    ["load", state.load_percent, "%"],
+    [
+      "runtime",
+      seconds == null || seconds < 60 ? seconds : Math.floor(seconds / 60),
+      seconds < 60 ? " sec" : " min",
+    ],
+  ]) {
+    $(id).textContent = value == null ? "—" : String(value);
+    if (value != null) {
+      const suffix = document.createElement("small");
+      suffix.textContent = unit;
+      $(id).append(suffix);
+    }
+  }
   $("mode").textContent = data.dry_run ? "Dry run" : "Live";
   $("mode").classList.toggle("live", !data.dry_run);
   if (data.action === "pending") updateCountdown();
   else $("action").textContent = labels[data.action];
-  $("failure").textContent = data.shutdown_error
-    ? "Last shutdown failed · " + data.shutdown_error
-    : "";
+  $("failure").textContent = data.shutdown_error ? "Last shutdown failed · " + data.shutdown_error : "";
   $("warning").hidden = data.dry_run || data.force;
+  $("forceSummary").hidden = !data.force;
+  for (const key of criteria) {
+    const value = data.rules[key];
+    $(key + "Summary").hidden = value == null;
+    const [scale, unit] = units(key, value);
+    $(key + "Value").textContent = value / scale + (unit === "%" ? "%" : " " + unit);
+  }
+  if (page === "overview") renderHistory(data);
+  if (page === "prefs") $("prefZone").onchange();
 }
 async function refresh() {
   clearTimeout(timer);
@@ -120,7 +163,6 @@ async function refresh() {
     const data = await api("status");
     if (request !== statusRequest) return;
     show(data, requestedAt);
-    $("notice").textContent = "";
     timer = setTimeout(refresh, 3000);
   } catch {
     if (request !== statusRequest) return;
@@ -128,9 +170,8 @@ async function refresh() {
     clearInterval(countdown);
     token = undefined;
     lastStatus = undefined;
-    resumeEditor = $("editor").open;
-    $("editor").close();
-    $("overview").hidden = $("preferences").hidden = $("logout").hidden = true;
+    if (modal) $(modal).close();
+    $("dashboard").hidden = true;
     $("login").hidden = false;
     $("error").textContent = "Disconnected. Check the monitor and sign in again.";
   }
@@ -149,132 +190,237 @@ $("login").onsubmit = async (event) => {
       data = await api("status");
       if (current !== session) return;
     } while (request !== statusRequest);
-    show(data, requestedAt);
     $("error").textContent = "";
     $("login").hidden = true;
     $("token").value = "";
-    $("overview").hidden = $("preferences").hidden = $("logout").hidden = false;
+    $("dashboard").hidden = false;
+    show(data, requestedAt);
     timer = setTimeout(refresh, 3000);
-    if (resumeEditor) {
-      resumeEditor = false;
-      $("editor").showModal();
-    }
+    if (modal) $(modal).showModal();
   } catch (error) {
     if (current === session) $("error").textContent = error.message;
   }
 };
 $("logout").onclick = () => location.reload();
-$("settings").onclick = () => openEditor("yaml");
-$("preferences").onclick = () => openEditor("preferences");
-$("rules").onclick = () => openEditor("rules");
-$("cancel").onclick = $("close").onclick = () => $("editor").close();
-$("editor").oncancel = (event) => {
-  if ($("save").disabled) event.preventDefault();
-};
-async function openEditor(mode) {
-  const current = session;
-  const request = ++editorRequest;
+
+const criteria = [
+  "battery_below",
+  "runtime_below_seconds",
+  "on_battery_seconds",
+  "delay_seconds",
+  "contact_loss_seconds",
+];
+const minuteRules = ["runtime_below_seconds", "on_battery_seconds"];
+function units(key, value) {
+  if (key === "battery_below") return [1, "%"];
+  if (minuteRules.includes(key) && (value == null || value % 60 === 0)) return [60, "min"];
+  return [1, "sec"];
+}
+function fillRules(config) {
+  const rules = config.shutdown;
+  for (const key of ["dry_run", "force"]) $(key).checked = rules[key];
+  for (const key of criteria) {
+    const input = $(key),
+      value = rules[key];
+    const [scale, unit] = units(key, value);
+    const suffix = $(key + "Unit");
+    if (minuteRules.includes(key)) {
+      suffix.value = unit;
+      suffix.onchange = () => {
+        input.max = suffix.value === "min" ? 10080 : 604800;
+      };
+    } else suffix.textContent = unit;
+    input.min = key === "contact_loss_seconds" ? 2 * config.poll_seconds : 0;
+    input.max = key === "battery_below" ? 100 : 604800 / scale;
+    input.value = value == null ? "" : value / scale;
+    if (key === "delay_seconds") continue;
+    const toggle = $(key + "Enabled");
+    toggle.checked = value != null;
+    input.disabled = !toggle.checked;
+    if (minuteRules.includes(key)) suffix.disabled = input.disabled;
+    toggle.onchange = () => {
+      input.disabled = !toggle.checked;
+      if (minuteRules.includes(key)) suffix.disabled = input.disabled;
+      if (toggle.checked) input.focus();
+    };
+  }
+}
+
+function fillPage(doc) {
+  edit = doc;
+  dirty = false;
+  $("notice").textContent = "";
+  resetProbe();
+  if (page === "configuration") {
+    for (const key of ["host", "port", "ups"]) $(key).value = doc.config.nut[key];
+    $("poll_seconds").value = doc.config.poll_seconds;
+    $("authenticate").checked = doc.config.nut.authenticate;
+    $("preview").replaceChildren();
+    for (const [index, line] of doc.yaml.trimEnd().split("\n").entries()) {
+      const row = document.createElement("span");
+      const number = document.createElement("em");
+      number.textContent = index + 1;
+      const split = line.indexOf(":") + 1;
+      const value = document.createElement("strong");
+      value.textContent = line.slice(split);
+      row.append(number, line.slice(0, split), value);
+      $("preview").append(row);
+    }
+  } else if (page === "prefs") {
+    $("keep_running_on_closeRow").hidden = !doc.desktop;
+    for (const key of ["keep_running_on_close", "power_api_enabled"]) $(key).checked = doc.config[key];
+    $("prefZone").value = zone.value;
+    $("prefZone").onchange();
+  }
+}
+function setPage(next) {
+  page = next;
+  for (const [id, nav] of [
+    ["overview", "home"],
+    ["configuration", "settings"],
+    ["prefs", "preferences"],
+  ]) {
+    $(id).hidden = page !== id;
+    if (page === id) $(nav).setAttribute("aria-current", "page");
+    else $(nav).removeAttribute("aria-current");
+  }
+  if (lastStatus && page === "overview") renderHistory(lastStatus);
+}
+setPage("overview");
+async function openView(next) {
+  if (saving || modal) return;
+  const current = session,
+    request = ++editorRequest;
   try {
-    const result = await api("config");
+    const doc = next === "overview" ? null : next === "raw" ? edit : await api("config");
     if (current !== session || request !== editorRequest) return;
-    edit = result;
+    if (dirty && !confirm("Discard unsaved changes?")) return;
+    if (next === "editor" || next === "raw") {
+      modal = next;
+      fillPage(doc);
+      if (next === "editor") fillRules(doc.config);
+      else $("yaml").value = doc.yaml;
+      $(modal + "Problem").textContent = "";
+      $(modal).showModal();
+    } else {
+      setPage(next);
+      fillPage(doc);
+    }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
-    return;
   }
-  editorMode = mode;
-  $("problem").textContent = "";
-  $("title").textContent = { rules: "Shutdown rules", yaml: "Configuration", preferences: "Preferences" }[mode];
-  const fields = $("fields");
-  fields.replaceChildren();
-  if (mode === "yaml") {
-    const area = document.createElement("textarea");
-    area.setAttribute("aria-label", "Configuration YAML");
-    area.spellcheck = false;
-    area.value = edit.yaml;
-    fields.append(area);
-  } else {
-    const preferences = mode === "preferences";
-    const values = preferences ? edit.config : edit.config.shutdown;
-    const options = preferences ? [
-      ["keep_running_on_close", "Keep running when the Windows app window closes"],
-      ["power_api_enabled", "Enable local power API (/api/power)"],
-    ] : [
-      ["battery_below", "Battery at or below (%)"],
-      ["runtime_below_seconds", "Runtime at or below (s)"],
-      ["on_battery_seconds", "Time on battery (s)"],
-      ["delay_seconds", "Shutdown delay (s)"],
-      ["contact_loss_seconds", "Lost contact on battery (s)"],
-      ["force", "Force apps to close (unsaved work may be lost)"],
-      ["dry_run", "Dry run"],
-    ];
-    for (const [key, label] of options) {
-      if (key === "keep_running_on_close" && !edit.desktop) continue;
-      const field = document.createElement("label"),
-        input = document.createElement("input");
-      input.name = key;
-      field.textContent = label;
-      if (preferences || key === "dry_run" || key === "force") {
-        input.type = "checkbox";
-        input.checked = values[key];
-        field.className = "check wide pointer";
-        field.prepend(input);
-      } else {
-        input.type = "number";
-        input.min = key === "contact_loss_seconds" ? 2 * edit.config.poll_seconds : 0;
-        input.max = key === "battery_below" ? 100 : 604800;
-        input.required = key === "delay_seconds";
-        input.placeholder = "Disabled";
-        input.value = values[key] ?? "";
-        field.append(input);
-      }
-      fields.append(field);
-    }
-  }
-  $("editor").showModal();
 }
-$("edit").onsubmit = async (event) => {
-  event.preventDefault();
-  if ($("save").disabled) return;
-  const body = { revision: edit.revision };
-  if (editorMode !== "yaml") {
-    body.config = edit.config;
-    const values = editorMode === "rules" ? body.config.shutdown : body.config;
-    for (const input of $("fields").querySelectorAll("input")) {
-      values[input.name] =
-        input.type === "checkbox"
-          ? input.checked
-          : input.value === ""
-            ? null
-            : input.valueAsNumber;
-    }
-  } else body.yaml = $("fields").firstChild.value;
-  const controls = [
-    $("save"), $("cancel"), $("close"),
-    ...$("fields").querySelectorAll("input, textarea"),
-  ];
-  for (const control of controls) control.disabled = true;
-  const request = ++editorRequest;
-  $("problem").textContent = "";
+$("home").onclick = () => openView("overview");
+$("settings").onclick = () => openView("configuration");
+$("preferences").onclick = () => openView("prefs");
+$("rules").onclick = () => openView("editor");
+$("editYaml").onclick = () => openView("raw");
+$("copy").onclick = async () => {
   try {
-    const requestedAt = performance.now();
-    const saved = await api("config", body);
-    statusRequest++;
-    // A status request can disconnect while this save is committing.
-    // Retire only the draft that was actually saved, even across sign-in.
-    if (request === editorRequest) {
-      resumeEditor = false;
-      $("editor").close();
-    }
-    // Sign-in still in progress will fetch fresh status. An already visible
-    // dashboard must reflect the saved mode before the next network request.
-    if (!lastStatus) return;
-    show(saved.status, requestedAt);
+    await navigator.clipboard.writeText(edit.yaml);
+    $("notice").textContent = "YAML copied";
+  } catch {
+    $("notice").textContent = "Clipboard unavailable. Select and copy the YAML manually.";
+  }
+};
+function resetProbe() {
+  probeRequest++;
+  $("result").textContent = "";
+  $("test").disabled = false;
+}
+$("test").onclick = async () => {
+  if (!$("connectionForm").reportValidity()) return;
+  const request = ++probeRequest;
+  $("test").disabled = true;
+  $("result").textContent = "Testing…";
+  try {
+    await api("test-connection", draft("connection"));
+    if (request === probeRequest) $("result").textContent = "Connection successful";
   } catch (error) {
-    if (request === editorRequest) $("problem").textContent = error.message;
+    if (request === probeRequest) $("result").textContent = error.message;
+  } finally {
+    if (request === probeRequest) $("test").disabled = false;
+  }
+};
+function draft(kind) {
+  const { revision, config } = structuredClone(edit);
+  if (kind === "raw") return { revision, yaml: $("yaml").value };
+  if (kind === "editor") {
+    for (const key of ["dry_run", "force"]) config.shutdown[key] = $(key).checked;
+    for (const key of criteria) {
+      const scale = $(key + "Unit").value === "min" ? 60 : 1;
+      config.shutdown[key] = $(key).disabled ? null : $(key).valueAsNumber * scale;
+    }
+  } else if (kind === "prefs") {
+    if (edit.desktop) config.keep_running_on_close = $("keep_running_on_close").checked;
+    config.power_api_enabled = $("power_api_enabled").checked;
+  } else {
+    for (const key of ["host", "ups"]) config.nut[key] = $(key).value;
+    config.nut.port = $("port").valueAsNumber;
+    config.nut.authenticate = $("authenticate").checked;
+    config.poll_seconds = $("poll_seconds").valueAsNumber;
+  }
+  return { revision, config };
+}
+function dismiss() {
+  if (saving) return;
+  $(modal).close();
+  modal = undefined;
+}
+for (const kind of ["connection", "prefs", "editor", "raw"]) {
+  $(kind + "Form").onsubmit = (event) => {
+    event.preventDefault();
+    if (!saving) return save(kind);
+  };
+  if (kind === "connection" || kind === "prefs") {
+    $(kind + "Form").oninput = () => {
+      dirty = true;
+      resetProbe();
+    };
+    $(kind + "cancel").onclick = () => {
+      if (!saving) fillPage(edit);
+    };
+  } else {
+    $(kind + "cancel").onclick = $(kind + "Close").onclick = dismiss;
+    $(kind).oncancel = (event) => {
+      event.preventDefault();
+      dismiss();
+    };
+  }
+}
+async function save(kind) {
+  const body = draft(kind);
+  const problem = $(modal ? modal + "Problem" : "notice");
+  problem.textContent = "";
+  editorRequest++;
+  resetProbe();
+  saving = true;
+  const controls = [...$(kind + "Form").elements].filter((control) => !control.disabled);
+  for (const control of controls) control.disabled = true;
+  let saved, requestedAt;
+  try {
+    if (kind !== "prefs" || JSON.stringify(body.config) !== JSON.stringify(edit.config)) {
+      requestedAt = performance.now();
+      saved = await api("config", body);
+      statusRequest++;
+    }
+  } catch (error) {
+    problem.textContent = error.message;
     return;
   } finally {
+    saving = false;
     for (const control of controls) control.disabled = false;
   }
+  if (kind === "prefs") {
+    zone.value = $("prefZone").value;
+    zone.onchange();
+  }
+  if (modal) dismiss();
+  fillPage(saved ?? edit);
+  $("notice").textContent = "Changes saved";
+  // A status request can disconnect while the save is committing.
+  // Retire the saved draft even if the next sign-in is still pending.
+  if (!lastStatus || !saved) return;
+  show(saved.status, requestedAt);
   await refresh();
-};
+}
