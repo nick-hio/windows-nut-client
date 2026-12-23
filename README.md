@@ -28,7 +28,7 @@ The installer copies the executable to a new `%ProgramFiles%\WindowsNUTClient` f
 
 Open `wnc.exe` and select **Open dashboard**. You can also move the executable to a private, writable folder before launch.
 
-- Closing the app window keeps monitoring active by default. Click the lightning bolt in the notification area to reopen it.
+- Closing the app window keeps monitoring active by default. Click the app icon in the notification area to reopen it.
 - To stop monitoring, right-click the icon and choose **Exit**. Check **Show hidden icons** if needed.
 
 Closing a browser tab leaves the monitor running. Signing out of Windows stops a direct launch.
