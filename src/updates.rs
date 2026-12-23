@@ -488,10 +488,10 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             "Cannot replace executable. Restarting original monitor.",
         );
     }
-    let launch = || -> Result<bool> {
+    let launch = |candidate: bool| -> Result<bool> {
         let event = crate::ready::Ready::create()?;
         if args.service {
-            return restart_service(&event, &exe);
+            return restart_service(&event, &exe, candidate);
         }
         let mut child = match Command::new(&exe)
             .arg("--ready-event")
@@ -522,7 +522,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         child.wait()?;
         Ok(false)
     };
-    let ready = match launch() {
+    let ready = match launch(replaced) {
         Ok(ready) => ready,
         // A transient SCM error can occur before the candidate even starts.
         // Retry the status check before touching the installed image.
@@ -552,7 +552,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             sleep(Duration::from_millis(100));
         }
         let _ = crate::config::write(&marker, &started);
-        ensure!(launch()?, "Rollback failed");
+        ensure!(launch(false)?, "Rollback failed");
     } else if replaced {
         let _ = fs::remove_file(rollback);
     }
@@ -588,7 +588,7 @@ fn service_handle() -> Result<windows_service::service::Service> {
 }
 
 #[cfg(windows)]
-fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
+fn restart_service(event: &crate::ready::Ready, exe: &Path, installing: bool) -> Result<bool> {
     use windows_service::service::ServiceState;
     let service = service_handle()?;
     let pause = || std::thread::sleep(Duration::from_millis(100));
@@ -606,7 +606,13 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
         anyhow::bail!("Service is still running. Refusing to replace it.")
     };
     stopped()?;
-    let before = service_processes().ok();
+    let before = match service_processes() {
+        Ok(processes) => Some(processes),
+        // Decline the candidate and restore the previous monitor. A snapshot
+        // failure must never prevent starting that known-good binary.
+        Err(_) if installing => return Ok(false),
+        Err(_) => None,
+    };
     let mut candidate = None;
     let started = service.start(&[&event.name]).is_ok();
     if started {

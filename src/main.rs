@@ -271,13 +271,11 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
         let history = if config.nut == server.config.nut {
             std::mem::take(&mut server.live.lock().unwrap().history)
         } else {
-            let mut restored = server
+            server
                 .archive
                 .as_ref()
                 .map(history::Archive::restore)
-                .unwrap_or_default();
-            restored.resume(server.live.lock().unwrap().history.pending_update());
-            restored
+                .unwrap_or_default()
         };
         server.raw = raw;
         server.config = Arc::new(config);
@@ -547,16 +545,10 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let archive = history::Archive::open(path, &config)
         .map_err(|e| log::record(dir, format_args!("History unavailable: {e}")))
         .ok();
-    let mut history = archive
+    let history = archive
         .as_ref()
         .map(history::Archive::restore)
         .unwrap_or_default();
-    let marker = path.with_added_extension("update");
-    history.resume(
-        fs::read_to_string(&marker)
-            .ok()
-            .and_then(|v| v.parse().ok()),
-    );
     let (live, worker) = Server::worker(path, &secrets, &config, history, &hooks);
     let (restart, mut restarting) = tokio::sync::watch::channel(false);
     let server = Arc::new(AsyncMutex::new(Server {

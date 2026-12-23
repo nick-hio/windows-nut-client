@@ -81,7 +81,7 @@ public class Unresponsive : ServiceBase {
         elseif ($scenario -eq 'exit') { Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $staged }
         else { Copy-Item -LiteralPath $exe -Destination $staged }
         $marker = Join-Path $dir 'config.yaml.update'
-        $gapStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 5000
+        $gapStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         [IO.File]::WriteAllText($marker, [string]$gapStart)
         $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --service' -f $staged) -PassThru
         if (!$helper.WaitForExit(120000) -or $helper.ExitCode) { throw "Service update helper failed ($scenario)" }

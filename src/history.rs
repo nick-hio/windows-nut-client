@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, SyncSender},
     },
@@ -31,7 +31,6 @@ pub struct History {
     points: VecDeque<Point>,
     latest: Option<Point>,
     archive: Option<Archive>,
-    update: Option<i64>,
 }
 
 impl History {
@@ -43,8 +42,8 @@ impl History {
             power: sample.power,
             battery: sample.battery_percent,
             load: sample.load_percent,
-            gap: gap || self.update.is_some(),
-            update: self.update.take(),
+            gap,
+            update: None,
         };
         if let Some(archive) = &mut self.archive {
             archive.send(point);
@@ -84,7 +83,22 @@ impl History {
     }
 
     pub fn snapshot(&self) -> Vec<Point> {
-        self.points.iter().chain(&self.latest).copied().collect()
+        let mut points: Vec<_> = self.points.iter().chain(&self.latest).copied().collect();
+        // The writer may have recovered a locked marker after the cache
+        // compressed the first reading. Include that exact point in Overview.
+        if let Some(archive) = &self.archive
+            && let Some((source, point)) = archive.recovered.get()
+            && source == &archive.source
+            && points
+                .last()
+                .is_some_and(|last| (0..=DAY).contains(&(last.at - point.at)))
+        {
+            match points.binary_search_by_key(&point.at, |p| p.at) {
+                Ok(i) => points[i] = *point,
+                Err(i) => points.insert(i, *point),
+            }
+        }
+        points
     }
 }
 
@@ -126,16 +140,61 @@ pub struct Archive {
     source: String,
     days: Arc<AtomicU32>,
     healthy: Arc<AtomicBool>,
-    dropped: Option<Option<i64>>,
+    dropped: bool,
+    recovered: Arc<OnceLock<(String, Point)>>,
 }
 
 fn source(config: &Config) -> String {
     let n = &config.nut;
     format!("{} @ {}:{}", n.ups, n.host, n.port)
 }
+// Retry from the writer thread so filesystem contention cannot block UPS
+// polling. The timeline index makes the first post-update reading stable
+// across retries, source changes and a crash between commit and removal.
+fn recover_update(
+    db: &Connection,
+    marker: &Path,
+    recovered: &OnceLock<(String, Point)>,
+) -> anyhow::Result<()> {
+    let raw = match std::fs::read_to_string(marker) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    let start: i64 = raw.trim().parse()?;
+    let (source, data): (String, String) = db.query_row(
+        "SELECT source,point FROM samples WHERE at>=?1 ORDER BY at,source LIMIT 1",
+        [start],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let mut point: Point = serde_json::from_str(&data)?;
+    if point.update != Some(start) {
+        anyhow::ensure!(
+            point.update.is_none(),
+            "Another update already covers this reading"
+        );
+        point.gap = true;
+        point.update = Some(start);
+        let changed = db.execute(
+            "UPDATE samples SET point=?1 WHERE source=?2 AND at=?3",
+            params![serde_json::to_string(&point)?, source, point.at],
+        )?;
+        anyhow::ensure!(changed == 1, "Missing update reading");
+    }
+    let _ = recovered.set((source, point));
+    if std::fs::read_to_string(marker)? == raw {
+        std::fs::remove_file(marker)?;
+    }
+    Ok(())
+}
+
 impl Archive {
     pub fn open(path: &Path, config: &Config) -> anyhow::Result<Self> {
         let marker = path.with_added_extension("update");
+        // Only consume an incoming marker. An outgoing handoff writes
+        // its marker while this process may still have queued samples.
+        let mut pending_marker = marker.try_exists().unwrap_or(true);
+        let recovered = Arc::new(OnceLock::new());
+        let published = recovered.clone();
         let path = path.with_added_extension("sqlite3");
         let open_path = path.clone();
         let open = move || -> rusqlite::Result<Connection> {
@@ -156,11 +215,8 @@ impl Archive {
             .name("history".into())
             .spawn(move || {
                 let mut prune_at = 0;
-                let mut persisted_update = None;
+                let mut reported_marker = false;
                 let mut missing = std::collections::HashSet::new();
-                // Update downtime belongs to the monitor, even if the user
-                // changes UPS while SQLite is unavailable.
-                let mut uncommitted = None;
                 let mut reported_failure = false;
                 for (source, item) in rx {
                     if connection.is_none() {
@@ -174,9 +230,8 @@ impl Archive {
                             );
                             reported_failure = true;
                         }
-                        if let Some(point) = item {
+                        if item.is_some() {
                             missing.insert(source);
-                            uncommitted = point.update.or(uncommitted);
                         }
                         continue;
                     };
@@ -196,40 +251,34 @@ impl Archive {
                         prune_at = now + 3600000;
                     }
                     if let Some(mut point) = item {
-                        if missing.remove(&source) || uncommitted.is_some() {
-                            point.gap = true;
-                            point.update = point.update.or(uncommitted.take());
-                        }
+                        point.gap |= missing.remove(&source);
                         let saved = db
                             .execute(
                                 "INSERT OR REPLACE INTO samples VALUES (?1,?2,?3)",
                                 params![source, point.at, serde_json::to_string(&point).unwrap()],
                             )
                             .is_ok();
+                        if saved && pending_marker {
+                            match recover_update(db, &marker, &published) {
+                                Ok(()) => pending_marker = false,
+                                Err(e) if !reported_marker => {
+                                    reported_marker = true;
+                                    crate::log::record(
+                                        &dir,
+                                        format_args!("Retrying update history recovery: {e}"),
+                                    );
+                                }
+                                Err(_) => {}
+                            }
+                        }
                         health.store(saved, Ordering::Relaxed);
                         if saved {
                             if reported_failure {
                                 crate::log::record(&dir, "History recording resumed");
                                 reported_failure = false;
                             }
-                            // Only retire the same update marker after SQLite commits.
-                            // Keep retrying on a locked file, without delaying UPS polls.
-                            persisted_update = point.update.or(persisted_update);
-                            if let Some(start) = persisted_update {
-                                match std::fs::read_to_string(&marker) {
-                                    Ok(raw) if raw != start.to_string() => persisted_update = None,
-                                    Ok(_) if std::fs::remove_file(&marker).is_ok() => {
-                                        persisted_update = None
-                                    }
-                                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                                        persisted_update = None
-                                    }
-                                    _ => {}
-                                }
-                            }
                         } else {
                             missing.insert(source);
-                            uncommitted = point.update;
                             if !reported_failure {
                                 crate::log::record(&dir, "History write failed");
                                 reported_failure = true;
@@ -245,7 +294,8 @@ impl Archive {
             source: source(config),
             days,
             healthy,
-            dropped: None,
+            dropped: false,
+            recovered,
         })
     }
 
@@ -253,16 +303,13 @@ impl Archive {
         self.healthy.load(Ordering::Relaxed)
     }
     fn send(&mut self, mut point: Point) {
-        if let Some(update) = self.dropped.take() {
-            point.gap = true;
-            point.update = point.update.or(update);
-        }
+        point.gap |= std::mem::take(&mut self.dropped);
         if self
             .writer
             .try_send((self.source.clone(), Some(point)))
             .is_err()
         {
-            self.dropped = Some(point.update);
+            self.dropped = true;
             self.healthy.store(false, Ordering::Relaxed);
             crate::log::record(self.path.parent().unwrap(), "History queue full");
         }
@@ -355,16 +402,6 @@ pub struct Page {
     pub source: Option<String>,
 }
 
-impl History {
-    pub fn pending_update(&self) -> Option<i64> {
-        self.update
-            .or_else(|| self.archive.as_ref()?.dropped.flatten())
-    }
-    pub fn resume(&mut self, update: Option<i64>) {
-        self.update = update;
-    }
-}
-
 #[test]
 fn archive_pages_separate_sources_and_prune_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
@@ -374,15 +411,17 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
         &crate::config::Secrets::test(),
     )
     .unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let marker = path.with_added_extension("update");
+    std::fs::write(&marker, (now - 3000).to_string()).unwrap();
     let mut archive = Archive::open(&path, &config).unwrap();
     let mut history = archive.recent().unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
     let sample = Sample {
         power: Power::Online,
         ..Default::default()
     };
     history.record(now - 2 * DAY, &sample, 5);
-    history.resume(Some(now - 3000));
+
     history.record(now, &sample, 5);
     let count = |expected| {
         for _ in 0..100 {
@@ -390,7 +429,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
                 .unwrap()
                 .query_row("SELECT count(*) FROM samples", [], |r| r.get(0))
                 .unwrap();
-            if n == expected {
+            if n == expected && !marker.exists() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -462,6 +501,8 @@ fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
     .unwrap();
     let db_path = path.with_added_extension("sqlite3");
     std::fs::create_dir(&db_path).unwrap();
+    let marker = path.with_added_extension("update");
+    std::fs::create_dir(&marker).unwrap();
     let archive = Archive::open(&path, &config).unwrap();
     assert!(!archive.available());
     let mut history = archive.restore();
@@ -480,9 +521,8 @@ fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
     wait(true);
     let db = Connection::open(&db_path).unwrap();
     db.execute_batch("CREATE TRIGGER test_failure BEFORE INSERT ON samples BEGIN SELECT RAISE(FAIL, 'test'); END;").unwrap();
-    let marker = path.with_added_extension("update");
+    std::fs::remove_dir(&marker).unwrap();
     std::fs::write(&marker, (now - 1500).to_string()).unwrap();
-    history.resume(Some(now - 1500));
     history.record(now - 1000, &Sample::default(), 5);
     wait(false);
     assert!(marker.exists());
@@ -503,12 +543,50 @@ fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
 }
 
 #[test]
-fn update_gap_survives_a_source_change_before_the_first_poll() {
-    let mut old = History::default();
-    old.resume(Some(123));
-    let mut new = History::default();
-    new.resume(old.pending_update());
-    new.record(456, &Sample::default(), 5);
-    assert_eq!(new.snapshot()[0].update, Some(123));
-    assert_eq!(new.pending_update(), None);
+fn retry_locked_marker_across_sources_and_replay_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    let marker = path.with_added_extension("update");
+    let mut config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let start = now - 5000;
+    let wait = |condition: &dyn Fn() -> bool| {
+        for _ in 0..150 {
+            if condition() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("History writer timed out");
+    };
+    // Simulate a temporarily unreadable marker while SQLite remains writable.
+    std::fs::create_dir(&marker).unwrap();
+    let mut archive = Archive::open(&path, &config).unwrap();
+    config.nut.ups = "other".into();
+    archive.configure(&config);
+    let mut history = archive.restore();
+    history.record(now - 3000, &Sample::default(), 1);
+    wait(&|| archive.available() && !archive.recent().unwrap().snapshot().is_empty());
+    std::fs::remove_dir(&marker).unwrap();
+    std::fs::write(&marker, start.to_string()).unwrap();
+    history.record(now - 2000, &Sample::default(), 1);
+    wait(&|| !marker.exists());
+    assert_eq!(history.snapshot()[0].update, Some(start));
+    drop(history);
+    drop(archive);
+    // Simulate a restart after the SQLite commit but before marker cleanup.
+    std::fs::write(&marker, start.to_string()).unwrap();
+    let archive = Archive::open(&path, &config).unwrap();
+    let mut history = archive.restore();
+    history.record(now - 1000, &Sample::default(), 1);
+    wait(&|| !marker.exists());
+    for points in [history.snapshot(), archive.recent().unwrap().snapshot()] {
+        assert_eq!(points.iter().filter(|p| p.update.is_some()).count(), 1);
+        assert_eq!(points[0].update, Some(start));
+        assert_eq!(points[0].at, now - 3000);
+    }
 }
