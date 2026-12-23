@@ -135,6 +135,7 @@ fn source(config: &Config) -> String {
 }
 impl Archive {
     pub fn open(path: &Path, config: &Config) -> anyhow::Result<Self> {
+        let marker = path.with_added_extension("update");
         let path = path.with_added_extension("sqlite3");
         let open_path = path.clone();
         let open = move || -> rusqlite::Result<Connection> {
@@ -155,6 +156,7 @@ impl Archive {
             .name("history".into())
             .spawn(move || {
                 let mut prune_at = 0;
+                let mut persisted_update = None;
                 let mut missing = std::collections::HashMap::new();
                 for (source, item) in rx {
                     if connection.is_none() {
@@ -194,7 +196,23 @@ impl Archive {
                             )
                             .is_ok();
                         health.store(saved, Ordering::Relaxed);
-                        if !saved {
+                        if saved {
+                            // Only retire the same update marker after SQLite commits.
+                            // Keep retrying on a locked file, without delaying UPS polls.
+                            persisted_update = point.update.or(persisted_update);
+                            if let Some(start) = persisted_update {
+                                match std::fs::read_to_string(&marker) {
+                                    Ok(raw) if raw != start.to_string() => persisted_update = None,
+                                    Ok(_) if std::fs::remove_file(&marker).is_ok() => {
+                                        persisted_update = None
+                                    }
+                                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                        persisted_update = None
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        } else {
                             missing.insert(source, point.update);
                             crate::log::record(&dir, "History write failed");
                             connection = None;
@@ -439,9 +457,12 @@ fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
     wait(true);
     let db = Connection::open(&db_path).unwrap();
     db.execute_batch("CREATE TRIGGER test_failure BEFORE INSERT ON samples BEGIN SELECT RAISE(FAIL, 'test'); END;").unwrap();
+    let marker = path.with_added_extension("update");
+    std::fs::write(&marker, (now - 1500).to_string()).unwrap();
     history.resume(Some(now - 1500));
     history.record(now - 1000, &Sample::default(), 5);
     wait(false);
+    assert!(marker.exists());
     db.execute_batch("DROP TRIGGER test_failure;").unwrap();
     history.record(now, &Sample::default(), 5);
     wait(true);
@@ -449,4 +470,11 @@ fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
     assert_eq!(points.len(), 2);
     assert!(points[1].gap);
     assert_eq!(points[1].update, Some(now - 1500));
+    for _ in 0..100 {
+        if !marker.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("Marker remained after successful write");
 }

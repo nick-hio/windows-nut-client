@@ -25,7 +25,8 @@ foreach ($scenario in 'normal','exit','hung') {
         [IO.File]::WriteAllText("$root/config.yaml.update", [string]$gapStart)
         $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --no-window --port 0' -f $staged) -PassThru
         if (!$helper.WaitForExit(45000) -or $helper.ExitCode) { throw "Restart helper failed (scenario=$scenario)" }
-        if (Test-Path "$root/config.yaml.update") { throw 'Missing restart acknowledgement' }
+        for ($i=0; $i -lt 100 -and (Test-Path "$root/config.yaml.update"); $i++) { Start-Sleep -Milliseconds 100 }
+        if (Test-Path "$root/config.yaml.update") { throw 'Update gap was not persisted' }
         if ((Get-FileHash $exe).Hash -ne (Get-FileHash $Binary).Hash) { throw 'Wrong binary after restart' }
         for ($i=0; $i -lt 60; $i++) {
             $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue

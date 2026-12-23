@@ -53,25 +53,35 @@ public class Unresponsive : ServiceBase {
         CanStop = false;
         AutoLog = false;
     }
+    protected override void OnStart(string[] args) {
+        if (System.IO.File.Exists(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "stay-pending"))) {
+            RequestAdditionalTime(100000);
+            System.Threading.Thread.Sleep(100000);
+        }
+    }
     public static void Main() { ServiceBase.Run(new Unresponsive()); }
 }
 '@ -ReferencedAssemblies 'System.ServiceProcess.dll','System.dll' -OutputAssembly $hung -OutputType ConsoleApplication
-    foreach ($scenario in 'normal','exit','hung') {
+    foreach ($scenario in 'normal','exit','hung','pending') {
         Stop-Service WindowsNUTMonitor
         $previous = Join-Path $dir 'wnc.previous.exe'
         $exe = Join-Path $dir 'wnc.exe'
         Copy-Item -LiteralPath $exe -Destination $previous -Force
         $staged = Join-Path $dir 'staged.exe'
-        if ($scenario -eq 'hung') { Copy-Item -LiteralPath $hung -Destination $staged }
+        if ($scenario -eq 'pending') { New-Item (Join-Path $dir 'stay-pending') -ItemType File | Out-Null }
+        if ($scenario -in 'hung','pending') { Copy-Item -LiteralPath $hung -Destination $staged }
         elseif ($scenario -eq 'exit') { Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $staged }
         else { Copy-Item -LiteralPath $exe -Destination $staged }
         $marker = Join-Path $dir 'config.yaml.update'
-        [IO.File]::WriteAllText($marker, [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+        $gapStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 5000
+        [IO.File]::WriteAllText($marker, [string]$gapStart)
         $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --service' -f $staged) -PassThru
         if (!$helper.WaitForExit(120000) -or $helper.ExitCode) { throw "Service update helper failed ($scenario)" }
+        for ($i=0; $i -lt 100 -and (Test-Path $marker); $i++) { Start-Sleep -Milliseconds 100 }
         if ((Test-Path $marker) -or (Get-Service WindowsNUTMonitor).Status -ne 'Running') { throw 'Service failed to resume' }
         $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
         if (!$status.dry_run) { throw 'Update changed shutdown policy' }
+        if ($status.history.update -notcontains $gapStart) { throw 'Update gap timestamp lost' }
     }
 } finally {
     Stop-Service WindowsNUTMonitor

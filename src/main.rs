@@ -582,16 +582,6 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             }
         });
     }
-    if marker.exists() {
-        tokio::spawn(async move {
-            for _ in 0..30 {
-                if fs::remove_file(&marker).is_ok() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            }
-        });
-    }
     updates::start(server.clone());
     let app = router(server, host);
     let listening = async {

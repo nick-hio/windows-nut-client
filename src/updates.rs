@@ -299,14 +299,16 @@ fn stage(
         .timeout_global(Some(Duration::from_secs(120)))
         .build()
         .new_agent();
-    let release: Release = agent
+    let response = agent
         .get(format!(
             "https://api.github.com/repos/{REPO}/releases/latest"
         ))
         .header("User-Agent", "Windows-NUT-Client")
-        .call()?
-        .body_mut()
-        .read_json()?;
+        .call();
+    if matches!(response, Err(ureq::Error::StatusCode(404))) {
+        anyhow::bail!("No published release available yet");
+    }
+    let release: Release = response?.body_mut().read_json()?;
     let version = newer(&release.tag_name)?;
     if !install || version.is_none() || version.as_deref() == rejected {
         return Ok((version, None));
@@ -346,7 +348,10 @@ fn stage(
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "New release failed configuration check");
+            ensure!(
+                status.success(),
+                "New release failed validation. Check config.yaml and hooks.yaml"
+            );
             break;
         }
         if Instant::now() >= deadline {
@@ -554,7 +559,8 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
     };
     stopped()?;
     let mut candidate = None;
-    if service.start(&[&event.name]).is_ok() {
+    let started = service.start(&[&event.name]).is_ok();
+    if started {
         for _ in 0..300 {
             if event.signalled() {
                 return Ok(true);
@@ -564,7 +570,7 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
                     return Ok(false);
                 }
                 if candidate.is_none() {
-                    candidate = status.process_id.filter(|id| *id != 0);
+                    candidate = verified_candidate(&service, exe).ok();
                 }
             }
             pause();
@@ -577,33 +583,60 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
         .query_status()
         .is_ok_and(|s| s.current_state == ServiceState::Stopped)
     {
-        let pid = candidate.context("Could not verify the launched service")?;
-        // SCM may stop reporting the PID in StopPending. Secure the
-        // handle while the exact instance is still identifiable.
-        let process = verified_candidate(&service, pid, exe);
+        ensure!(started, "Service was started by a different process");
         let _ = service.stop();
         if stopped().is_err() {
-            stop_unresponsive_candidate(process?)?;
+            let process = match candidate {
+                Some(handle) => handle,
+                None => verified_candidate(&service, exe)?,
+            };
+            stop_unresponsive_candidate(process)?;
             stopped()?;
         }
     }
     Ok(false)
 }
 
-// A service may report Running but never finish its first poll, and ignore
-// Stop. Only terminate the same own-process image started by this helper.
+// windows-service only exposes a PID while Running. During startup and
+// stop, use the SCM value only as a hint and independently verify the
+// image and session before keeping a handle across state changes.
+#[cfg(windows)]
+fn service_pid(service: &windows_service::service::Service) -> Result<u32> {
+    use windows_sys::Win32::System::Services::*;
+    let mut status = SERVICE_STATUS_PROCESS::default();
+    let mut needed = 0;
+    // SAFETY: the service handle remains open and the buffer has exactly
+    // the layout required for SC_STATUS_PROCESS_INFO.
+    let ok = unsafe {
+        QueryServiceStatusEx(
+            service.raw_handle(),
+            SC_STATUS_PROCESS_INFO,
+            (&raw mut status).cast(),
+            size_of::<SERVICE_STATUS_PROCESS>() as u32,
+            &mut needed,
+        )
+    };
+    ensure!(
+        ok != 0
+            && status.dwServiceType == SERVICE_WIN32_OWN_PROCESS
+            && status.dwCurrentState != SERVICE_STOPPED
+            && status.dwProcessId != 0,
+        "No live WNC service process"
+    );
+    Ok(status.dwProcessId)
+}
+
 #[cfg(windows)]
 fn verified_candidate(
     service: &windows_service::service::Service,
-    pid: u32,
     exe: &Path,
 ) -> Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     };
-    use windows_service::service::ServiceType;
-    use windows_sys::Win32::System::Threading::*;
+    use windows_sys::Win32::System::{RemoteDesktop::ProcessIdToSessionId, Threading::*};
+    let pid = service_pid(service)?;
 
     // SAFETY: hold a kernel handle so PID reuse cannot redirect termination.
     let process = unsafe {
@@ -634,10 +667,12 @@ fn verified_candidate(
         "Cannot verify service executable"
     );
     let running = std::path::PathBuf::from(std::ffi::OsString::from_wide(&path[..size as usize]));
-    let status = service.query_status()?;
+    let mut session = 0;
+    // SAFETY: session points to a writable DWORD.
     ensure!(
-        status.process_id == Some(pid)
-            && status.service_type == ServiceType::OWN_PROCESS
+        unsafe { ProcessIdToSessionId(pid, &mut session) } != 0
+            && session == 0
+            && service_pid(service)? == pid
             && running.canonicalize()? == exe.canonicalize()?,
         "Service process changed during update"
     );
