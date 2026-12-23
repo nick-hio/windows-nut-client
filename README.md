@@ -100,7 +100,7 @@ Change the time zone on **Overview**, or preview it in **Preferences** and selec
 
 The monitor validates each configuration save and backs up the previous file as `config.yaml.bak`. Saving connection settings, rules or app preferences through the forms removes YAML comments. Use **Edit YAML** to keep comments.
 
-Changing the NUT connection, poll interval or shutdown rules resets shutdown timers. Changes to the Windows app and local power API preferences take effect immediately and preserve timers. Restart the monitor after editing files directly.
+Changing the NUT connection, poll interval or shutdown rules resets shutdown timers. Changes to update, history and power API preferences take effect immediately and preserve timers. Restart the monitor after editing files directly.
 
 ## Read UPS power from another app
 
@@ -184,7 +184,7 @@ Windows x64 builds check GitHub at startup and every six hours. In **Preferences
 
 Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and validates the configuration with the staged binary. Installation requires fresh mains power and an idle shutdown policy. If power is unavailable, a scheduled install retries for up to an hour. Editing the configuration or restarting cancels that pending install. Manual installs can be retried on mains power. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
 
-Use a private, writable directory with one monitor per executable. If startup fails, the helper tries to restore the previous binary. Automatic installation skips that release after rollback. You can retry manually. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
+Use a private, writable directory with one monitor per executable. If startup fails, the helper tries to restore the previous binary. Automatic installation skips that release after rollback. You can retry manually after WNC has saved the previous update gap in SQLite. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
 
 ## Development
 

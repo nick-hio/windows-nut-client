@@ -95,7 +95,7 @@ Create `hooks.yaml` beside the configuration. Protect it and the scripts with th
   program: 'C:\UPS\flush.exe'
 ```
 
-Use an absolute executable path and separate arguments. Repeat an event for multiple commands. Up to 64 entries run concurrently. No shell expansion is applied. Set `after_seconds` from 0 to 3600 to delay a command after detection. Delayed commands run even if the state changes again. Restarting cancels pending work.
+Use an absolute executable path and separate arguments. Repeat an event for multiple commands. Configure up to 64 entries. WNC allows 64 running or delayed commands in total. It logs and skips excess commands without blocking monitoring. No shell expansion is applied. Set `after_seconds` from 0 to 3600 to delay a command after detection. Delayed commands run even if the state changes again. Restarting cancels pending work.
 
 - The six [power states](README.md#read-ups-power-from-another-app) fire on the first sample and on transitions. `pending` fires when a countdown starts. **These hooks run even in dry run.**
 - Live shutdown hooks run at `before_shutdown`, `shutdown` (dispatch) and `after_shutdown` (Windows accepted the request). Before hooks cannot have a delay. They share a two-second budget while polling continues. Other commands have 30 seconds. A shutdown may terminate them earlier.

@@ -341,6 +341,12 @@ fn stage(
     file.as_file().sync_all()?;
     let staged = file.into_temp_path();
     let args = <crate::Args as clap::Parser>::parse();
+    #[cfg(windows)]
+    if args.service {
+        // Preflight recovery while the old monitor is still polling.
+        let _ = service_handle()?;
+        service_processes().context("Cannot verify service manager for rollback")?;
+    }
     let mut cmd = validation_command(&staged, path, args.port);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
@@ -390,6 +396,23 @@ fn staged_validation_preserves_port_override() {
     }
 }
 
+fn begin_gap(marker: &Path, start: i64) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(marker.parent().unwrap())?;
+    write!(file, "{start}")?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(marker).context("Cannot start update. Check that the previous gap was saved to history and the configuration directory is writable")?;
+    Ok(())
+}
+
+#[test]
+fn cannot_overwrite_an_uncommitted_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("test.yaml.update");
+    begin_gap(&marker, 123).unwrap();
+    assert!(begin_gap(&marker, 456).is_err());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "123");
+}
+
 fn handoff(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<()> {
     use std::{fs, process::Command};
     let exe = std::env::current_exe()?;
@@ -397,8 +420,6 @@ fn handoff(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<()>
     let marker = path.with_added_extension("update");
     // Keep the installed path launchable throughout. The helper waits
     // for monitor exit before replacing it in a single same-volume move.
-
-    crate::config::write(&marker, &chrono::Utc::now().timestamp_millis().to_string())?;
     let mut cmd = Command::new(&previous);
     let args = <crate::Args as clap::Parser>::parse();
     cmd.arg("--finish-update")
@@ -417,7 +438,10 @@ fn handoff(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<()>
     }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-    let staged = staged.keep()?;
+    begin_gap(&marker, chrono::Utc::now().timestamp_millis())?;
+    let staged = staged.keep().inspect_err(|_| {
+        let _ = fs::remove_file(&marker);
+    })?;
     if let Err(e) = cmd.spawn() {
         let _ = fs::remove_file(marker);
         let _ = fs::remove_file(staged);
@@ -498,7 +522,24 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         child.wait()?;
         Ok(false)
     };
-    if !launch()? {
+    let ready = match launch() {
+        Ok(ready) => ready,
+        // A transient SCM error can occur before the candidate even starts.
+        // Retry the status check before touching the installed image.
+        Err(e)
+            if args.service
+                && service_handle()
+                    .and_then(|s| Ok(s.query_status()?))
+                    .is_ok_and(|s| {
+                        s.current_state == windows_service::service::ServiceState::Stopped
+                    }) =>
+        {
+            crate::log::update(dir, &format!("Service launch failed: {e}"));
+            false
+        }
+        Err(e) => return Err(e),
+    };
+    if !ready {
         ensure!(replaced, "Original monitor failed to start");
         crate::log::update(dir, "Candidate did not start. Restoring previous monitor.");
         let version = std::env::var("WNC_CANDIDATE_VERSION").unwrap_or_else(|_| "unknown".into());
@@ -533,9 +574,9 @@ fn versions_and_integrity() {
     assert!(verify(b"abd", &asset).is_err());
 }
 #[cfg(windows)]
-fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
+fn service_handle() -> Result<windows_service::service::Service> {
     use windows_service::{
-        service::{ServiceAccess, ServiceState},
+        service::ServiceAccess,
         service_manager::{ServiceManager, ServiceManagerAccess},
     };
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
@@ -543,6 +584,13 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
         crate::service::NAME,
         ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::STOP,
     )?;
+    Ok(service)
+}
+
+#[cfg(windows)]
+fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
+    use windows_service::service::ServiceState;
+    let service = service_handle()?;
     let pause = || std::thread::sleep(Duration::from_millis(100));
     // The parent releases its configuration lock just before reporting Stopped.
     let stopped = || -> Result<()> {
@@ -558,6 +606,7 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
         anyhow::bail!("Service is still running. Refusing to replace it.")
     };
     stopped()?;
+    let before = service_processes().ok();
     let mut candidate = None;
     let started = service.start(&[&event.name]).is_ok();
     if started {
@@ -569,7 +618,7 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
                 if status.current_state == ServiceState::Stopped {
                     return Ok(false);
                 }
-                if candidate.is_none() {
+                if candidate.is_none() && status.current_state == ServiceState::Running {
                     candidate = verified_candidate(&service, exe).ok();
                 }
             }
@@ -588,7 +637,25 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
         if stopped().is_err() {
             let process = match candidate {
                 Some(handle) => handle,
-                None => verified_candidate(&service, exe)?,
+                None => {
+                    let status = service.query_status()?;
+                    if status.current_state == ServiceState::Stopped {
+                        return Ok(false);
+                    }
+                    if matches!(
+                        status.current_state,
+                        ServiceState::StartPending | ServiceState::StopPending
+                    ) && status.service_type
+                        == windows_service::service::ServiceType::OWN_PROCESS
+                    {
+                        pending_candidate(
+                            exe,
+                            &before.context("Missing pre-launch process snapshot")?,
+                        )?
+                    } else {
+                        verified_candidate(&service, exe)?
+                    }
+                }
             };
             stop_unresponsive_candidate(process)?;
             stopped()?;
@@ -597,33 +664,89 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
     Ok(false)
 }
 
-// windows-service only exposes a PID while Running. During startup and
-// stop, use the SCM value only as a hint and independently verify the
-// image and session before keeping a handle across state changes.
+// The SCM may have no valid PID during StartPending or StopPending.
+// Compare its child processes before and after our StartService call.
+// Only accept a single new session-zero instance of this installed image.
 #[cfg(windows)]
-fn service_pid(service: &windows_service::service::Service) -> Result<u32> {
-    use windows_sys::Win32::System::Services::*;
-    let mut status = SERVICE_STATUS_PROCESS::default();
-    let mut needed = 0;
-    // SAFETY: the service handle remains open and the buffer has exactly
-    // the layout required for SC_STATUS_PROCESS_INFO.
-    let ok = unsafe {
-        QueryServiceStatusEx(
-            service.raw_handle(),
-            SC_STATUS_PROCESS_INFO,
-            (&raw mut status).cast(),
-            size_of::<SERVICE_STATUS_PROCESS>() as u32,
-            &mut needed,
-        )
+fn service_processes() -> Result<Vec<u32>> {
+    use std::os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
     };
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::{Diagnostics::ToolHelp::*, SystemInformation::GetSystemDirectoryW},
+    };
+    let mut system = vec![0u16; 32768];
+    // SAFETY: the buffer is writable for the supplied number of wide characters.
+    let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
     ensure!(
-        ok != 0
-            && status.dwServiceType == SERVICE_WIN32_OWN_PROCESS
-            && status.dwCurrentState != SERVICE_STOPPED
-            && status.dwProcessId != 0,
-        "No live WNC service process"
+        len > 0 && len < system.len(),
+        "Cannot resolve system directory"
     );
-    Ok(status.dwProcessId)
+    let scm = std::path::PathBuf::from(std::ffi::OsString::from_wide(&system[..len]))
+        .join("services.exe")
+        .canonicalize()?;
+    // SAFETY: no process-specific data is requested. Own the returned snapshot once.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    ensure!(
+        snapshot != INVALID_HANDLE_VALUE,
+        "Cannot snapshot processes"
+    );
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut parent = None;
+    let mut children = Vec::new();
+    // SAFETY: the snapshot stays open and entry is initialized with its size.
+    let mut ok = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+    while ok != 0 {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+        if name.eq_ignore_ascii_case("services.exe")
+            && open_image(entry.th32ProcessID, &scm, false).is_ok()
+        {
+            ensure!(parent.is_none(), "Ambiguous service manager");
+            parent = Some(entry.th32ProcessID);
+        }
+        if name.eq_ignore_ascii_case("wnc.exe") {
+            children.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        }
+        // SAFETY: same open snapshot and entry as above.
+        ok = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+    }
+    ensure!(
+        std::io::Error::last_os_error().raw_os_error()
+            == Some(windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES as i32),
+        "Incomplete process snapshot"
+    );
+    let parent = parent.context("Cannot identify service manager")?;
+    Ok(children
+        .into_iter()
+        .filter_map(|(pid, p)| (p == parent).then_some(pid))
+        .collect())
+}
+
+#[cfg(windows)]
+fn pending_candidate(exe: &Path, before: &[u32]) -> Result<std::os::windows::io::OwnedHandle> {
+    let mut candidates = service_processes()?
+        .into_iter()
+        .filter(|pid| !before.contains(pid))
+        .filter_map(|pid| open_image(pid, exe, true).ok().map(|handle| (pid, handle)));
+    let (pid, handle) = candidates
+        .next()
+        .context("No matching new service process")?;
+    ensure!(
+        candidates.next().is_none() && service_processes()?.contains(&pid),
+        "Service process changed or ambiguous"
+    );
+    Ok(handle)
 }
 
 #[cfg(windows)]
@@ -631,17 +754,36 @@ fn verified_candidate(
     service: &windows_service::service::Service,
     exe: &Path,
 ) -> Result<std::os::windows::io::OwnedHandle> {
+    let status = service.query_status()?;
+    ensure!(
+        status.service_type == windows_service::service::ServiceType::OWN_PROCESS,
+        "Expected a dedicated WNC service"
+    );
+    let pid = status.process_id.context("No running WNC service")?;
+    let handle = open_image(pid, exe, true)?;
+    ensure!(
+        service.query_status()?.process_id == Some(pid),
+        "Service process changed"
+    );
+    Ok(handle)
+}
+
+#[cfg(windows)]
+fn open_image(pid: u32, exe: &Path, terminate: bool) -> Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     };
     use windows_sys::Win32::System::{RemoteDesktop::ProcessIdToSessionId, Threading::*};
-    let pid = service_pid(service)?;
-
     // SAFETY: hold a kernel handle so PID reuse cannot redirect termination.
     let process = unsafe {
         OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+            PROCESS_QUERY_LIMITED_INFORMATION
+                | if terminate {
+                    PROCESS_TERMINATE | PROCESS_SYNCHRONIZE
+                } else {
+                    0
+                },
             0,
             pid,
         )
@@ -672,7 +814,6 @@ fn verified_candidate(
     ensure!(
         unsafe { ProcessIdToSessionId(pid, &mut session) } != 0
             && session == 0
-            && service_pid(service)? == pid
             && running.canonicalize()? == exe.canonicalize()?,
         "Service process changed during update"
     );

@@ -157,15 +157,26 @@ impl Archive {
             .spawn(move || {
                 let mut prune_at = 0;
                 let mut persisted_update = None;
-                let mut missing = std::collections::HashMap::new();
+                let mut missing = std::collections::HashSet::new();
+                // Update downtime belongs to the monitor, even if the user
+                // changes UPS while SQLite is unavailable.
+                let mut uncommitted = None;
+                let mut reported_failure = false;
                 for (source, item) in rx {
                     if connection.is_none() {
                         connection = open().ok();
                     }
                     let Some(db) = connection.as_ref() else {
-                        crate::log::record(&dir, "History unavailable. Retrying on the next poll.");
+                        if !reported_failure {
+                            crate::log::record(
+                                &dir,
+                                "History unavailable. Retrying on the next poll.",
+                            );
+                            reported_failure = true;
+                        }
                         if let Some(point) = item {
-                            missing.entry(source).or_insert(point.update);
+                            missing.insert(source);
+                            uncommitted = point.update.or(uncommitted);
                         }
                         continue;
                     };
@@ -185,9 +196,9 @@ impl Archive {
                         prune_at = now + 3600000;
                     }
                     if let Some(mut point) = item {
-                        if let Some(update) = missing.remove(&source) {
+                        if missing.remove(&source) || uncommitted.is_some() {
                             point.gap = true;
-                            point.update = point.update.or(update);
+                            point.update = point.update.or(uncommitted.take());
                         }
                         let saved = db
                             .execute(
@@ -197,6 +208,10 @@ impl Archive {
                             .is_ok();
                         health.store(saved, Ordering::Relaxed);
                         if saved {
+                            if reported_failure {
+                                crate::log::record(&dir, "History recording resumed");
+                                reported_failure = false;
+                            }
                             // Only retire the same update marker after SQLite commits.
                             // Keep retrying on a locked file, without delaying UPS polls.
                             persisted_update = point.update.or(persisted_update);
@@ -213,8 +228,12 @@ impl Archive {
                                 }
                             }
                         } else {
-                            missing.insert(source, point.update);
-                            crate::log::record(&dir, "History write failed");
+                            missing.insert(source);
+                            uncommitted = point.update;
+                            if !reported_failure {
+                                crate::log::record(&dir, "History write failed");
+                                reported_failure = true;
+                            }
                             connection = None;
                         }
                     }
@@ -337,6 +356,10 @@ pub struct Page {
 }
 
 impl History {
+    pub fn pending_update(&self) -> Option<i64> {
+        self.update
+            .or_else(|| self.archive.as_ref()?.dropped.flatten())
+    }
     pub fn resume(&mut self, update: Option<i64>) {
         self.update = update;
     }
@@ -477,4 +500,15 @@ fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     panic!("Marker remained after successful write");
+}
+
+#[test]
+fn update_gap_survives_a_source_change_before_the_first_poll() {
+    let mut old = History::default();
+    old.resume(Some(123));
+    let mut new = History::default();
+    new.resume(old.pending_update());
+    new.record(456, &Sample::default(), 5);
+    assert_eq!(new.snapshot()[0].update, Some(123));
+    assert_eq!(new.pending_update(), None);
 }

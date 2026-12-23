@@ -271,11 +271,13 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
         let history = if config.nut == server.config.nut {
             std::mem::take(&mut server.live.lock().unwrap().history)
         } else {
-            server
+            let mut restored = server
                 .archive
                 .as_ref()
                 .map(history::Archive::restore)
-                .unwrap_or_default()
+                .unwrap_or_default();
+            restored.resume(server.live.lock().unwrap().history.pending_update());
+            restored
         };
         server.raw = raw;
         server.config = Arc::new(config);

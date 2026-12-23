@@ -50,8 +50,12 @@ using System.ServiceProcess;
 public class Unresponsive : ServiceBase {
     public Unresponsive() {
         ServiceName = "WindowsNUTMonitor";
-        CanStop = false;
+        CanStop = System.IO.File.Exists(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "hang-on-stop"));
         AutoLog = false;
+    }
+    protected override void OnStop() {
+        RequestAdditionalTime(100000);
+        System.Threading.Thread.Sleep(100000);
     }
     protected override void OnStart(string[] args) {
         if (System.IO.File.Exists(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "stay-pending"))) {
@@ -62,14 +66,18 @@ public class Unresponsive : ServiceBase {
     public static void Main() { ServiceBase.Run(new Unresponsive()); }
 }
 '@ -ReferencedAssemblies 'System.ServiceProcess.dll','System.dll' -OutputAssembly $hung -OutputType ConsoleApplication
-    foreach ($scenario in 'normal','exit','hung','pending') {
+    foreach ($scenario in 'normal','exit','hung','pending','stopping') {
         Stop-Service WindowsNUTMonitor
         $previous = Join-Path $dir 'wnc.previous.exe'
         $exe = Join-Path $dir 'wnc.exe'
         Copy-Item -LiteralPath $exe -Destination $previous -Force
         $staged = Join-Path $dir 'staged.exe'
+        if ($scenario -eq 'stopping') {
+            Remove-Item (Join-Path $dir 'stay-pending')
+            New-Item (Join-Path $dir 'hang-on-stop') -ItemType File | Out-Null
+        }
         if ($scenario -eq 'pending') { New-Item (Join-Path $dir 'stay-pending') -ItemType File | Out-Null }
-        if ($scenario -in 'hung','pending') { Copy-Item -LiteralPath $hung -Destination $staged }
+        if ($scenario -in 'hung','pending','stopping') { Copy-Item -LiteralPath $hung -Destination $staged }
         elseif ($scenario -eq 'exit') { Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $staged }
         else { Copy-Item -LiteralPath $exe -Destination $staged }
         $marker = Join-Path $dir 'config.yaml.update'

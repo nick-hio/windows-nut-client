@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$Binary,
-    [ValidateRange(1, 65535)][int]$Port = 8080
+    [ValidateRange(0, 65535)][int]$Port = 8080
 )
 $ErrorActionPreference = 'Stop'
 if (!$Binary) { $Binary = Join-Path $PSScriptRoot '..\wnc.exe'; if (!(Test-Path -LiteralPath $Binary)) { $Binary = Join-Path $PSScriptRoot '..\target\release\wnc.exe' } }
