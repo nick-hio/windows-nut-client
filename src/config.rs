@@ -14,6 +14,10 @@ pub struct Config {
     #[serde(default = "enabled")]
     pub keep_running_on_close: bool,
     pub shutdown: Shutdown,
+    #[serde(default)]
+    pub history_days: u32,
+    #[serde(default)]
+    pub updates: Schedule,
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -33,6 +37,8 @@ pub struct Shutdown {
     #[serde(default = "enabled")]
     pub dry_run: bool,
     #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
     pub force: bool,
     pub contact_loss_seconds: Option<u64>,
     pub battery_below: Option<u8>,
@@ -40,6 +46,24 @@ pub struct Shutdown {
     pub on_battery_seconds: Option<u64>,
     #[serde(default = "delay")]
     pub delay_seconds: u64,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Schedule {
+    pub enabled: bool,
+    pub day: u32,
+    pub time: String,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            day: 0,
+            time: "03:00".into(),
+        }
+    }
 }
 
 fn nut_port() -> u16 {
@@ -60,34 +84,41 @@ pub struct Secrets(HashMap<String, String>);
 impl Secrets {
     pub fn load(dir: &Path, initialize: bool) -> Result<Self> {
         let file = dir.join(".env");
-        if initialize && !file.try_exists()? && env::var_os("WNC_ADMIN_TOKEN").is_none() {
-            let mut bytes = [0; 32];
-            getrandom::fill(&mut bytes)?;
-            let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            let mut tmp = NamedTempFile::new_in(dir)?;
-            writeln!(tmp, "WNC_ADMIN_TOKEN={token}")?;
-            tmp.persist_noclobber(&file)?;
-            crate::log::record(dir, "Created administrator token");
-        }
         let mut values = HashMap::new();
-        if file.try_exists()? {
-            let raw = fs::read_to_string(&file)?;
+        let executable_env = env::current_exe()?.with_file_name(".env");
+        for source in [&executable_env, &file] {
+            if !source.try_exists()? {
+                continue;
+            }
+            let raw = fs::read_to_string(source)?;
             for line in raw.trim_start_matches('\u{feff}').lines() {
                 if line.trim().is_empty() || line.trim_start().starts_with('#') {
                     continue;
                 }
                 let (key, value) = line.split_once('=').context("Expected KEY=value in .env")?;
-                values.insert(key.trim().to_owned(), value.to_owned());
+                values.insert(key.trim().to_ascii_uppercase(), value.to_owned());
             }
         }
         values.extend(env::vars_os().filter_map(|(k, v)| {
             let key = k.to_str()?.to_ascii_uppercase();
             matches!(
                 key.as_str(),
-                "WNC_ADMIN_TOKEN" | "NUT_USERNAME" | "NUT_PASSWORD"
+                "WNC_HOST" | "WNC_PORT" | "WNC_ADMIN_TOKEN" | "NUT_USERNAME" | "NUT_PASSWORD"
             )
             .then(|| (key, v.to_string_lossy().into_owned()))
         }));
+        if initialize && values.get("WNC_ADMIN_TOKEN").is_none_or(String::is_empty) {
+            let mut bytes = [0; 32];
+            getrandom::fill(&mut bytes)?;
+            let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let mut out = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&file)?;
+            writeln!(out, "\nWNC_ADMIN_TOKEN={token}")?;
+            values.insert("WNC_ADMIN_TOKEN".into(), token);
+            crate::log::record(dir, "Created setup token");
+        }
         Ok(Self(values))
     }
 
@@ -143,7 +174,23 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
         (1..=60).contains(&config.poll_seconds),
         "poll_seconds must be 1–60"
     );
+    ensure!(
+        config.history_days <= 36500,
+        "Retention must be 0–36500 days"
+    );
+    ensure!(
+        config.updates.day < 7
+            && config.updates.time.len() == 5
+            && chrono::NaiveTime::parse_from_str(&config.updates.time, "%H:%M").is_ok(),
+        "Use day 0–6 and HH:MM for updates"
+    );
     let rules = &config.shutdown;
+    if let Some(reason) = &rules.reason {
+        ensure!(
+            crate::reasons::choices().contains_key(reason),
+            "Unsupported shutdown reason"
+        );
+    }
     ensure!(
         rules.battery_below.unwrap_or(0) <= 100
             && rules.delay_seconds <= 604800

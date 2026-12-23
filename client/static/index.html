@@ -18,12 +18,21 @@
         </span>
         Windows NUT Client
       </div>
-      <h1>Sign in</h1>
+      <h1 id="loginTitle">Sign in</h1>
+      <div id="codeRow" hidden>
+        <label>
+          <span id="codeLabel"></span>
+          <input type="password" id="code" autocomplete="one-time-code" />
+        </label>
+        <p id="setupHint">Use <code>WNC_ADMIN_TOKEN</code> from the monitor’s <code>.env</code> file.</p>
+        <p id="resetHint">Run <code>.\wnc.exe --reset-password</code> on the monitor PC. The code expires in 10 minutes.</p>
+      </div>
       <label>
-        Admin token
+        <span id="passwordLabel">Password</span>
         <input required type="password" id="token" autocomplete="current-password" />
       </label>
       <button class="pointer primary">Open dashboard</button>
+      <button class="pointer" id="forgot" type="button">Forgot password?</button>
       <div role="alert" id="error"></div>
     </form>
     <div class="prismShell" id="dashboard" hidden>
@@ -38,6 +47,10 @@
           <button class="pointer" type="button" id="home">
             <svg aria-hidden="true"><use href="/icons.svg#layout-dashboard" /></svg>
             Overview
+          </button>
+          <button class="pointer" type="button" id="historyNav">
+            <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>
+            History
           </button>
           <button class="pointer" type="button" id="settings">
             <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>
@@ -117,6 +130,7 @@
         </button>
       </aside>
       <main>
+        <button class="pointer" type="button" id="available" hidden></button>
         <div id="failure" role="alert"></div>
         <div id="warning" hidden>Open apps or signed-in users can block shutdown without forced closure.</div>
         <div id="notice" role="status"></div>
@@ -172,6 +186,7 @@
                 <button class="pointer" type="button" id="range15">15 min</button>
                 <button class="pointer" type="button" id="range60">1 hour</button>
                 <button class="pointer" type="button" id="range360">6 hours</button>
+                <button class="pointer" type="button" id="range720">12 hours</button>
                 <button class="pointer" type="button" id="range1440">24 hours</button>
               </div>
             </div>
@@ -182,9 +197,53 @@
             <div class="row">
               <h2>Power events</h2>
               <span class="dates" id="dates"></span>
+              <button class="pointer" id="allEvents" type="button">View history</button>
             </div>
             <div id="events"></div>
           </section>
+        </section>
+        <section id="archive" hidden>
+          <div class="row heading">
+            <h1>History</h1>
+            <select class="pointer" id="sourceFilter" aria-label="UPS"></select>
+          </div>
+          <section class="sheet history">
+            <div class="row">
+              <h2>Power history</h2>
+              <div class="row browse">
+                <button class="pointer" id="older">Earlier</button>
+                <input class="pointer" type="date" aria-label="Jump to date on monitor timeline (UTC)" id="jump" />
+                <button class="pointer" id="newer">Later</button>
+                <button class="pointer" id="latest">Latest</button>
+              </div>
+            </div>
+            <div class="row sub" id="period"></div>
+            <div id="archivePlot"></div>
+          </section>
+          <section class="sheet events" id="eventSection" tabindex="-1">
+            <div class="row"><h2>Power events</h2><span class="dates" id="eventCount"></span></div>
+            <div id="archiveEvents"></div>
+          </section>
+          <details class="sheet events">
+            <summary class="pointer">Readings</summary>
+            <div class="tableWrap">
+              <table>
+                <thead><tr><th>Time</th><th>Power</th><th>Charge</th><th>Load</th></tr></thead>
+                <tbody id="readings"></tbody>
+              </table>
+            </div>
+            <div class="row browse"><button class="pointer" id="previousRows">Previous</button><span id="rowCount"></span><button class="pointer" id="nextRows">Next</button></div>
+          </details>
+          <form class="sheet events" id="retentionForm">
+            <h2>Retention</h2>
+            <div class="row browse">
+              <label for="history_days">Delete readings older than</label>
+              <input id="history_days" type="number" min="1" max="36500" placeholder="Forever" />
+              <span>days</span>
+              <button class="pointer primary">Save retention</button>
+            </div>
+            <div id="retentionMessage" role="status"></div>
+          </form>
         </section>
         <section id="configuration" hidden>
           <div class="row heading">
@@ -211,7 +270,7 @@
                   <svg aria-hidden="true"><use href="/icons.svg#ethernet-port" /></svg>
                   Port
                 </span>
-                <input id="port" type="number" min="1" max="65535" required />
+                <input id="port" type="number" min="1" max="65535" placeholder="3493" />
               </label>
               <label class="formrow">
                 <span class="row">
@@ -276,38 +335,40 @@
           <form class="prefs" id="prefsForm">
             <h2>Windows app</h2>
             <div class="settings sheet">
-              <label class="formrow pointer" id="keep_running_on_closeRow">
-                <span class="square">
-                  <svg aria-hidden="true"><use href="/icons.svg#app-window" /></svg>
-                </span>
-                <span>
-                  <b>Keep monitoring when the window closes</b>
-                  <span class="hint">Run in the Windows notification area</span>
-                </span>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  class="switch pointer"
-                  id="keep_running_on_close"
-                  aria-label="Keep monitoring when the window closes"
-                />
-              </label>
               <label class="formrow pointer" id="power_api_enabledRow">
                 <span class="square">
                   <svg aria-hidden="true"><use href="/icons.svg#cable" /></svg>
                 </span>
                 <span>
-                  <b>Local power API</b>
-                  <span class="hint">Allow local apps to read /api/power</span>
+                  <b>Power API</b>
+                  <span class="hint">Allow unauthenticated reads of /api/power</span>
                 </span>
                 <input
                   type="checkbox"
                   role="switch"
                   class="switch pointer"
                   id="power_api_enabled"
-                  aria-label="Local power API"
+                  aria-label="Power API"
                 />
               </label>
+            </div>
+            <h2>Updates</h2>
+            <div class="settings sheet">
+              <div class="row browse version">
+                <span><b id="version"></b><span class="hint" id="updateMessage" role="status"></span></span>
+                <button class="pointer" type="button" id="checkUpdates">Check for updates</button>
+                <button class="pointer primary" type="button" id="installUpdate" hidden>Install now</button>
+              </div>
+              <label class="formrow pointer">
+                <b>Install updates automatically</b>
+                <input class="switch pointer" type="checkbox" id="autoUpdate" />
+              </label>
+              <div class="row browse schedule" id="schedule">
+                <label for="weekday">Weekly on</label>
+                <select class="pointer" id="weekday"></select>
+                <input class="pointer" type="time" id="updateTime" aria-label="Update time" required />
+                <span id="monitorClock">Monitor local time</span>
+              </div>
             </div>
             <h2>Dashboard</h2>
             <div class="settings sheet">
@@ -360,6 +421,10 @@
             <input type="checkbox" role="switch" class="switch pointer" id="dry_run" aria-label="Dry run" />
           </label>
         </div>
+        <label class="formrow reason" id="reasonRow" hidden>
+          Shutdown reason
+          <select class="pointer drop" id="reason"></select>
+        </label>
         <h3>On battery, start the delay when any enabled rule applies</h3>
         <div class="list">
           <div class="criterion charge">

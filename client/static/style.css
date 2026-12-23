@@ -1603,3 +1603,48 @@ button:disabled {
   font-weight: 400;
   letter-spacing: normal;
 }
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+.code pre, textarea, code {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 14px;
+}
+#result.success { background: #dcf8eb; color: #05604b; }
+#result.failure { background: #ffebeb; color: #a12435; }
+#available { margin-bottom: 12px; color: var(--accent); }
+.entry + .entry:before { top: -6px; height: 12px; }
+.entry .square { flex: none; }
+.entry .ordinal { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.entry .change { margin-left: auto; }
+.events > .row, .browse, .tabs { flex-wrap: wrap; }
+.browse { gap: 10px; padding-block: 12px; justify-content: flex-start; }
+.browse input { margin: 0; width: auto; max-width: 100%; }
+#history_days { width: 118px; }
+.version > span:first-child { flex: 1 1 180px; overflow-wrap: anywhere; }
+.version .hint { display: block; color: var(--muted); margin-top: 4px; }
+.schedule { border-top: 1px solid var(--border); }
+.reason { flex-wrap: wrap; padding-block: 8px; }
+.reason select { max-width: min(100%, 340px); }
+#sourceFilter { max-width: min(100%, 420px); }
+#archiveEvents { max-height: 460px; overflow: auto; }
+.tableWrap { overflow: auto; max-height: 340px; }
+table { width: 100%; text-align: left; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: 9px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { position: sticky; top: 0; background: white; }
+summary { padding-bottom: 8px; font-weight: 600; }
+summary:hover { color: var(--accent); }
+#period, #retentionMessage, #monitorClock { font-size: 15px; color: var(--muted); }
+#archivePlot .empty { padding: 60px 0; text-align: center; }
+#codeRow p { color: var(--muted); font-size: 15px; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  aside nav { display: grid; grid-template-columns: 1fr 1fr; }
+  nav button { flex-direction: row; }
+  .entry { gap: 9px; }
+  .entry .change { margin-left: auto; }
+  .browse { gap: 6px; }
+}

@@ -51,6 +51,7 @@ function dashboard() {
     setInterval(fn) { tick = fn; },
     clearInterval() { tick = undefined; },
     async fetch(path, options) {
+      if (path === "/api/login") return { ok: true, json: () => options.body ? {token:"test"} : false };
       if (options.body) writes.push(JSON.parse(options.body));
       const data = await replies.shift();
       if (!data) throw Error("Disconnected");
@@ -120,8 +121,11 @@ test("the countdown advances between polls and waits for confirmation", async ()
 
 test("countdown excludes server processing but includes time in transit", async () => {
   const app = dashboard();
-  const login = app.login({ ...dry, action: "pending", remaining_seconds: 8, generated_at_ms: 5000 });
+  let reply;
+  const login = app.login(new Promise((resolve) => { reply = resolve; }));
+  await new Promise((resolve) => setImmediate(resolve)); // Password exchange precedes the status request.
   app.advance(6000);
+  reply({ ...dry, action: "pending", remaining_seconds: 8, generated_at_ms: 5000 });
   await login;
   assert.equal(app.ui.action.textContent, "Pending · 7s");
   app.advance(7000);
@@ -283,26 +287,26 @@ test("preferences preserve shutdown rules and reopen with the saved values", asy
   Object.assign(doc.config, { keep_running_on_close: true, power_api_enabled: true });
   app.replies.push(doc, doc, dry);
   await app.ui.preferences.onclick();
-  assert.equal(app.ui.keep_running_on_closeRow.hidden, false);
-  for (const input of [app.ui.keep_running_on_close, app.ui.power_api_enabled]) {
+  assert.equal(app.ui.keep_running_on_closeRow, undefined);
+  for (const input of [app.ui.power_api_enabled]) {
     assert.equal(input.checked, true);
     input.checked = false;
   }
   await app.ui.prefsForm.onsubmit(submit);
   assert.deepEqual(app.writes[0], { revision: "a", config: {
-    ...config.config, keep_running_on_close: false, power_api_enabled: false,
+    ...config.config, keep_running_on_close: true, power_api_enabled: false,
   } });
   app.replies.push({ ...app.writes[0], desktop: true });
   await app.ui.preferences.onclick();
-  for (const input of [app.ui.keep_running_on_close, app.ui.power_api_enabled]) assert.equal(input.checked, false);
+  for (const input of [app.ui.power_api_enabled]) assert.equal(input.checked, false);
 });
 
-test("a boot task only offers preferences that apply without a desktop", async () => {
+test("a service only offers preferences that apply without a desktop", async () => {
   const app = dashboard();
   await app.login();
   app.replies.push({ ...config, desktop: false });
   await app.ui.preferences.onclick();
-  assert.equal(app.ui.keep_running_on_closeRow.hidden, true);
+  assert.equal(app.ui.keep_running_on_closeRow, undefined);
   assert.equal(app.ui.power_api_enabledRow.hidden, false);
 });
 
@@ -405,4 +409,34 @@ test("range and time zone apply to real events and metrics", async () => {
   assert.match(app.ui.events.innerHTML,/Power restored/);
   assert.match(app.ui.plot.innerHTML,/44%/);
   assert.match(app.ui.plot.innerHTML,/24%/);
+});
+
+test("12 hours numbers visible events against the full day and highlights an update", async () => {
+  const app = dashboard();
+  const hour = 3600000;
+  await app.login({...dry, generated_at_ms: 24*hour, history: [
+    {at:hour, power:"on_battery", battery:90},
+    {at:2*hour, power:"online", battery:90},
+    {at:15*hour, power:"online", battery:96, gap:true, update:15*hour-1500},
+    {at:16*hour, power:"on_battery", battery:95},
+  ]});
+  app.ui.range720.onclick();
+  assert.match(app.ui.events.innerHTML, /#3/);
+  assert.doesNotMatch(app.ui.events.innerHTML, /#2/);
+  assert.match(app.ui.plot.innerHTML, /<title>Update/);
+});
+
+test("save weekly updates without changing the shutdown rules",async () => {
+  const app = dashboard();
+  await app.login();
+  const doc = structuredClone(config);
+  doc.config.updates = {enabled:false,day:0,time:"03:00"};
+  app.replies.push(doc,doc,dry);
+  await app.ui.preferences.onclick();
+  app.ui.autoUpdate.checked = true;
+  app.ui.weekday.value = "4";
+  app.ui.updateTime.value = "17:32";
+  await app.ui.prefsForm.onsubmit(submit);
+  assert.deepEqual(app.writes[0].config.updates,{enabled:true,day:4,time:"17:32"});
+  assert.deepEqual(app.writes[0].config.shutdown,config.config.shutdown);
 });

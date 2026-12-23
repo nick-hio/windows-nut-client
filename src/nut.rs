@@ -11,7 +11,7 @@ pub fn timestamp() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-#[derive(Default, Debug, Copy, Clone, PartialEq, Serialize)]
+#[derive(Default, Debug, Copy, Clone, PartialEq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Power {
     #[default]

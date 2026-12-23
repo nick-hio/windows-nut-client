@@ -953,12 +953,12 @@ async fn wall_clock_rollback_cannot_revive_telemetry_or_queued_commands() {
 #[test]
 fn shutdown_command_can_only_target_this_pc() {
     let system = Path::new("System32");
-    let forced = command(system, true);
+    let forced = command(system, true, None);
     assert_eq!(
         forced.as_std().get_args().collect::<Vec<_>>(),
         ["/s", "/t", "0", "/f"]
     );
-    let cmd = command(system, false);
+    let cmd = command(system, false, None);
     assert_eq!(cmd.as_std().get_program(), system.join("shutdown.exe"));
     assert_eq!(
         cmd.as_std().get_args().collect::<Vec<_>>(),

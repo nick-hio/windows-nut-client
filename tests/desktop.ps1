@@ -17,7 +17,7 @@ $original = $env:WNC_ADMIN_TOKEN
 $client = $null
 try {
     New-Item -ItemType Directory -Path $root | Out-Null
-    $exe = Join-Path $root 'windows-nut-client.exe'
+    $exe = Join-Path $root 'wnc.exe'
     Copy-Item -LiteralPath $Binary -Destination $exe
     $env:WNC_ADMIN_TOKEN = $token
     @('nut: {host: 127.0.0.1, port: 1, ups: test}', 'shutdown: {dry_run: true}') |

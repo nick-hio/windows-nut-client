@@ -1,5 +1,6 @@
 use crate::{
     config::{Config, Secrets, Shutdown},
+    hooks::{Event, Hooks},
     log,
     nut::{self, Power, Sample},
 };
@@ -247,11 +248,14 @@ impl Decision {
     }
 }
 
-fn command(system: &Path, force: bool) -> Command {
+fn command(system: &Path, force: bool, reason: Option<&str>) -> Command {
     let mut cmd = Command::new(system.join("shutdown.exe"));
     cmd.args(["/s", "/t", "0"]);
     if force {
         cmd.arg("/f");
+    }
+    if let Some(code) = reason {
+        cmd.args(["/d", code]);
     }
     cmd
 }
@@ -259,10 +263,14 @@ fn command(system: &Path, force: bool) -> Command {
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(7);
 
 #[cfg(not(feature = "test-recorder"))]
-async fn dispatch(force: bool, _dir: &Path) -> Result<(), String> {
+async fn dispatch(rules: &Shutdown, _dir: &Path) -> Result<(), String> {
     use std::process::Stdio;
     let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
-    let mut cmd = command(&PathBuf::from(root).join("System32"), force);
+    let mut cmd = command(
+        &PathBuf::from(root).join("System32"),
+        rules.force,
+        rules.reason.as_deref(),
+    );
     cmd.kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -276,9 +284,9 @@ async fn dispatch(force: bool, _dir: &Path) -> Result<(), String> {
 }
 
 #[cfg(feature = "test-recorder")]
-async fn dispatch(force: bool, dir: &Path) -> Result<(), String> {
+async fn dispatch(rules: &Shutdown, dir: &Path) -> Result<(), String> {
     use std::io::Write;
-    let cmd = command(Path::new("System32"), force);
+    let cmd = command(Path::new("System32"), rules.force, rules.reason.as_deref());
     let args = cmd
         .as_std()
         .get_args()
@@ -295,6 +303,7 @@ async fn dispatch(force: bool, dir: &Path) -> Result<(), String> {
 
 #[derive(Default)]
 pub struct Live {
+    pub hooks: Hooks,
     pub history: crate::history::History,
     pub sample: Sample,
     pub error: Option<String>,
@@ -365,12 +374,32 @@ pub async fn read(config: &Config, secrets: &Secrets) -> Reading {
 }
 
 pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live: Arc<Mutex<Live>>) {
+    let hooks = live.lock().unwrap().hooks.clone();
     drive(
         &config,
         &dir,
         &live,
         || read(&config, &secrets),
-        || dispatch(config.shutdown.force, &dir),
+        || async {
+            if timeout(
+                Duration::from_secs(2),
+                hooks.run(&dir, Event::BeforeShutdown),
+            )
+            .await
+            .is_err()
+            {
+                log::record(&dir, "Before-shutdown hooks timed out");
+            }
+            if !live.lock().unwrap().fresh(&config) {
+                return Err("Reading expired".into());
+            }
+            hooks.fire(&dir, Event::Shutdown);
+            let result = dispatch(&config.shutdown, &dir).await;
+            if result.is_ok() {
+                hooks.fire(&dir, Event::AfterShutdown);
+            }
+            result
+        },
     )
     .await
 }
@@ -524,6 +553,12 @@ impl Rule {
                     error.as_deref().unwrap_or("")
                 ),
             );
+        }
+        if state.observed.is_none() || sample.power != state.sample.power {
+            state.hooks.fire(dir, sample.power.into());
+        }
+        if decision.action == Action::Pending && state.decision.action != Action::Pending {
+            state.hooks.fire(dir, Event::Pending);
         }
         state.decision = decision;
         state.history.record(

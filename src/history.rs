@@ -1,41 +1,63 @@
-//! In-memory dashboard history. Never used for shutdown decisions.
+//! Bounded overview cache and asynchronous SQLite archive. Never used for shutdown decisions.
+use crate::config::Config;
 use crate::nut::{Power, Sample};
-use serde::Serialize;
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+        mpsc::{self, SyncSender},
+    },
+};
 
 const DAY: i64 = 86_400_000;
-const LIMIT: usize = 6000;
+const LIMIT: usize = 86402;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Point {
     at: i64,
     power: Power,
     battery: Option<f64>,
     load: Option<f64>,
     gap: bool,
+    update: Option<i64>,
 }
 
 #[derive(Default)]
 pub struct History {
     points: VecDeque<Point>,
     latest: Option<Point>,
+    archive: Option<Archive>,
+    update: Option<i64>,
 }
 
 impl History {
     pub fn record(&mut self, at: i64, sample: &Sample, poll_seconds: u64) {
         let previous = self.latest.as_ref().or(self.points.back());
         let gap = previous.is_some_and(|p| at - p.at > (poll_seconds as i64 + 8) * 1000);
-        if previous.is_some_and(|p| at < p.at) {
-            self.points.clear();
-            self.latest = None;
-        }
         let point = Point {
             at,
             power: sample.power,
             battery: sample.battery_percent,
             load: sample.load_percent,
-            gap,
+            gap: gap || self.update.is_some(),
+            update: self.update.take(),
         };
+        if let Some(archive) = &self.archive {
+            archive.send(point);
+        }
+        self.push(point);
+    }
+    fn push(&mut self, point: Point) {
+        let Point { at, gap, .. } = point;
+        let previous = self.latest.as_ref().or(self.points.back());
+        if previous.is_some_and(|p| at < p.at) {
+            self.points.clear();
+            self.latest = None;
+        }
         // Retain every transition, including missing metrics, and a reading
         // every 30 seconds in steady state. Keep the newest poll separately.
         if gap
@@ -95,4 +117,146 @@ fn retains_transitions_and_latest_but_bounds_history() {
     assert_eq!(history.snapshot().len(), 1);
     history.record(0, &sample, 1);
     assert_eq!(history.snapshot()[0].at, 0);
+}
+
+#[derive(Clone)]
+pub struct Archive {
+    path: PathBuf,
+    writer: SyncSender<(String, Option<Point>)>,
+    source: String,
+    days: Arc<AtomicU32>,
+}
+
+fn source(config: &Config) -> String {
+    let n = &config.nut;
+    format!("{} @ {}:{}", n.ups, n.host, n.port)
+}
+impl Archive {
+    pub fn open(path: &Path, config: &Config) -> anyhow::Result<Self> {
+        let path = path.with_added_extension("sqlite3");
+        let db = Connection::open(&path)?;
+        db.execute_batch("PRAGMA journal_mode=WAL;
+          CREATE TABLE IF NOT EXISTS samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
+          CREATE INDEX IF NOT EXISTS timeline ON samples(at);")?;
+        let (writer, rx) = mpsc::sync_channel::<(String, Option<Point>)>(256);
+        let days = Arc::new(AtomicU32::new(config.history_days));
+        let retention = days.clone();
+        let dir = path.parent().unwrap().to_owned();
+        std::thread::Builder::new()
+            .name("history".into())
+            .spawn(move || {
+                let mut prune_at = 0;
+                for (source, item) in rx {
+                    let now = chrono::Utc::now().timestamp_millis();
+                    if now >= prune_at || item.is_none() {
+                        let days = retention.load(Ordering::Relaxed);
+                        if days > 0
+                            && db
+                                .execute(
+                                    "DELETE FROM samples WHERE at < ?1",
+                                    [now - DAY * i64::from(days)],
+                                )
+                                .is_err()
+                        {
+                            crate::log::record(&dir, "History cleanup failed");
+                        }
+                        prune_at = now + 3600000;
+                    }
+                    if let Some(point) = item
+                        && db
+                            .execute(
+                                "INSERT OR REPLACE INTO samples VALUES (?1,?2,?3)",
+                                params![source, point.at, serde_json::to_string(&point).unwrap()],
+                            )
+                            .is_err()
+                    {
+                        crate::log::record(&dir, "History write failed");
+                    }
+                }
+            })?;
+        Ok(Self {
+            path,
+            writer,
+            source: source(config),
+            days,
+        })
+    }
+
+    fn send(&self, point: Point) {
+        if self
+            .writer
+            .try_send((self.source.clone(), Some(point)))
+            .is_err()
+        {
+            crate::log::record(self.path.parent().unwrap(), "History queue full");
+        }
+    }
+    pub fn configure(&mut self, config: &Config) {
+        self.source = source(config);
+        if self.days.swap(config.history_days, Ordering::Relaxed) != config.history_days {
+            let _ = self.writer.try_send((String::new(), None));
+        }
+    }
+    fn reader(&self) -> rusqlite::Result<Connection> {
+        Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    }
+
+    pub fn recent(&self) -> anyhow::Result<History> {
+        let db = self.reader()?;
+        let end = chrono::Utc::now().timestamp_millis();
+        let mut history = History {
+            archive: Some(self.clone()),
+            ..Default::default()
+        };
+        for point in query(&db, &self.source, end - DAY, end)? {
+            history.push(point)
+        }
+        Ok(history)
+    }
+    pub fn page(&self, request: Page) -> anyhow::Result<serde_json::Value> {
+        let db = self.reader()?;
+        let sources = db
+            .prepare("SELECT DISTINCT source FROM samples")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let name = request.source.unwrap_or_else(|| self.source.clone());
+        let now = chrono::Utc::now().timestamp_millis();
+        let end = request.end.unwrap_or(now).clamp(0, now);
+        let start = end - DAY / 4;
+        let older: Option<i64> = db.query_row(
+            "SELECT max(at) FROM samples WHERE source=?1 AND at<?2",
+            params![name, start],
+            |r| r.get(0),
+        )?;
+        let newer: Option<i64> = db.query_row(
+            "SELECT min(at) FROM samples WHERE source=?1 AND at>?2",
+            params![name, end],
+            |r| r.get(0),
+        )?;
+        Ok(
+            serde_json::json!({"history":query(&db,&name,start,end)?,"start":start,"end":end,"older":older,"newer":newer.map(|at|(at+DAY/4).min(now)),"source":name,"sources":sources}),
+        )
+    }
+}
+fn query(db: &Connection, name: &str, start: i64, end: i64) -> anyhow::Result<Vec<Point>> {
+    // One preceding sample distinguishes a continuing outage from a new event.
+    let mut stmt=db.prepare("SELECT point FROM samples WHERE source=?1 AND at BETWEEN COALESCE((SELECT max(at) FROM samples WHERE source=?1 AND at<?2),?2) AND ?3 ORDER BY at")?;
+    let mut rows = stmt.query(params![name, start, end])?;
+    let mut points = vec![];
+    while let Some(row) = rows.next()? {
+        points.push(serde_json::from_str(&row.get::<_, String>(0)?)?)
+    }
+    Ok(points)
+}
+
+#[derive(Deserialize)]
+pub struct Page {
+    pub end: Option<i64>,
+    pub source: Option<String>,
+}
+
+impl History {
+    pub fn resume(&mut self, update: Option<i64>) {
+        self.update = update;
+    }
 }

@@ -5,17 +5,22 @@ param(
     [ValidateRange(1, 65535)][int]$Port = 8080
 )
 $ErrorActionPreference = 'Stop'
-if (!$Binary) { $Binary = Join-Path $PSScriptRoot '..\target\release\windows-nut-client.exe' }
+if (!$Binary) { $Binary = Join-Path $PSScriptRoot '..\target\release\wnc.exe' }
 $name = 'WindowsNUTMonitor'
 $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
-$exe = Join-Path $dir 'windows-nut-client.exe'
-if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "$name already exists" }
+$exe = Join-Path $dir 'wnc.exe'
+if ((Get-Service -Name $name -ErrorAction SilentlyContinue) -or (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) { throw "$name already exists" }
 if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "Missing executable: $Binary" }
 
+if (!$PSBoundParameters.ContainsKey('Port') -and $env:WNC_PORT) {
+    $Port = [int]$env:WNC_PORT
+}
 $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
 try {
-    $probe.ExclusiveAddressUse = $true
-    $probe.Start()
+    if ($PSBoundParameters.ContainsKey('Port') -or !$env:WNC_PORT) {
+        $probe.ExclusiveAddressUse = $true
+        $probe.Start()
+    }
 } catch {
     throw "Cannot bind 127.0.0.1:$Port. Select another -Port."
 } finally {
@@ -24,41 +29,37 @@ try {
 
 # Use a fresh folder under Program Files. Protect it before the first token is written.
 New-Item -ItemType Directory -Path $dir | Out-Null
-$task = $null
+$service = $null
 try {
     & "$env:SystemRoot\System32\icacls.exe" $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
     if ($LASTEXITCODE) { throw 'Cannot protect monitor directory' }
     Copy-Item -LiteralPath $Binary -Destination $exe
-    $action = New-ScheduledTaskAction -Execute $exe -Argument "--port $Port" -WorkingDirectory $dir
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 255 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
-    $task = Register-ScheduledTask -TaskName $name -User SYSTEM -RunLevel Highest -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $settings
-    Start-ScheduledTask -TaskName $name
-    # Verify the listener belongs to our executable. Never send a token to a port under test.
-    $base = "http://127.0.0.1:$Port"
+    if (!$PSBoundParameters.ContainsKey('Port')) {
+        $serviceArgs = '--service'
+    } else {
+        $serviceArgs = "--service --port $Port"
+    }
+    $service = New-Service -Name $name -BinaryPathName ('"{0}" {1}' -f $exe,$serviceArgs) -StartupType Automatic
+    & "$env:SystemRoot\System32\sc.exe" failure $name reset= 86400 actions= restart/5000/restart/15000/restart/60000
+    if ($LASTEXITCODE) { throw 'Cannot configure service recovery' }
+    Start-Service -Name $name
+    # Inspect the service PID. Never send a credential to a port under test.
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
         Start-Sleep -Milliseconds 500
-        $socket = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-        if (!$socket) { continue }
-        $owner = Get-Process -Id $socket.OwningProcess -ErrorAction SilentlyContinue
-        if ($owner.Path -ne $exe) { throw "Another process owns port $Port" }
-        try {
-            $sample = Invoke-RestMethod "$base/api/power" -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 2
-            if ($sample.power) {
-                Write-Host "Started $name at $base/. Read $dir\.env as administrator unless using a system token."
-                return
-            }
-        } catch { continue }
+        $instance = Get-CimInstance Win32_Service -Filter "Name='$name'"
+        if (!$instance.ProcessId) { continue }
+        $socket = Get-NetTCPConnection -OwningProcess $instance.ProcessId -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($socket) {
+            Write-Host "Started $name on $($socket.LocalAddress) port $($socket.LocalPort). Read $dir\.env as administrator unless using a system token."
+            return
+        }
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Monitor did not start on port $Port. Check task history and system environment variables."
+    throw "Monitor did not start on port $Port. Check monitor.log and system environment variables."
 } catch {
-    if ($task) {
-        $task | Stop-ScheduledTask -ErrorAction Continue
-        $task | Unregister-ScheduledTask -Confirm:$false -ErrorAction Continue
-        # Task Scheduler can return before the executable has released its files.
-        Get-Process -Name 'windows-nut-client' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -eq $exe } |
-            Wait-Process -Timeout 10 -ErrorAction Continue
+    if ($service) {
+        Stop-Service -Name $name -ErrorAction Continue
+        & "$env:SystemRoot\System32\sc.exe" delete $name
     }
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue
     throw

@@ -34,7 +34,7 @@ function historyWindow(history, start, end, currentPower) {
   return { points, events: events.reverse(), intervals: intervals.filter((i) => i.end >= start) };
 }
 
-function chart(points, intervals, start, end, width, time) {
+function chart(points, intervals, start, end, width, time, fill = "fill") {
   const w = Math.max(250, width),
     h = 230,
     left = 50,
@@ -44,7 +44,7 @@ function chart(points, intervals, start, end, width, time) {
   const x = (at) => left + ((right - left) * (at - start)) / (end - start);
   const y = (value) => bottom - ((bottom - 20) * value) / max;
   let svg = `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Battery charge and UPS load from ${time(start)} to ${time(end)}">
-    <defs><linearGradient id="fill" x2="0" y2="1"><stop stop-color="var(--line)" stop-opacity=".15"/><stop offset="1" stop-color="var(--line)" stop-opacity="0"/></linearGradient></defs>`;
+    <defs><linearGradient id="${fill}" x2="0" y2="1"><stop stop-color="var(--line)" stop-opacity=".15"/><stop offset="1" stop-color="var(--line)" stop-opacity="0"/></linearGradient></defs>`;
   for (let i = 0; i <= 4; i++) {
     const value = (max * i) / 4;
     svg += `<path d="M${left} ${y(value)}H${right}" stroke="var(--border)" stroke-dasharray="4 4"/>
@@ -54,6 +54,11 @@ function chart(points, intervals, start, end, width, time) {
   for (let i = 0; i <= ticks; i++) {
     const at = start + ((end - start) * i) / ticks;
     svg += `<text text-anchor="middle" x="${x(at)}" y="${h - 4}">${time(at)}</text>`;
+  }
+  for (const p of points) {
+    if (p.update == null) continue;
+    const from = x(Math.max(start, p.update));
+    svg += `<rect x="${from}" y="14" width="${Math.max(4,x(p.at)-from)}" height="${bottom-14}" fill="#7164cf" fill-opacity=".35"><title>Update · ${time(p.update)} – ${time(p.at)}</title></rect>`;
   }
   for (const interval of intervals) {
     const from = x(Math.max(start, interval.start));
@@ -67,7 +72,7 @@ function chart(points, intervals, start, end, width, time) {
     function finish() {
       if (!path) return;
       if (!path.includes("L")) path += "l0.01,0";
-      if (key === "battery") svg += `<path d="${path}V${bottom}H${first}Z" fill="url(#fill)"/>`;
+      if (key === "battery") svg += `<path d="${path}V${bottom}H${first}Z" fill="url(#${fill})"/>`;
       svg += `<path d="${path}" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" ${key === "load" ? 'stroke-dasharray="6 4"' : ""}/>`;
       path = "";
     }
@@ -94,7 +99,7 @@ function renderHistory(data) {
   const end = data.generated_at_ms,
     start = end - minutes * 60000;
   const { points, events, intervals } = historyWindow(data.history, start, end, data.state.power);
-  for (const m of [15, 60, 360, 1440]) $("range" + m).setAttribute("aria-pressed", m === minutes);
+  for (const m of [15, 60, 360, 720, 1440]) $("range" + m).setAttribute("aria-pressed", m === minutes);
   const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
   const day = formatter({ dateStyle: "medium" }).format;
   const clock = formatter(clockOptions).format;
@@ -112,14 +117,68 @@ function renderHistory(data) {
     })
     .join("");
   $("dates").textContent = events.length && !multipleDays ? day(events[0].at) : "";
-  $("events").innerHTML =
-    events
-      .slice(0, 100)
-      .map((e) => {
+  const daily = historyWindow(data.history, end - 86400000, end, data.state.power).events;
+  $("events").innerHTML = eventRows(events.slice(0, 100), daily.length, multipleDays);
+}
+
+function eventRows(events, count, multipleDays) {
+  const day = formatter({ dateStyle: "medium" }).format;
+  const clock = formatter(clockOptions).format;
+  const icon = (name) => `<svg aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`;
+  return events.map((e, index) => {
         const name = e.restored ? "Power restored" : labels[e.power];
         return `<div class="entry"><span class="square ${e.power === "online" ? "" : "alert"}">${icon(e.power === "online" ? "plug-zap" : "battery-medium")}</span>
-      <div><b>${name}</b><time>${multipleDays ? day(e.at) + " · " : ""}${clock(e.at)}</time></div>
+      <div><span class="ordinal">#${count-index}</span><b>${name}</b><time>${multipleDays ? day(e.at) + " · " : ""}${clock(e.at)}</time></div>
       <span class="change">${icon("battery-full")}${e.battery == null ? "—" : e.battery + "%"}</span></div>`;
       })
       .join("") || '<p class="empty">No power events in this range</p>';
+}
+
+let archiveRequest = 0;
+async function loadArchive(end, source) {
+  const current = session, request = ++archiveRequest;
+  let query = end == null ? "" : "end=" + end;
+  if (source) query += (query ? "&" : "") + "source=" + encodeURIComponent(source);
+  const active = () => current === session && request === archiveRequest && page === "archive";
+  try {
+    const data = await api("history" + (query ? "?" + query : ""));
+    if (!active()) return;
+    $("notice").textContent = "";
+    const filter = $("sourceFilter");
+    filter.replaceChildren();
+    for (const name of new Set([data.source, ...data.sources])) filter.add(new Option(name, name));
+    filter.value = data.source;
+    filter.onchange = () => loadArchive(null, filter.value);
+    for (const key of ["older", "newer", "latest"]) {
+      $(key).disabled = key !== "latest" && data[key] == null;
+      $(key).onclick = () => loadArchive(data[key], data.source);
+    }
+    $("jump").onchange = () => {
+      if ($("jump").value) loadArchive(Date.parse($("jump").value) + 86400000 - 1, data.source);
+    };
+    const { points, events, intervals } = historyWindow(data.history, data.start, data.end);
+    const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
+    $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
+    $("archivePlot").innerHTML = points.length
+      ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
+      : '<p class="empty">No readings in this range</p>';
+    $("eventCount").textContent = events.length + " in this range";
+    $("archiveEvents").innerHTML = eventRows(events, events.length, true);
+    points.reverse();
+    const date = formatter({dateStyle:"medium",timeStyle:"medium"}).format;
+    const percent = (value) => value == null ? "—" : value + "%";
+    function rows(offset) {
+      $("readings").innerHTML = points.slice(offset, offset+100).map((p) =>
+        `<tr><td>${date(p.at)}</td><td>${labels[p.power]}</td><td>${percent(p.battery)}</td><td>${percent(p.load)}</td></tr>`
+      ).join("");
+      $("rowCount").textContent = (points.length ? offset + 1 : 0) + "–" + Math.min(offset+100,points.length) + " of " + points.length;
+      $("previousRows").disabled = offset === 0;
+      $("nextRows").disabled = offset + 100 >= points.length;
+      $("previousRows").onclick = () => rows(offset - 100);
+      $("nextRows").onclick = () => rows(offset + 100);
+    }
+    rows(0);
+  } catch (error) {
+    if (active()) $("notice").textContent = error.message;
+  }
 }
