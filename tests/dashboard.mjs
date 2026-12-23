@@ -494,3 +494,20 @@ test("History date navigation follows the selected zone through daylight saving 
     assert.equal(new Date(end(day,format)).toISOString(), expected);
   }
 });
+
+test("password setup counts Unicode characters consistently", async () => {
+  const {ui,replies} = dashboard();
+  await new Promise(resolve => setImmediate(resolve));
+  ui.forgot.onclick();
+  ui.token.value = "🔋".repeat(11);
+  await ui.login.onsubmit(submit);
+  assert.match(ui.error.textContent, /12–256/);
+  ui.token.value = "🔋".repeat(257);
+  await ui.login.onsubmit(submit);
+  assert.match(ui.error.textContent, /12–256/);
+  ui.token.value = "🔋".repeat(12);
+  replies.push(dry);
+  await ui.login.onsubmit(submit);
+  assert.equal(ui.dashboard.hidden, false);
+  assert.equal(ui.error.textContent, "");
+});

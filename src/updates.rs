@@ -452,19 +452,23 @@ fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Re
 fn changed_environment_cancels_the_update() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.yaml");
-    let raw = include_str!("../config.example.yaml");
-    std::fs::write(&path, raw).unwrap();
+    // The monitor always keeps a normalized copy of YAML read from disk.
+    // Exercise Windows line endings even on a Unix checkout.
+    let example = crate::config::normalize(include_str!("../config.example.yaml"));
+    std::fs::write(&path, example.replace('\n', "\r\n")).unwrap();
+    let raw = crate::config::read(&path).unwrap();
+    assert_eq!(raw, example);
     let env = dir.path().join(".env");
     let token = "a".repeat(64);
     std::fs::write(&env, format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=127.0.0.1")).unwrap();
     let secrets = crate::config::Secrets::load(dir.path(), false).unwrap();
-    verify_inputs(&path, raw, &secrets).unwrap();
+    verify_inputs(&path, &raw, &secrets).unwrap();
     std::fs::write(
         &env,
         format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=invalid\nEXTRA=changed"),
     )
     .unwrap();
-    assert!(verify_inputs(&path, raw, &secrets).is_err());
+    assert!(verify_inputs(&path, &raw, &secrets).is_err());
 }
 
 struct Prepared {
@@ -481,9 +485,17 @@ impl Prepared {
         live: &std::sync::Mutex<crate::Live>,
         config: &crate::Config,
     ) -> Result<()> {
+        let (sequence, ack) = {
+            let state = live.lock().unwrap();
+            ensure!(
+                safe_to_restart(&state, config),
+                "Update deferred. Try again on mains power."
+            );
+            state.history.checkpoint()?
+        };
         ensure!(
-            safe_to_restart(&live.lock().unwrap(), config),
-            "Update deferred. Try again on mains power."
+            ack.recv_timeout(Duration::from_secs(3)).unwrap_or(false),
+            "Update deferred. Waiting for history to be saved."
         );
         ensure!(self.child.try_wait()?.is_none(), "Update helper stopped");
         let marker = path.with_added_extension("update");
@@ -503,7 +515,7 @@ impl Prepared {
                 "Update deferred. Try again on mains power."
             );
             ensure!(
-                !state.history.recorded_after(start),
+                state.history.unchanged_since(sequence) && !state.history.recorded_after(start),
                 "A newer reading arrived during handoff. Retry the update."
             );
             pipe.write_all(&start.to_le_bytes())?;

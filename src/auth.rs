@@ -117,13 +117,13 @@ pub async fn login(State(app): State<Shared>, Json(input): Json<Login>) -> Reply
             }
             recovery = Some(raw);
         }
-        if !(12..=256).contains(&input.password.len()) {
+        if !(12..=256).contains(&input.password.chars().count()) {
             return Err((
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Use a password of 12–256 bytes.".into(),
+                "Use a password of 12–256 characters.".into(),
             ));
         }
-    } else if old.is_none() || input.password.len() > 256 {
+    } else if old.is_none() || input.password.chars().count() > 256 {
         return Err(invalid());
     }
     drop(server);

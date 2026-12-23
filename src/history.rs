@@ -31,9 +31,27 @@ pub struct History {
     points: VecDeque<Point>,
     latest: Option<Point>,
     archive: Option<Archive>,
+    sequence: u64,
 }
 
 impl History {
+    // Enqueue under the poller's lock but wait for the writer only after
+    // releasing it. The sequence catches polls racing the acknowledgement.
+    pub fn checkpoint(&self) -> anyhow::Result<(u64, mpsc::Receiver<bool>)> {
+        let (tx, rx) = mpsc::channel();
+        let archive = self
+            .archive
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No history writer"))?;
+        anyhow::ensure!(
+            !archive.dropped && archive.writer.try_send(Job::Flush(tx)).is_ok(),
+            "History queue unavailable"
+        );
+        Ok((self.sequence, rx))
+    }
+    pub fn unchanged_since(&self, sequence: u64) -> bool {
+        self.sequence == sequence
+    }
     pub fn recorded_after(&self, start: i64) -> bool {
         self.latest
             .as_ref()
@@ -44,6 +62,7 @@ impl History {
         self.archive = None;
     }
     pub fn record(&mut self, at: i64, sample: &Sample, poll_seconds: u64) {
+        self.sequence = self.sequence.wrapping_add(1);
         let previous = self.latest.as_ref().or(self.points.back());
         let gap = previous.map_or(self.archive.is_some(), |p| {
             at - p.at > (poll_seconds as i64 + 8) * 1000
@@ -165,10 +184,16 @@ struct Write {
     prior: Option<Prior>,
 }
 
+enum Job {
+    Sample(String, Write),
+    Prune,
+    Flush(mpsc::Sender<bool>),
+}
+
 #[derive(Clone)]
 pub struct Archive {
     path: PathBuf,
-    writer: SyncSender<(String, Option<Write>)>,
+    writer: SyncSender<Job>,
     prior: Prior,
     source: String,
     days: Arc<AtomicU32>,
@@ -245,7 +270,7 @@ impl Archive {
         };
         let healthy = Arc::new(AtomicBool::new(false));
         let health = healthy.clone();
-        let (writer, rx) = mpsc::sync_channel::<(String, Option<Write>)>(256);
+        let (writer, rx) = mpsc::sync_channel::<Job>(256);
         let days = Arc::new(AtomicU32::new(config.history_days));
         let retention = days.clone();
         let dir = path.parent().unwrap().to_owned();
@@ -260,16 +285,21 @@ impl Archive {
                 let mut missing = std::collections::HashSet::new();
                 let mut pending = VecDeque::new();
                 let mut reported_failure = false;
-                for (source, item) in rx {
-                    let prune = item.is_none();
-                    if let Some(mut entry) = item {
-                        // Keep the first post-update poll and every transition
-                        // during brief storage outages. Never block the poller.
-                        if pending.len() < 256 {
-                            entry.point.gap |= missing.remove(&source);
-                            pending.push_back((source, entry));
-                        } else {
-                            missing.insert(source);
+                for job in rx {
+                    let prune = matches!(job, Job::Prune);
+                    let mut ack = None;
+                    match job {
+                        Job::Flush(tx) => ack = Some(tx),
+                        Job::Prune => {}
+                        Job::Sample(source, mut entry) => {
+                            // Keep the first post-update poll and every transition
+                            // during brief storage outages. Never block the poller.
+                            if pending.len() < 256 {
+                                entry.point.gap |= missing.remove(&source);
+                                pending.push_back((source, entry));
+                            } else {
+                                missing.insert(source);
+                            }
                         }
                     }
                     if connection.is_none() {
@@ -350,6 +380,9 @@ impl Archive {
                             break;
                         }
                     }
+                    if let Some(tx) = ack {
+                        let _ = tx.send(pending.is_empty() && !pending_marker);
+                    }
                 }
             })?;
         Ok(Self {
@@ -371,12 +404,12 @@ impl Archive {
         point.gap |= std::mem::take(&mut self.dropped);
         if self
             .writer
-            .try_send((
+            .try_send(Job::Sample(
                 self.source.clone(),
-                Some(Write {
+                Write {
                     point,
                     prior: self.prior.get().is_none().then(|| self.prior.clone()),
-                }),
+                },
             ))
             .is_err()
         {
@@ -391,7 +424,7 @@ impl Archive {
             self.prior = Arc::default();
         }
         if self.days.swap(config.history_days, Ordering::Relaxed) != config.history_days {
-            let _ = self.writer.try_send((String::new(), None));
+            let _ = self.writer.try_send(Job::Prune);
         }
     }
     fn reader(&self) -> rusqlite::Result<Connection> {
@@ -619,9 +652,29 @@ fn preserve_update_end_and_power_transitions_across_failed_inserts() {
         5,
     );
     wait(false);
+    let (sequence, blocked) = history.checkpoint().unwrap();
+    assert!(
+        !blocked
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap()
+    );
     assert!(marker.exists());
     db.execute_batch("DROP TRIGGER test_failure;").unwrap();
+    let (_, flushed) = history.checkpoint().unwrap();
+    assert!(
+        flushed
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap()
+    );
+    assert!(history.unchanged_since(sequence));
     history.record(now, &Sample::default(), 5);
+    assert!(!history.unchanged_since(sequence));
+    let (_, flushed) = history.checkpoint().unwrap();
+    assert!(
+        flushed
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap()
+    );
     wait(true);
     let points = archive.recent().unwrap().snapshot();
     assert_eq!(points.len(), 3);

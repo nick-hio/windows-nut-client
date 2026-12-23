@@ -182,6 +182,8 @@ $("login").onsubmit = async (event) => {
   event.preventDefault();
   const current = ++session;
   try {
+    const length = Array.from($("token").value).length;
+    if (!$("codeRow").hidden && (length < 12 || length > 256)) throw Error("Use a password of 12–256 characters.");
     const result = await api("login", {
       password: $("token").value,
       code: $("codeRow").hidden ? undefined : $("code").value,
@@ -220,7 +222,7 @@ let setupNeeded = false;
 function loginMode(reset) {
   const setting = reset || setupNeeded;
   $("loginTitle").textContent = reset ? "Reset password" : setting ? "Create password" : "Sign in";
-  $("passwordLabel").textContent = setting ? "New password (12+ characters)" : "Password";
+  $("passwordLabel").textContent = setting ? "New password (12–256 characters)" : "Password";
   $("token").autocomplete = setting ? "new-password" : "current-password";
   $("token").minLength = setting ? 12 : 1;
   $("codeRow").hidden = !setting;

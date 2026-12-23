@@ -40,7 +40,7 @@ On first launch, the monitor creates `config.yaml` beside the running executable
 If NUT requires a login, add `NUT_USERNAME` and `NUT_PASSWORD` to `.env` and restart the monitor. Use a trusted network or tunnel. NUT credentials travel in plain text.
 
 1. Open the [local dashboard](http://127.0.0.1:8080/). Use your chosen port if you changed it.
-2. Paste the value after `WNC_ADMIN_TOKEN=` into **Setup token**. Create a password of at least 12 characters. Select **Open dashboard**.
+2. Paste the value after `WNC_ADMIN_TOKEN=` into **Setup token**. Create a password of 12 to 256 characters. Select **Open dashboard**.
 3. Open **Configuration**. Enter the **NUT server** address and **UPS name**.
 4. Check the port (default `3493`) and poll interval (default 5 seconds). Turn on **Authentication** if required.
 5. Select **Test connection**. This reads the UPS once with the proposed settings. It leaves the saved configuration and running monitor unchanged.
@@ -182,7 +182,7 @@ Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Rest
 
 Windows x64 builds check GitHub at startup and every six hours. In **Preferences**, select **Check for updates** or **Install now**. Automatic installation defaults to off. Enable it and save a weekday and time in the monitor PC’s local time zone. The monitor must be running during that minute.
 
-Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and validates the configuration with the staged binary. Installation requires fresh mains power and an idle shutdown policy. If power is unavailable, a scheduled install retries for up to an hour. Editing the configuration or restarting cancels that pending install. Manual installs can be retried on mains power. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
+Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and validates the configuration with the staged binary. Installation requires fresh mains power, an idle shutdown policy and confirmation that queued readings were saved. If the history database stays unavailable, WNC keeps monitoring and defers installation. If power is unavailable, a scheduled install retries for up to an hour. Editing the configuration or restarting cancels that pending install. Manual installs can be retried on mains power. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
 
 Use a private, writable directory with one monitor per executable. If startup fails, the helper tries to restore the previous binary. Automatic installation skips that release after rollback. You can retry manually after WNC has saved the previous update gap in SQLite. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
 
