@@ -184,6 +184,14 @@ impl Edit {
             _ => return Err(invalid("Provide a configuration".into())),
         };
         let config = config::parse(&raw, secrets).map_err(|e| invalid(e.to_string()))?;
+        if config
+            .shutdown
+            .reason
+            .as_ref()
+            .is_some_and(|r| !reasons::choices().contains_key(r))
+        {
+            return Err(invalid("Unsupported shutdown reason".into()));
+        }
         Ok((raw, config))
     }
 }
@@ -261,7 +269,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
             server
                 .archive
                 .as_ref()
-                .and_then(|a| a.recent().ok())
+                .map(history::Archive::restore)
                 .unwrap_or_default()
         };
         server.raw = raw;
@@ -475,7 +483,21 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     }
     let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
     let secrets = Arc::new(Secrets::load(dir, !args.check)?);
-    let config = Arc::new(config::parse(&raw, &secrets)?);
+    let mut config = config::parse(&raw, &secrets)?;
+    if config
+        .shutdown
+        .reason
+        .as_ref()
+        .is_some_and(|r| !reasons::choices().contains_key(r))
+    {
+        if args.check {
+            eprintln!("Unknown shutdown reason. Will use the Windows default.");
+        } else {
+            log::record(dir, "Unknown shutdown reason. Using Windows default.");
+        }
+        config.shutdown.reason = None;
+    }
+    let config = Arc::new(config);
     let host = match secrets.get("WNC_HOST") {
         "" => "127.0.0.1",
         ip => ip,
@@ -502,7 +524,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         .ok();
     let mut history = archive
         .as_ref()
-        .and_then(|a| a.recent().ok())
+        .map(history::Archive::restore)
         .unwrap_or_default();
     let marker = path.with_added_extension("update");
     history.resume(
@@ -524,7 +546,28 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         hooks,
         updates: updates::State::new(restart),
     }));
-    let _ = fs::remove_file(marker);
+    if marker.exists() {
+        // Acknowledge only after the new monitor has completed a poll. NUT
+        // may be offline, so even an unsuccessful read counts as running.
+        let monitor = server.clone();
+        tokio::spawn(async move {
+            loop {
+                if monitor
+                    .lock()
+                    .await
+                    .live
+                    .lock()
+                    .unwrap()
+                    .history
+                    .has_polled()
+                {
+                    let _ = fs::remove_file(marker);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        });
+    }
     updates::start(server.clone());
     let app = router(server, host);
     let listening = async {
@@ -556,7 +599,14 @@ async fn listen(
     let listener = loop {
         match TcpListener::bind((host, port)).await {
             Ok(listener) => break listener,
-            Err(err) if fallback && port != 0 && err.kind() == std::io::ErrorKind::AddrInUse => {
+            Err(err)
+                if fallback
+                    && port != 0
+                    && matches!(
+                        err.kind(),
+                        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+                    ) =>
+            {
                 log::record(
                     dir,
                     format_args!("Port {port} occupied. Selecting a free port."),

@@ -19,6 +19,8 @@ $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 try {
     $service = Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'"
     if ($service.State -ne 'Running' -or $service.StartMode -ne 'Auto' -or $service.StartName -ne 'LocalSystem') { throw 'Unexpected service state' }
+    $key = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WindowsNUTMonitor'
+    if (!$key.FailureActionsOnNonCrashFailures) { throw 'No startup failure recovery' }
     Restart-Service WindowsNUTMonitor
     $tokenFile = Join-Path $dir '.env'
     for ($i=0; $i -lt 30 -and !(Test-Path $tokenFile); $i++) { Start-Sleep 1 }
@@ -40,6 +42,21 @@ try {
     if ($prefs.desktop) { throw 'Unexpected interactive controller for SYSTEM task' }
     if (!$status.dry_run -or $status.machines) { throw 'Unsafe defaults' }
     if ((Invoke-WebRequest $base -UseBasicParsing).Content -notmatch 'Windows NUT Client') { throw 'Missing dashboard' }
+    # Exercise the helper against the real SCM with a valid and an invalid candidate.
+    foreach ($rollback in $false,$true) {
+        Stop-Service WindowsNUTMonitor
+        $previous = Join-Path $dir 'wnc.previous.exe'
+        $exe = Join-Path $dir 'wnc.exe'
+        Copy-Item -LiteralPath $exe -Destination $previous -Force
+        if ($rollback) { Set-Content $exe 'invalid binary' }
+        $marker = Join-Path $dir 'config.yaml.update'
+        [IO.File]::WriteAllText($marker, [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+        $helper = Start-Process $previous -ArgumentList '--finish-update --service' -PassThru
+        if (!$helper.WaitForExit(60000) -or $helper.ExitCode) { throw 'Service update helper failed' }
+        if ((Test-Path $marker) -or (Get-Service WindowsNUTMonitor).Status -ne 'Running') { throw 'Service failed to resume' }
+        $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
+        if (!$status.dry_run) { throw 'Update changed shutdown policy' }
+    }
 } finally {
     Stop-Service WindowsNUTMonitor
     sc.exe delete WindowsNUTMonitor

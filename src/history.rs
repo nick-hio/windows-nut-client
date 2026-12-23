@@ -78,9 +78,13 @@ impl History {
         } else {
             self.latest = Some(point);
         }
-        while self.points.len() >= LIMIT || self.points.front().is_some_and(|p| at - p.at > DAY) {
+        while self.points.len() >= LIMIT || self.points.get(1).is_some_and(|p| at - p.at > DAY) {
             self.points.pop_front();
         }
+    }
+
+    pub fn has_polled(&self) -> bool {
+        self.update.is_none()
     }
 
     pub fn snapshot(&self) -> Vec<Point> {
@@ -114,7 +118,7 @@ fn retains_transitions_and_latest_but_bounds_history() {
     }
     assert!(history.snapshot().len() <= LIMIT);
     history.record(DAY * 2, &sample, 1);
-    assert_eq!(history.snapshot().len(), 1);
+    assert_eq!(history.snapshot().len(), 2); // include one pre-window reading
     history.record(0, &sample, 1);
     assert_eq!(history.snapshot()[0].at, 0);
 }
@@ -201,7 +205,20 @@ impl Archive {
         Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
     }
 
-    pub fn recent(&self) -> anyhow::Result<History> {
+    pub fn restore(&self) -> History {
+        self.recent().unwrap_or_else(|e| {
+            crate::log::record(
+                self.path.parent().unwrap(),
+                format_args!("Cannot restore history: {e}"),
+            );
+            History {
+                archive: Some(self.clone()),
+                ..Default::default()
+            }
+        })
+    }
+
+    fn recent(&self) -> anyhow::Result<History> {
         let db = self.reader()?;
         let end = chrono::Utc::now().timestamp_millis();
         let mut history = History {
@@ -244,7 +261,11 @@ fn query(db: &Connection, name: &str, start: i64, end: i64) -> anyhow::Result<Ve
     let mut rows = stmt.query(params![name, start, end])?;
     let mut points = vec![];
     while let Some(row) = rows.next()? {
-        points.push(serde_json::from_str(&row.get::<_, String>(0)?)?)
+        if let Ok(point) = serde_json::from_str(&row.get::<_, String>(0)?) {
+            points.push(point);
+        } else if let Some(path) = db.path().and_then(|s| Path::new(s).parent()) {
+            crate::log::record(path, "Skipping malformed history row");
+        }
     }
     Ok(points)
 }
@@ -310,4 +331,39 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     archive.configure(&config);
     count(1);
     assert!(archive.recent().unwrap().snapshot().is_empty());
+}
+
+#[test]
+fn restore_failure_preserves_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    let config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    let archive = Archive::open(&path, &config).unwrap();
+    let db = Connection::open(&archive.path).unwrap();
+    db.execute(
+        "INSERT INTO samples VALUES (?1,1,'invalid')",
+        [&archive.source],
+    )
+    .unwrap();
+    let mut unavailable = archive.clone();
+    unavailable.path = dir.path().join("missing.sqlite3");
+    let mut history = unavailable.restore();
+    history.record(chrono::Utc::now().timestamp_millis(), &Sample::default(), 5);
+    for _ in 0..100 {
+        if db
+            .query_row("SELECT count(*) FROM samples WHERE at>1", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+            == 1
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("No readings persisted after a failed restore");
 }

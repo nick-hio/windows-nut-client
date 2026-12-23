@@ -263,23 +263,30 @@ fn command(system: &Path, force: bool, reason: Option<&str>) -> Command {
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(7);
 
 #[cfg(not(feature = "test-recorder"))]
-async fn dispatch(rules: &Shutdown, _dir: &Path) -> Result<(), String> {
+async fn dispatch(rules: &Shutdown, dir: &Path) -> Result<(), String> {
     use std::process::Stdio;
     let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
-    let mut cmd = command(
-        &PathBuf::from(root).join("System32"),
-        rules.force,
-        rules.reason.as_deref(),
-    );
-    cmd.kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let status = cmd.status().await.map_err(|err| err.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(status.to_string())
+    let system = PathBuf::from(root).join("System32");
+    let mut reason = rules.reason.as_deref();
+    loop {
+        let status = command(&system, rules.force, reason)
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .map_err(|e| e.to_string())?;
+        if status.success() {
+            return Ok(());
+        }
+        if reason.take().is_none() {
+            return Err(status.to_string());
+        }
+        log::record(
+            dir,
+            "Shutdown with reason failed. Retrying with Windows default.",
+        );
     }
 }
 
@@ -533,7 +540,11 @@ impl Rule {
             state.shutdown_error = None;
         }
         let mut decision = self.evaluate(&config.shutdown, &sample, now);
-        state.qualifies = decision.action == Action::Shutdown;
+        // A failed poll during a before hook cannot retract a fresh
+        // confirmed request. A newer valid poll can, including calibration.
+        if !running || sample.power != Power::Unknown {
+            state.qualifies = decision.action == Action::Shutdown;
+        }
         let request = Request {
             level: Urgency::from(sample.power),
             acquired,

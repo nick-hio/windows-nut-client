@@ -116,9 +116,11 @@ async fn runs_only_matching_local_commands() {
     std::fs::write(&file, "- event: online\n  program: relative.exe").unwrap();
     assert!(Hooks::load(dir.path()).is_err());
     #[cfg(windows)]
+    std::fs::write(dir.path().join("fixture.cmd"), "@echo ok>hook.txt\r\n").unwrap();
+    #[cfg(windows)]
     let (program, args) = (
         std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"),
-        "['/d', '/c', 'echo ok > hook.txt']",
+        "['/d', '/c', 'fixture.cmd']",
     );
     #[cfg(not(windows))]
     let (program, args) = (

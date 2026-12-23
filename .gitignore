@@ -24,3 +24,4 @@ monitor.log.old
 *.yaml.reset
 *.yaml.update
 hooks.yaml
+*.yaml.last-update

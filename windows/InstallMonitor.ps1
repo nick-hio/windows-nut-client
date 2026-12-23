@@ -42,6 +42,8 @@ try {
     $service = New-Service -Name $name -BinaryPathName ('"{0}" {1}' -f $exe,$serviceArgs) -StartupType Automatic
     & "$env:SystemRoot\System32\sc.exe" failure $name reset= 86400 actions= restart/5000/restart/15000/restart/60000
     if ($LASTEXITCODE) { throw 'Cannot configure service recovery' }
+    & "$env:SystemRoot\System32\sc.exe" failureflag $name 1
+    if ($LASTEXITCODE) { throw 'Cannot configure recovery on service errors' }
     Start-Service -Name $name
     # Inspect the service PID. Never send a credential to a port under test.
     $deadline = [DateTime]::UtcNow.AddSeconds(30)

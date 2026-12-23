@@ -182,7 +182,7 @@ Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Rest
 
 Windows x64 builds check GitHub at startup and every six hours. In **Preferences**, select **Check for updates** or **Install now**. Automatic installation defaults to off. Enable it and save a weekday and time in the monitor PC’s local time zone. The monitor must be running during that minute.
 
-Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and validates the configuration with the staged binary. Installation requires fresh mains power and an idle shutdown policy. If deferred, try again manually or wait for the next scheduled window. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
+Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and validates the configuration with the staged binary. Installation requires fresh mains power and an idle shutdown policy. If power is unavailable, a scheduled install retries for up to an hour. Editing the configuration or restarting cancels that pending install. Manual installs can be retried on mains power. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
 
 Use a private, writable directory with one monitor per executable. If startup fails, the helper tries to restore the previous binary. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
 
@@ -213,4 +213,4 @@ The integration test uses a simulated UPS. The `test-recorder` build requires `-
 
 To test the window and tray, sign in to Windows with Explorer running. Run `.\tests\desktop.ps1 .\target\release\wnc.exe`. It uses an isolated dry-run configuration.
 
-Open pull requests against `dev`. Windows CI checks pull requests and pushes to `dev` and `main`. It also tests the Windows service and runtime linkage. Only pushes to `main` publish the installation package.
+Open pull requests against `dev`. Windows CI checks pull requests and pushes to `dev` and `main`. CI also checks the Windows service, update helper and runtime linkage. A merged promotion PR from `dev` into `main` publishes the tested executable, installation bundle and checksums as `v0.2.<workflow run number>`. Merging into `dev` does not publish a release.

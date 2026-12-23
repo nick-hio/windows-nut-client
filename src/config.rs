@@ -185,12 +185,6 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
         "Use day 0–6 and HH:MM for updates"
     );
     let rules = &config.shutdown;
-    if let Some(reason) = &rules.reason {
-        ensure!(
-            crate::reasons::choices().contains_key(reason),
-            "Unsupported shutdown reason"
-        );
-    }
     ensure!(
         rules.battery_below.unwrap_or(0) <= 100
             && rules.delay_seconds <= 604800

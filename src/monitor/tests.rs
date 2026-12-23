@@ -1213,3 +1213,50 @@ fn all_five_poll_combinations_respect_shared_and_independent_delays() {
         );
     }
 }
+
+#[tokio::test]
+async fn before_hook_preserves_fresh_fsd_across_contact_loss_but_respects_calibration() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    let exe = std::env::current_exe().unwrap();
+    std::fs::write(
+        dir.path().join("hooks.yaml"),
+        format!(
+            "- event: before_shutdown\n  program: '{}'\n  args: ['--list']",
+            exe.display()
+        ),
+    )
+    .unwrap();
+    for (reading, expected) in [
+        (Err("offline".into()), true),
+        (sample(Power::Calibrating), false),
+    ] {
+        let mut rule = Rule::default();
+        let live = Mutex::new(Live {
+            hooks: Hooks::load(dir.path()).unwrap(),
+            ..Default::default()
+        });
+        let request = rule
+            .observe(
+                &config,
+                dir.path(),
+                &live,
+                sample(Power::ForcedShutdown),
+                SystemTime::now(),
+                false,
+            )
+            .unwrap();
+        let mut ran = false;
+        let invoke = attempt(&config, dir.path(), &live, request, || async {
+            ran = true;
+            Ok(())
+        });
+        let poll = async {
+            rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), true);
+        };
+        tokio::join!(biased; invoke,poll);
+        assert_eq!(ran, expected);
+    }
+}

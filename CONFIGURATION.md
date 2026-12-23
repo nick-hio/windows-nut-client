@@ -4,7 +4,7 @@ Keep the YAML file and `.env` together in a private, writable directory. The def
 
 ## Environment
 
-Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrounding spaces. Lines starting with `#` are comments. WNC reads the file beside the executable, then the file beside the YAML. The process environment takes priority. Restart after changes. A direct launch inherits user and system variables. The SYSTEM service has its own environment and cannot read your personal variables.
+Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrounding spaces. Lines starting with `#` are comments. WNC reads the file beside the executable, then the file beside the YAML. The process environment takes priority. Restart after changes. A direct launch inherits user and system variables. The SYSTEM service has its own environment and cannot read your personal variables. Windows may require a reboot before the service sees new system variables. To apply them sooner, edit the protected service `.env` file and restart the service.
 
 | Variable | Behavior |
 | --- | --- |

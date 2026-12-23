@@ -77,19 +77,26 @@ pub fn start(app: Shared) {
     }
     tokio::spawn(async move {
         let mut next = Instant::now();
-        let mut last = None;
+        let attempts = app.lock().await.path.with_added_extension("last-update");
+        let mut last = std::fs::read_to_string(&attempts).ok();
         loop {
             let now = Local::now();
             {
                 let mut server = app.lock().await;
                 let schedule = &server.config.updates;
+                let window = now.format("%Y-%m-%d %H:%M").to_string();
                 let due = schedule.enabled
                     && schedule.day == now.weekday().num_days_from_sunday()
                     && schedule.time == now.format("%H:%M").to_string()
-                    && last != Some(now.date_naive());
+                    && last.as_ref() != Some(&window);
                 if !server.updates.busy && (due || next <= Instant::now()) {
                     if due {
-                        last = Some(now.date_naive());
+                        last = Some(window.clone());
+                        if crate::config::write(&attempts, &window).is_err() {
+                            server.updates.message =
+                                "Cannot record scheduled update attempt".into();
+                            continue;
+                        }
                     }
                     next = Instant::now() + Duration::from_secs(21600);
                     launch(app.clone(), &mut server, due, due);
@@ -98,6 +105,10 @@ pub fn start(app: Shared) {
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
     });
+}
+
+fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
+    state.current(config).power == Power::Online && state.decision(config).action == Action::Idle
 }
 
 fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: bool) {
@@ -113,6 +124,30 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
     let revision = server.revision();
     tokio::spawn(async move {
         let result = tokio::task::spawn_blocking(move || stage(&path, install)).await;
+        if automatic && matches!(&result, Ok(Ok((Some(_), Some(_))))) {
+            // Keep the verified candidate while mains power is unavailable.
+            // Bound retries so a weekly maintenance window cannot drift indefinitely.
+            let mut delay = 15;
+            let deadline = Instant::now() + Duration::from_secs(3600);
+            loop {
+                {
+                    let mut server = app.lock().await;
+                    if server.config.updates != schedule || server.revision() != revision {
+                        break;
+                    }
+                    if safe_to_restart(&server.live.lock().unwrap(), &server.config) {
+                        break;
+                    }
+                    server.updates.message =
+                        "Waiting for mains power to install the scheduled update".into();
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                delay = (delay * 2).min(120);
+            }
+        }
         let mut server = app.lock().await;
         let complete = || -> Result<String> {
             let (version, staged) = result??;
@@ -135,9 +170,8 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
             let live = server.live.clone();
             let state = live.lock().unwrap();
             ensure!(
-                state.current(&server.config).power == Power::Online
-                    && state.decision(&server.config).action == Action::Idle,
-                "Update deferred. Waiting for confirmed mains power."
+                safe_to_restart(&state, &server.config),
+                "Update deferred. Try again on mains power."
             );
             handoff(&server.path, staged)?;
             server.updates.restarting = true;
@@ -266,7 +300,7 @@ fn handoff(path: &Path, staged: tempfile::TempPath) -> Result<()> {
 
 #[cfg(windows)]
 pub fn finish(args: &crate::Args) -> Result<()> {
-    use std::{fs, os::windows::process::CommandExt, process::Command, thread::sleep};
+    use std::{fs, process::Command, thread::sleep};
     let previous = std::env::current_exe()?;
     ensure!(
         previous.file_name() == Some("wnc.previous.exe".as_ref()),
@@ -278,53 +312,37 @@ pub fn finish(args: &crate::Args) -> Result<()> {
         .clone()
         .unwrap_or_else(|| exe.with_file_name("config.yaml"));
     let marker = path.with_added_extension("update");
-    ensure!(marker.is_file(), "No update in progress");
+    let started = fs::read_to_string(&marker).context("No update in progress")?;
     let lock = fs::File::open(path.with_added_extension("lock"))?;
     lock.lock_shared()?;
     drop(lock);
     let launch = || -> Result<bool> {
         if args.service {
-            let sc = std::path::PathBuf::from(
-                std::env::var_os("SystemRoot").context("Missing SystemRoot")?,
-            )
-            .join("System32/sc.exe");
-            for _ in 0..20 {
-                if Command::new(&sc)
-                    .args(["start", crate::service::NAME])
-                    .creation_flags(0x08000000)
-                    .status()?
-                    .success()
-                {
-                    break;
-                }
-                sleep(Duration::from_millis(250));
-            }
-        } else {
-            let mut child = Command::new(&exe)
-                .args(std::env::args_os().skip(2))
-                .spawn()?;
-            for _ in 0..150 {
-                if !marker.exists() {
-                    return Ok(true);
-                }
-                if child.try_wait()?.is_some() {
-                    return Ok(false);
-                }
-                sleep(Duration::from_millis(100));
-            }
-            // Never roll back over a process that is still starting.
-            return Ok(true);
+            return restart_service(&marker);
         }
+        let mut child = match Command::new(&exe).args(std::env::args_os().skip(2)).spawn() {
+            Ok(child) => child,
+            Err(_) => return Ok(false),
+        };
         for _ in 0..150 {
-            if !marker.exists() {
+            if !marker.try_exists()? {
                 return Ok(true);
+            }
+            if child.try_wait()?.is_some() {
+                return Ok(false);
             }
             sleep(Duration::from_millis(100));
         }
+        if !marker.try_exists()? {
+            return Ok(true);
+        }
+        child.kill()?;
+        child.wait()?;
         Ok(false)
     };
-    if !launch().unwrap_or(false) && marker.exists() {
+    if !launch()? {
         fs::rename(&previous, &exe)?;
+        crate::config::write(&marker, &started)?;
         ensure!(launch()?, "Rollback failed");
     }
     Ok(())
@@ -343,4 +361,47 @@ fn versions_and_integrity() {
     };
     verify(b"abc", &asset).unwrap();
     assert!(verify(b"abd", &asset).is_err());
+}
+#[cfg(windows)]
+fn restart_service(marker: &Path) -> Result<bool> {
+    use windows_service::{
+        service::{ServiceAccess, ServiceState},
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    let service = manager.open_service(
+        crate::service::NAME,
+        ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::STOP,
+    )?;
+    let pause = || std::thread::sleep(Duration::from_millis(100));
+    // The parent releases its configuration lock just before reporting Stopped.
+    let stopped = || -> Result<()> {
+        for _ in 0..150 {
+            if service.query_status()?.current_state == ServiceState::Stopped {
+                return Ok(());
+            }
+            pause();
+        }
+        anyhow::bail!("Service is still running. Refusing to replace it.")
+    };
+    stopped()?;
+    if service.start::<&str>(&[]).is_ok() {
+        for _ in 0..300 {
+            if !marker.try_exists()? {
+                return Ok(true);
+            }
+            if service.query_status()?.current_state == ServiceState::Stopped {
+                return Ok(false);
+            }
+            pause();
+        }
+    }
+    if !marker.try_exists()? {
+        return Ok(true);
+    }
+    if service.query_status()?.current_state != ServiceState::Stopped {
+        let _ = service.stop();
+        stopped()?;
+    }
+    Ok(false)
 }
