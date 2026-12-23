@@ -480,3 +480,17 @@ test("a failed UPS selection keeps the label paired with the visible history", a
   assert.equal(sourceFilter.value, "B");
   assert.equal(readings.innerHTML, "");
 });
+
+test("History date navigation follows the selected zone through daylight saving changes", () => {
+  const end = runInNewContext(read("history.js") + "\nendOfDay");
+  for (const [timeZone, day, expected] of [
+    ["Asia/Singapore","2026-12-20","2026-12-20T15:59:59.999Z"],
+    ["America/New_York","2026-03-08","2026-03-09T03:59:59.999Z"],
+    ["America/New_York","2026-11-01","2026-11-02T04:59:59.999Z"],
+    ["Pacific/Chatham","2026-12-31","2026-12-31T10:14:59.999Z"],
+    ["UTC","2026-12-31","2026-12-31T23:59:59.999Z"],
+  ]) {
+    const format = new Intl.DateTimeFormat("en-US", { timeZone, year:"numeric", month:"2-digit", day:"2-digit" });
+    assert.equal(new Date(end(day,format)).toISOString(), expected);
+  }
+});

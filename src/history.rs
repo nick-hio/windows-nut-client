@@ -247,8 +247,20 @@ impl Archive {
                 let mut prune_at = 0;
                 let mut reported_marker = false;
                 let mut missing = std::collections::HashSet::new();
+                let mut pending = VecDeque::new();
                 let mut reported_failure = false;
                 for (source, item) in rx {
+                    let prune = item.is_none();
+                    if let Some(mut entry) = item {
+                        // Keep the first post-update poll and every transition
+                        // during brief storage outages. Never block the poller.
+                        if pending.len() < 256 {
+                            entry.point.gap |= missing.remove(&source);
+                            pending.push_back((source, entry));
+                        } else {
+                            missing.insert(source);
+                        }
+                    }
                     if connection.is_none() {
                         connection = open().ok();
                     }
@@ -260,38 +272,36 @@ impl Archive {
                             );
                             reported_failure = true;
                         }
-                        if item.is_some() {
-                            missing.insert(source);
-                        }
                         continue;
                     };
                     let now = chrono::Utc::now().timestamp_millis();
-                    if now >= prune_at || item.is_none() {
-                        let days = retention.load(Ordering::Relaxed);
+                    let days = retention.load(Ordering::Relaxed);
+                    let cutoff = now - DAY * i64::from(days);
+                    if now >= prune_at || prune {
                         if days > 0
                             && db
-                                .execute(
-                                    "DELETE FROM samples WHERE at < ?1",
-                                    [now - DAY * i64::from(days)],
-                                )
+                                .execute("DELETE FROM samples WHERE at < ?1", [cutoff])
                                 .is_err()
                         {
                             crate::log::record(&dir, "History cleanup failed");
                         }
                         prune_at = now + 3600000;
                     }
-                    if let Some(Write { mut point, prior }) = item {
+                    while let Some((source, Write { point, prior })) = pending.front() {
+                        if days > 0 && point.at < cutoff {
+                            pending.pop_front();
+                            continue;
+                        }
                         if let Some(cache) = prior
                             && cache.get().is_none()
-                            && let Ok(points) = recent(db, &source, point.at.saturating_sub(1))
+                            && let Ok(points) = recent(db, source, point.at.saturating_sub(1))
                         {
                             let _ = cache.set(points.snapshot());
                         }
-                        point.gap |= missing.remove(&source);
                         let saved = db
                             .execute(
                                 "INSERT OR REPLACE INTO samples VALUES (?1,?2,?3)",
-                                params![source, point.at, serde_json::to_string(&point).unwrap()],
+                                params![source, point.at, serde_json::to_string(point).unwrap()],
                             )
                             .is_ok();
                         if saved && pending_marker {
@@ -307,19 +317,21 @@ impl Archive {
                                 Err(_) => {}
                             }
                         }
-                        health.store(saved, Ordering::Relaxed);
                         if saved {
+                            pending.pop_front();
+                            health.store(pending.is_empty(), Ordering::Relaxed);
                             if reported_failure {
                                 crate::log::record(&dir, "History recording resumed");
                                 reported_failure = false;
                             }
                         } else {
-                            missing.insert(source);
+                            health.store(false, Ordering::Relaxed);
                             if !reported_failure {
                                 crate::log::record(&dir, "History write failed");
                                 reported_failure = true;
                             }
                             connection = None;
+                            break;
                         }
                     }
                 }
@@ -540,7 +552,7 @@ fn restore_failure_preserves_writer() {
 }
 
 #[test]
-fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
+fn preserve_update_end_and_power_transitions_across_failed_inserts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.yaml");
     let config = crate::config::parse(
@@ -572,16 +584,26 @@ fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
     db.execute_batch("CREATE TRIGGER test_failure BEFORE INSERT ON samples BEGIN SELECT RAISE(FAIL, 'test'); END;").unwrap();
     std::fs::remove_dir(&marker).unwrap();
     std::fs::write(&marker, (now - 1500).to_string()).unwrap();
-    history.record(now - 1000, &Sample::default(), 5);
+    history.record(
+        now - 1000,
+        &Sample {
+            power: Power::LowBattery,
+            ..Default::default()
+        },
+        5,
+    );
     wait(false);
     assert!(marker.exists());
     db.execute_batch("DROP TRIGGER test_failure;").unwrap();
     history.record(now, &Sample::default(), 5);
     wait(true);
     let points = archive.recent().unwrap().snapshot();
-    assert_eq!(points.len(), 2);
+    assert_eq!(points.len(), 3);
     assert!(points[1].gap);
+    assert_eq!(points[1].at, now - 1000);
+    assert_eq!(points[1].power, Power::LowBattery);
     assert_eq!(points[1].update, Some(now - 1500));
+    assert_eq!(points[2].update, None);
     for _ in 0..100 {
         if !marker.exists() {
             return;

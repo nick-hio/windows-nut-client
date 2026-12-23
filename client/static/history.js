@@ -135,6 +135,24 @@ function eventRows(events, count, multipleDays) {
       .join("") || '<p class="empty">No power events in this range</p>';
 }
 
+function calendarDate(format, timestamp) {
+  const parts = Object.fromEntries(format.formatToParts(timestamp).map(p => [p.type, p.value]));
+  return [parts.year.padStart(4, "0"), parts.month, parts.day].join("-");
+}
+
+// Find the last millisecond in the selected calendar day. Its UTC offset
+// may change during the day, including at midnight.
+function endOfDay(date, format) {
+  const utc = Date.parse(date);
+  let low = utc, high = utc + 2 * 86400000;
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    if (calendarDate(format, mid) <= date) low = mid;
+    else high = mid;
+  }
+  return low;
+}
+
 let archiveRequest = 0;
 async function loadArchive(end, source) {
   const current = session, request = ++archiveRequest;
@@ -160,8 +178,13 @@ async function loadArchive(end, source) {
       $(key).disabled = key !== "latest" && data[key] == null;
       $(key).onclick = () => loadArchive(data[key], data.source);
     }
-    $("jump").onchange = () => {
-      if ($("jump").value) loadArchive(Date.parse($("jump").value) + 86400000 - 1, data.source);
+    const dateFormat = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
+    const jump = $("jump");
+    jump.value = calendarDate(dateFormat, data.end);
+    jump.onchange = () => {
+      const date = jump.value;
+      jump.value = calendarDate(dateFormat, data.end);
+      if (date) return loadArchive(endOfDay(date, dateFormat), data.source);
     };
     const { points, events, intervals } = historyWindow(data.history, data.start, data.end);
     const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;

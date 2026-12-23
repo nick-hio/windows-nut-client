@@ -1,12 +1,12 @@
 # Exercise the real restart helper with two isolated dry-run executables.
 param([Parameter(Mandatory)][string]$Binary)
 $ErrorActionPreference = 'Stop'
-foreach ($scenario in 'normal','exit','hung') {
+foreach ($scenario in 'no-lock','cancel','normal','exit','hung') {
     $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     New-Item -ItemType Directory -Path $root | Out-Null
     $exe = Join-Path $root 'wnc.exe'
     $previous = Join-Path $root 'wnc.previous.exe'
-    $helper = $null
+    $helper = $ack = $parent = $null
     try {
         Copy-Item -LiteralPath $Binary -Destination $previous
         Copy-Item -LiteralPath $Binary -Destination $exe
@@ -20,10 +20,35 @@ foreach ($scenario in 'normal','exit','hung') {
         else { Copy-Item -LiteralPath $Binary -Destination $staged }
         @('nut: {host: 127.0.0.1, port: 1, ups: test}', 'shutdown: {dry_run: true}') |
             Set-Content "$root/config.yaml" -Encoding ascii
-        New-Item "$root/config.yaml.lock" -ItemType File | Out-Null
+        if ($scenario -ne 'no-lock') { New-Item "$root/config.yaml.lock" -ItemType File | Out-Null }
+        $eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
+        $ack = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
+        $parent = Start-Process powershell.exe -ArgumentList '-NoProfile -Command "Start-Sleep -Seconds 60"' -PassThru -NoNewWindow
+        $info = [Diagnostics.ProcessStartInfo]::new($previous)
+        $info.UseShellExecute = $false
+        $info.RedirectStandardInput = $true
+        $info.Arguments = '--finish-update "{0}" --no-window --port 0' -f $staged
+        $info.EnvironmentVariables['WNC_HELPER_READY'] = $eventName
+        $info.EnvironmentVariables['WNC_HELPER_PARENT'] = [string]$parent.Id
+        $helper = [Diagnostics.Process]::Start($info)
+        if ($scenario -eq 'no-lock') {
+            if (!$helper.WaitForExit(10000) -or !$helper.ExitCode -or $ack.WaitOne(0)) { throw 'Helper acknowledged a failed preflight' }
+            continue
+        }
+        if (!$ack.WaitOne(10000)) { throw 'Helper did not acknowledge readiness' }
+        if ($scenario -eq 'cancel') {
+            $helper.StandardInput.Close()
+            if (!$helper.WaitForExit(10000) -or !$helper.ExitCode -or !(Test-Path $staged)) { throw 'Cancelled handoff replaced the monitor' }
+            continue
+        }
         $gapStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 5000
         [IO.File]::WriteAllText("$root/config.yaml.update", [string]$gapStart)
-        $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --no-window --port 0' -f $staged) -PassThru
+        $pipe = $helper.StandardInput.BaseStream
+        $pipe.Write([BitConverter]::GetBytes([long]$gapStart),0,8)
+        $pipe.Flush()
+        if ($helper.WaitForExit(200) -or !(Test-Path $staged)) { throw 'Helper did not wait for parent exit' }
+        $parent.Kill()
+        $parent.WaitForExit()
         if (!$helper.WaitForExit(45000) -or $helper.ExitCode) { throw "Restart helper failed (scenario=$scenario)" }
         for ($i=0; $i -lt 100 -and (Test-Path "$root/config.yaml.update"); $i++) { Start-Sleep -Milliseconds 100 }
         if (Test-Path "$root/config.yaml.update") { throw 'Update gap was not persisted' }
@@ -44,6 +69,8 @@ foreach ($scenario in 'normal','exit','hung') {
         if (!$status.dry_run -or $status.history[0].update -ne $gapStart) { throw 'Missing update gap in dry run' }
     } finally {
         if ($helper -and !$helper.HasExited) { $helper.Kill(); $helper.WaitForExit() }
+        if ($ack) { $ack.Dispose() }
+        if ($parent -and !$parent.HasExited) { $parent.Kill(); $parent.WaitForExit() }
         Get-Process -Name wnc -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } |
             ForEach-Object { $_.Kill(); $_.WaitForExit() }
         Remove-Item -LiteralPath $root -Recurse -Force

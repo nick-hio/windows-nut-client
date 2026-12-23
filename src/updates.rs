@@ -194,8 +194,10 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
     let schedule = server.config.updates.clone();
     let revision = server.revision();
     tokio::spawn(async move {
+        let stage_path = path.clone();
         let result =
-            tokio::task::spawn_blocking(move || stage(&path, install, rejected.as_deref())).await;
+            tokio::task::spawn_blocking(move || stage(&stage_path, install, rejected.as_deref()))
+                .await;
         if automatic && matches!(&result, Ok(Ok((Some(_), Some(_))))) {
             // Keep the verified candidate while mains power is unavailable.
             // Bound retries so a weekly maintenance window cannot drift indefinitely.
@@ -220,15 +222,32 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
                 delay = (delay * 2).min(120);
             }
         }
+        // Establish a waiting helper without holding either monitor lock.
+        // If the final power or configuration check fails, closing its pipe
+        // cancels the update and the original monitor stays in control.
+        let prepared = async {
+            let (version, staged) = result??;
+            let helper = if let Some(staged) = staged {
+                let candidate = version.clone().context("Missing version")?;
+                Some(
+                    tokio::task::spawn_blocking(move || prepare_helper(&path, staged, &candidate))
+                        .await??,
+                )
+            } else {
+                None
+            };
+            Ok::<_, anyhow::Error>((version, helper))
+        }
+        .await;
         let mut server = app.lock().await;
         let complete = || -> Result<String> {
-            let (version, staged) = result??;
+            let (version, helper) = prepared?;
             let Some(version) = version else {
                 server.updates.latest = None;
                 return Ok("Up to date".into());
             };
             server.updates.latest = Some(version.clone());
-            let Some(staged) = staged else {
+            let Some(helper) = helper else {
                 return Ok(format!("Version {version} available"));
             };
             ensure!(
@@ -245,7 +264,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
                 safe_to_restart(&state, &server.config),
                 "Update deferred. Try again on mains power."
             );
-            handoff(&server.path, staged, &version)?;
+            helper.commit(&server.path)?;
             // A last poll may already be waiting on this lock. It belongs
             // to the outgoing process and cannot end the update gap.
             state.history.stop_recording();
@@ -416,16 +435,55 @@ fn cannot_overwrite_an_uncommitted_gap() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "123");
 }
 
-fn handoff(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<()> {
-    use std::{fs, process::Command};
-    let exe = std::env::current_exe()?;
-    let previous = exe.with_file_name("wnc.previous.exe");
-    let marker = path.with_added_extension("update");
-    // Keep the installed path launchable throughout. The helper waits
-    // for monitor exit before replacing it in a single same-volume move.
+struct Prepared {
+    child: std::process::Child,
+    staged: tempfile::TempPath,
+}
+
+impl Prepared {
+    fn commit(mut self, path: &Path) -> Result<()> {
+        ensure!(self.child.try_wait()?.is_none(), "Update helper stopped");
+        let marker = path.with_added_extension("update");
+        let start = chrono::Utc::now().timestamp_millis();
+        begin_gap(&marker, start)?;
+        let staged = self.staged.keep().inspect_err(|_| {
+            let _ = std::fs::remove_file(&marker);
+        })?;
+        let send = self
+            .child
+            .stdin
+            .take()
+            .context("Missing helper pipe")
+            .and_then(|mut pipe| Ok(pipe.write_all(&start.to_le_bytes())?));
+        if let Err(e) = send {
+            let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_file(staged);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn prepare_helper(_: &Path, _: tempfile::TempPath, _: &str) -> Result<Prepared> {
+    anyhow::bail!("Updates require Windows")
+}
+
+#[cfg(windows)]
+fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<Prepared> {
+    use std::{
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    let previous = std::env::current_exe()?.with_file_name("wnc.previous.exe");
+    let ready = crate::ready::Ready::create()?;
     let mut cmd = Command::new(&previous);
     let args = <crate::Args as clap::Parser>::parse();
-    cmd.arg("--finish-update")
+    cmd.creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .env("WNC_HELPER_READY", &ready.name)
+        .env("WNC_HELPER_PARENT", std::process::id().to_string())
+        .arg("--finish-update")
         .arg(&staged)
         .arg("--config")
         .arg(path)
@@ -439,18 +497,47 @@ fn handoff(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<()>
     if let Some(port) = args.port {
         cmd.arg("--port").arg(port.to_string());
     }
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-    begin_gap(&marker, chrono::Utc::now().timestamp_millis())?;
-    let staged = staged.keep().inspect_err(|_| {
-        let _ = fs::remove_file(&marker);
-    })?;
-    if let Err(e) = cmd.spawn() {
-        let _ = fs::remove_file(marker);
-        let _ = fs::remove_file(staged);
-        return Err(e.into());
+    let mut child = cmd.spawn()?;
+    for _ in 0..200 {
+        ensure!(
+            child.try_wait()?.is_none(),
+            "Update helper exited before handoff"
+        );
+        if ready.signalled() {
+            return Ok(Prepared { child, staged });
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    Ok(())
+    let _ = child.kill();
+    let _ = child.wait();
+    anyhow::bail!("Update helper failed to acknowledge startup")
+}
+
+// Open the parent before acknowledging readiness. An open process handle
+// stays valid across PID reuse and requires no filesystem access after commit.
+#[cfg(windows)]
+fn await_commit(ready: &str) -> Result<String> {
+    use std::{
+        io::Read,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*};
+    let pid = std::env::var("WNC_HELPER_PARENT")?.parse()?;
+    // SAFETY: request synchronization only, then own the handle exactly once.
+    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    ensure!(!raw.is_null(), "Cannot wait for update parent");
+    let parent = unsafe { OwnedHandle::from_raw_handle(raw) };
+    crate::ready::Ready::signal(ready)?;
+    let mut start = [0u8; 8];
+    std::io::stdin()
+        .read_exact(&mut start)
+        .context("Update cancelled")?;
+    // SAFETY: the parent handle remains alive until this wait completes.
+    ensure!(
+        unsafe { WaitForSingleObject(parent.as_raw_handle(), INFINITE) } == WAIT_OBJECT_0,
+        "Cannot confirm monitor exit"
+    );
+    Ok(i64::from_le_bytes(start).to_string())
 }
 
 #[cfg(windows)]
@@ -468,12 +555,17 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         .clone()
         .unwrap_or_else(|| exe.with_file_name("config.yaml"));
     let marker = path.with_added_extension("update");
-    let started = fs::read_to_string(&marker)
-        .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis().to_string());
     let rollback = path.with_added_extension("rollback");
     let dir = path.parent().unwrap();
     let lock = fs::File::open(path.with_added_extension("lock"))?;
-    lock.lock_shared()?;
+    let started = if let Ok(ready) = std::env::var("WNC_HELPER_READY") {
+        await_commit(&ready)?
+    } else {
+        // Direct recovery invocations have no live parent.
+        lock.lock_shared()?;
+        fs::read_to_string(&marker)
+            .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis().to_string())
+    };
     drop(lock);
     // Windows releases the image a little after the configuration lock.
     let mut replaced = false;
@@ -497,6 +589,8 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             return restart_service(&event, &exe, candidate);
         }
         let mut child = match Command::new(&exe)
+            .env_remove("WNC_HELPER_READY")
+            .env_remove("WNC_HELPER_PARENT")
             .arg("--ready-event")
             .arg(&event.name)
             .args(std::env::args_os().skip(3))
@@ -517,6 +611,10 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         if event.signalled() {
             return Ok(true);
         }
+        ensure!(
+            candidate,
+            "Original monitor is slow to become ready. Leaving it running."
+        );
         if let Err(e) = child.kill()
             && child.try_wait()?.is_none()
         {
@@ -525,7 +623,23 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         child.wait()?;
         Ok(false)
     };
-    let ready = match launch(replaced) {
+    let restore = || -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // Only retry a confirmed failure to start. A slow original binary
+        // must keep running, even if its readiness event never arrives.
+        while !launch(false)? {
+            ensure!(
+                Instant::now() < deadline,
+                "Original monitor failed to start"
+            );
+            sleep(Duration::from_millis(500));
+        }
+        Ok(())
+    };
+    if !replaced {
+        return restore();
+    }
+    let ready = match launch(true) {
         Ok(ready) => ready,
         // A transient SCM error can occur before the candidate even starts.
         // Retry the status check before touching the installed image.
@@ -543,7 +657,6 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         Err(e) => return Err(e),
     };
     if !ready {
-        ensure!(replaced, "Original monitor failed to start");
         crate::log::update(dir, "Candidate did not start. Restoring previous monitor.");
         let version = std::env::var("WNC_CANDIDATE_VERSION").unwrap_or_else(|_| "unknown".into());
         let _ = crate::config::write(&rollback, &version);
@@ -555,8 +668,8 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             sleep(Duration::from_millis(100));
         }
         let _ = crate::config::write(&marker, &started);
-        ensure!(launch(false)?, "Rollback failed");
-    } else if replaced {
+        restore().context("Rollback failed")?;
+    } else {
         let _ = fs::remove_file(rollback);
     }
     Ok(())
@@ -593,8 +706,12 @@ fn service_handle() -> Result<windows_service::service::Service> {
 #[cfg(windows)]
 fn restart_service(event: &crate::ready::Ready, exe: &Path, installing: bool) -> Result<bool> {
     use windows_service::service::ServiceState;
-    let service = service_handle()?;
     let pause = || std::thread::sleep(Duration::from_millis(100));
+    let service = if installing {
+        service_handle()?
+    } else {
+        retry_discovery(service_handle, pause)?
+    };
     // The parent releases its configuration lock just before reporting Stopped.
     let stopped = || -> Result<()> {
         for _ in 0..150 {
@@ -641,6 +758,10 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path, installing: bool) ->
         .query_status()
         .is_ok_and(|s| s.current_state == ServiceState::Stopped)
     {
+        ensure!(
+            installing,
+            "Original service is slow to become ready. Leaving it running."
+        );
         ensure!(started, "Service was started by a different process");
         let _ = service.stop();
         if stopped().is_err() {

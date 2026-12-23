@@ -88,9 +88,9 @@ On **Overview**, choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **2
 - **Power history** plots battery charge and UPS load. Amber shows battery operation. Violet marks gaps during updates.
 - **Power events** lists the latest status changes, including when power returned. Numbers count events within the last 24 hours.
 
-Open **History** to browse saved UPS sources in six-hour windows. Choose **Earlier**, **Later**, **Latest** or jump to the end of a UTC date. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
+Open **History** to browse saved UPS sources in six-hour windows. Choose **Earlier**, **Later**, **Latest** or jump to the end of a date in your selected time zone. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
 
-A storage warning means WNC could not save readings. It retries on the next poll and breaks the graph across missing readings. WNC stores history in `config.yaml.sqlite3` beside the configuration. By default it keeps all readings. Set a retention period in days to delete older records across all sources on save and hourly. Only fresh polls can trigger shutdown.
+A storage warning means WNC could not save readings. It retries on the next poll and buffers up to 256 failed writes in memory. Longer outages can lose readings. The graph marks gaps in recorded data. WNC stores history in `config.yaml.sqlite3` beside the configuration. By default it keeps all readings. Set a retention period in days to delete older records across all sources on save and hourly. Only fresh polls can trigger shutdown.
 
 Change the time zone on **Overview**, or preview it in **Preferences** and select **Save changes**. The choice stays in this browser.
 
