@@ -1,7 +1,7 @@
 # Exercise the real restart helper with two isolated dry-run executables.
 param([Parameter(Mandatory)][string]$Binary)
 $ErrorActionPreference = 'Stop'
-foreach ($rollback in $false,$true) {
+foreach ($scenario in 'normal','exit','hung') {
     $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     New-Item -ItemType Directory -Path $root | Out-Null
     $exe = Join-Path $root 'wnc.exe'
@@ -9,14 +9,21 @@ foreach ($rollback in $false,$true) {
     $helper = $null
     try {
         Copy-Item -LiteralPath $Binary -Destination $previous
-        if ($rollback) { Set-Content $exe 'invalid binary' }
-        else { Copy-Item -LiteralPath $Binary -Destination $exe }
+        Copy-Item -LiteralPath $Binary -Destination $exe
+        $staged = Join-Path $root 'staged.exe'
+        if ($scenario -eq 'exit') { Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $staged }
+        elseif ($scenario -eq 'hung') {
+            'fn main() { std::thread::sleep(std::time::Duration::from_secs(120)); }' | Set-Content "$root/hung.rs" -Encoding ascii
+            rustc "$root/hung.rs" -o $staged
+            if ($LASTEXITCODE) { throw 'Cannot compile hung candidate fixture' }
+        }
+        else { Copy-Item -LiteralPath $Binary -Destination $staged }
         @('nut: {host: 127.0.0.1, port: 1, ups: test}', 'shutdown: {dry_run: true}') |
             Set-Content "$root/config.yaml" -Encoding ascii
         New-Item "$root/config.yaml.lock" -ItemType File | Out-Null
         [IO.File]::WriteAllText("$root/config.yaml.update", [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
-        $helper = Start-Process $previous -ArgumentList '--finish-update --no-window --port 0' -PassThru
-        if (!$helper.WaitForExit(30000) -or $helper.ExitCode) { throw "Restart helper failed (rollback=$rollback)" }
+        $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --no-window --port 0' -f $staged) -PassThru
+        if (!$helper.WaitForExit(45000) -or $helper.ExitCode) { throw "Restart helper failed (scenario=$scenario)" }
         if (Test-Path "$root/config.yaml.update") { throw 'Missing restart acknowledgement' }
         if ((Get-FileHash $exe).Hash -ne (Get-FileHash $Binary).Hash) { throw 'Wrong binary after restart' }
         for ($i=0; $i -lt 60; $i++) {

@@ -13,7 +13,7 @@ define_windows_service!(entry, main);
 pub fn start() -> anyhow::Result<()> {
     Ok(service_dispatcher::start(NAME, entry)?)
 }
-fn main(_: Vec<std::ffi::OsString>) {
+fn main(arguments: Vec<std::ffi::OsString>) {
     let (stop, mut wait) = tokio::sync::watch::channel(false);
     let Ok(handle) = service_control_handler::register(NAME, move |event| {
         match event {
@@ -39,7 +39,12 @@ fn main(_: Vec<std::ffi::OsString>) {
     if handle.set_service_status(status.clone()).is_err() {
         return;
     }
-    if crate::run(clap::Parser::parse(), async move {
+    let mut args: crate::Args = clap::Parser::parse();
+    args.ready_event = arguments
+        .into_iter()
+        .filter_map(|s| s.into_string().ok())
+        .find(|s| s.starts_with("Global\\WNC-Ready-"));
+    if crate::run(args, async move {
         let _ = wait.changed().await;
     })
     .is_err()

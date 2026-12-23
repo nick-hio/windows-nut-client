@@ -32,6 +32,7 @@ const SUPPORTED: bool = cfg!(all(
 pub struct State {
     current: &'static str,
     latest: Option<String>,
+    rollback: Option<String>,
     supported: bool,
     busy: bool,
     pub restarting: bool,
@@ -40,10 +41,11 @@ pub struct State {
     restart: watch::Sender<bool>,
 }
 impl State {
-    pub fn new(restart: watch::Sender<bool>) -> Self {
+    pub fn new(restart: watch::Sender<bool>, path: &Path) -> Self {
         Self {
             current: CURRENT,
             latest: None,
+            rollback: std::fs::read_to_string(path.with_added_extension("rollback")).ok(),
             supported: SUPPORTED,
             busy: false,
             restarting: false,
@@ -71,11 +73,76 @@ pub async fn request(
     Ok(Json(serde_json::json!(server.updates)))
 }
 
+#[derive(Default)]
+struct Pending(Option<(crate::config::Schedule, String, Instant)>);
+
+impl Pending {
+    fn take_due(
+        &mut self,
+        schedule: &crate::config::Schedule,
+        now: chrono::DateTime<Local>,
+        last: Option<&str>,
+        busy: bool,
+    ) -> Option<String> {
+        let window = now.format("%Y-%m-%d %H:%M").to_string();
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|(s, _, deadline)| s != schedule || Instant::now() >= *deadline)
+        {
+            self.0 = None;
+        }
+        if self.0.is_none()
+            && schedule.enabled
+            && schedule.day == now.weekday().num_days_from_sunday()
+            && schedule.time == now.format("%H:%M").to_string()
+            && last != Some(&window)
+        {
+            self.0 = Some((
+                schedule.clone(),
+                window,
+                Instant::now() + Duration::from_secs(3600),
+            ));
+        }
+        if busy {
+            return None;
+        }
+        self.0.take().map(|(_, window, _)| window)
+    }
+}
+
+#[test]
+fn schedule_survives_busy_check_and_suppresses_retry_after_rollback() {
+    let now = Local::now();
+    let schedule = crate::config::Schedule {
+        enabled: true,
+        time: now.format("%H:%M").to_string(),
+        day: now.weekday().num_days_from_sunday(),
+    };
+    let mut pending = Pending::default();
+    assert!(pending.take_due(&schedule, now, None, true).is_none());
+    let key = pending
+        .take_due(&schedule, now + chrono::Duration::minutes(2), None, false)
+        .unwrap();
+    assert!(
+        Pending::default()
+            .take_due(&schedule, now, Some(&key), false)
+            .is_none()
+    );
+    pending.take_due(&schedule, now, None, true);
+    assert!(
+        pending
+            .take_due(&crate::config::Schedule::default(), now, None, false)
+            .is_none()
+    );
+}
+
 pub fn start(app: Shared) {
     if !SUPPORTED {
         return;
     }
     tokio::spawn(async move {
+        let mut pending = Pending::default();
         let mut next = Instant::now();
         let attempts = app.lock().await.path.with_added_extension("last-update");
         let mut last = std::fs::read_to_string(&attempts).ok();
@@ -83,14 +150,15 @@ pub fn start(app: Shared) {
             let now = Local::now();
             {
                 let mut server = app.lock().await;
-                let schedule = &server.config.updates;
-                let window = now.format("%Y-%m-%d %H:%M").to_string();
-                let due = schedule.enabled
-                    && schedule.day == now.weekday().num_days_from_sunday()
-                    && schedule.time == now.format("%H:%M").to_string()
-                    && last.as_ref() != Some(&window);
+                let window = pending.take_due(
+                    &server.config.updates,
+                    now,
+                    last.as_deref(),
+                    server.updates.busy,
+                );
+                let due = window.is_some();
                 if !server.updates.busy && (due || next <= Instant::now()) {
-                    if due {
+                    if let Some(window) = window {
                         last = Some(window.clone());
                         if crate::config::write(&attempts, &window).is_err() {
                             server.updates.message =
@@ -120,10 +188,12 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
     }
     .into();
     let path = server.path.clone();
+    let rejected = server.updates.rollback.clone().filter(|_| automatic);
     let schedule = server.config.updates.clone();
     let revision = server.revision();
     tokio::spawn(async move {
-        let result = tokio::task::spawn_blocking(move || stage(&path, install)).await;
+        let result =
+            tokio::task::spawn_blocking(move || stage(&path, install, rejected.as_deref())).await;
         if automatic && matches!(&result, Ok(Ok((Some(_), Some(_))))) {
             // Keep the verified candidate while mains power is unavailable.
             // Bound retries so a weekly maintenance window cannot drift indefinitely.
@@ -173,7 +243,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
                 safe_to_restart(&state, &server.config),
                 "Update deferred. Try again on mains power."
             );
-            handoff(&server.path, staged)?;
+            handoff(&server.path, staged, &version)?;
             server.updates.restarting = true;
             server.updates.restart.send_replace(true);
             Ok("Restarting…".into())
@@ -216,7 +286,11 @@ fn verify(bytes: &[u8], asset: &Asset) -> Result<()> {
     );
     Ok(())
 }
-fn stage(path: &Path, install: bool) -> Result<(Option<String>, Option<tempfile::TempPath>)> {
+fn stage(
+    path: &Path,
+    install: bool,
+    rejected: Option<&str>,
+) -> Result<(Option<String>, Option<tempfile::TempPath>)> {
     ensure!(SUPPORTED, "Updates require a production Windows x64 build");
     let agent = ureq::Agent::config_builder()
         .https_only(true)
@@ -232,7 +306,7 @@ fn stage(path: &Path, install: bool) -> Result<(Option<String>, Option<tempfile:
         .body_mut()
         .read_json()?;
     let version = newer(&release.tag_name)?;
-    if !install || version.is_none() {
+    if !install || version.is_none() || version.as_deref() == rejected {
         return Ok((version, None));
     }
     let asset = release
@@ -266,45 +340,71 @@ fn stage(path: &Path, install: bool) -> Result<(Option<String>, Option<tempfile:
     cmd.arg("--check").arg("--config").arg(path);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-    ensure!(
-        cmd.status()?.success(),
-        "New release failed configuration check"
-    );
+    let mut child = cmd.spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            ensure!(status.success(), "New release failed configuration check");
+            break;
+        }
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            anyhow::bail!("Configuration check timed out")
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Copy the recovery executable while polling is still independent of installation.
+    let backup = tempfile::NamedTempFile::new_in(exe.parent().unwrap())?.into_temp_path();
+    std::fs::copy(&exe, &backup)?;
+    backup.persist(exe.with_file_name("wnc.previous.exe"))?;
     Ok((version, Some(staged)))
 }
 
-fn handoff(path: &Path, staged: tempfile::TempPath) -> Result<()> {
+fn handoff(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<()> {
     use std::{fs, process::Command};
     let exe = std::env::current_exe()?;
     let previous = exe.with_file_name("wnc.previous.exe");
     let marker = path.with_added_extension("update");
-    let _ = fs::remove_file(&previous);
-    fs::rename(&exe, &previous)?;
-    let launch = || -> Result<()> {
-        staged.persist_noclobber(&exe)?;
-        crate::config::write(&marker, &chrono::Utc::now().timestamp_millis().to_string())?;
-        let mut cmd = Command::new(&previous);
-        cmd.arg("--finish-update").args(std::env::args_os().skip(1));
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-        cmd.spawn()?;
-        Ok(())
-    };
-    if let Err(e) = launch() {
+    // Keep the installed path launchable throughout. The helper waits
+    // for monitor exit before replacing it in a single same-volume move.
+
+    crate::config::write(&marker, &chrono::Utc::now().timestamp_millis().to_string())?;
+    let mut cmd = Command::new(&previous);
+    let args = <crate::Args as clap::Parser>::parse();
+    cmd.arg("--finish-update")
+        .arg(&staged)
+        .arg("--config")
+        .arg(path)
+        .env("WNC_CANDIDATE_VERSION", version);
+    if args.no_window {
+        cmd.arg("--no-window");
+    }
+    if args.service {
+        cmd.arg("--service");
+    }
+    if let Some(port) = args.port {
+        cmd.arg("--port").arg(port.to_string());
+    }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
+    let staged = staged.keep()?;
+    if let Err(e) = cmd.spawn() {
         let _ = fs::remove_file(marker);
-        fs::rename(previous, exe)?;
-        return Err(e);
+        let _ = fs::remove_file(staged);
+        return Err(e.into());
     }
     Ok(())
 }
 
 #[cfg(windows)]
-pub fn finish(args: &crate::Args) -> Result<()> {
+pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
     use std::{fs, process::Command, thread::sleep};
     let previous = std::env::current_exe()?;
     ensure!(
-        previous.file_name() == Some("wnc.previous.exe".as_ref()),
-        "Invalid update helper"
+        previous.file_name() == Some("wnc.previous.exe".as_ref())
+            && staged.parent() == previous.parent(),
+        "Invalid update paths"
     );
     let exe = previous.with_file_name("wnc.exe");
     let path = args
@@ -312,38 +412,77 @@ pub fn finish(args: &crate::Args) -> Result<()> {
         .clone()
         .unwrap_or_else(|| exe.with_file_name("config.yaml"));
     let marker = path.with_added_extension("update");
-    let started = fs::read_to_string(&marker).context("No update in progress")?;
+    let rollback = path.with_added_extension("rollback");
+    let dir = path.parent().unwrap();
     let lock = fs::File::open(path.with_added_extension("lock"))?;
     lock.lock_shared()?;
     drop(lock);
-    let launch = || -> Result<bool> {
-        if args.service {
-            return restart_service(&marker);
+    // Windows releases the image a little after the configuration lock.
+    let mut replaced = false;
+    for _ in 0..100 {
+        if fs::rename(staged, &exe).is_ok() {
+            replaced = true;
+            break;
         }
-        let mut child = match Command::new(&exe).args(std::env::args_os().skip(2)).spawn() {
+        sleep(Duration::from_millis(50));
+    }
+    if !replaced {
+        let _ = fs::remove_file(staged);
+        crate::log::update(
+            dir,
+            "Cannot replace executable. Restarting original monitor.",
+        );
+    }
+    let launch = || -> Result<bool> {
+        let event = crate::ready::Ready::create()?;
+        if args.service {
+            return restart_service(&event);
+        }
+        let mut child = match Command::new(&exe)
+            .arg("--ready-event")
+            .arg(&event.name)
+            .args(std::env::args_os().skip(3))
+            .spawn()
+        {
             Ok(child) => child,
             Err(_) => return Ok(false),
         };
         for _ in 0..150 {
-            if !marker.try_exists()? {
+            if event.signalled() {
                 return Ok(true);
             }
-            if child.try_wait()?.is_some() {
+            if matches!(child.try_wait(), Ok(Some(_))) {
                 return Ok(false);
             }
             sleep(Duration::from_millis(100));
         }
-        if !marker.try_exists()? {
+        if event.signalled() {
             return Ok(true);
         }
-        child.kill()?;
+        if let Err(e) = child.kill()
+            && child.try_wait()?.is_none()
+        {
+            return Err(e.into());
+        }
         child.wait()?;
         Ok(false)
     };
     if !launch()? {
-        fs::rename(&previous, &exe)?;
-        crate::config::write(&marker, &started)?;
+        ensure!(replaced, "Original monitor failed to start");
+        crate::log::update(dir, "Candidate did not start. Restoring previous monitor.");
+        let version = std::env::var("WNC_CANDIDATE_VERSION").unwrap_or_else(|_| "unknown".into());
+        let _ = crate::config::write(&rollback, &version);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while let Err(e) = fs::rename(&previous, &exe) {
+            if Instant::now() >= deadline {
+                return Err(e.into());
+            }
+            sleep(Duration::from_millis(100));
+        }
+        let _ = crate::config::write(&marker, &chrono::Utc::now().timestamp_millis().to_string());
         ensure!(launch()?, "Rollback failed");
+    } else if replaced {
+        let _ = fs::remove_file(rollback);
     }
     Ok(())
 }
@@ -363,7 +502,7 @@ fn versions_and_integrity() {
     assert!(verify(b"abd", &asset).is_err());
 }
 #[cfg(windows)]
-fn restart_service(marker: &Path) -> Result<bool> {
+fn restart_service(event: &crate::ready::Ready) -> Result<bool> {
     use windows_service::{
         service::{ServiceAccess, ServiceState},
         service_manager::{ServiceManager, ServiceManagerAccess},
@@ -377,7 +516,10 @@ fn restart_service(marker: &Path) -> Result<bool> {
     // The parent releases its configuration lock just before reporting Stopped.
     let stopped = || -> Result<()> {
         for _ in 0..150 {
-            if service.query_status()?.current_state == ServiceState::Stopped {
+            if service
+                .query_status()
+                .is_ok_and(|s| s.current_state == ServiceState::Stopped)
+            {
                 return Ok(());
             }
             pause();
@@ -385,21 +527,27 @@ fn restart_service(marker: &Path) -> Result<bool> {
         anyhow::bail!("Service is still running. Refusing to replace it.")
     };
     stopped()?;
-    if service.start::<&str>(&[]).is_ok() {
+    if service.start(&[&event.name]).is_ok() {
         for _ in 0..300 {
-            if !marker.try_exists()? {
+            if event.signalled() {
                 return Ok(true);
             }
-            if service.query_status()?.current_state == ServiceState::Stopped {
+            if service
+                .query_status()
+                .is_ok_and(|s| s.current_state == ServiceState::Stopped)
+            {
                 return Ok(false);
             }
             pause();
         }
     }
-    if !marker.try_exists()? {
+    if event.signalled() {
         return Ok(true);
     }
-    if service.query_status()?.current_state != ServiceState::Stopped {
+    if !service
+        .query_status()
+        .is_ok_and(|s| s.current_state == ServiceState::Stopped)
+    {
         let _ = service.stop();
         stopped()?;
     }

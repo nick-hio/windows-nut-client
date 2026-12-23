@@ -81,7 +81,7 @@ If the server or switch may shut down before the PC, consider `contact_loss_seco
 
 ## Power event commands
 
-Create `hooks.yaml` beside the configuration. Protect it and the scripts with the same file permissions as the executable. Restart to apply changes. The dashboard cannot edit commands. A service runs them as SYSTEM.
+Create `hooks.yaml` beside the configuration. Protect it and the scripts with the same file permissions as the executable. Run `.\wnc.exe --check` before restarting to apply changes. Invalid hooks are logged and skipped at startup. The dashboard cannot edit commands. A service runs them as SYSTEM.
 
 ```yaml
 - event: on_battery

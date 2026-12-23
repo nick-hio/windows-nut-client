@@ -317,6 +317,7 @@ pub struct Live {
     pub shutdown_error: Option<String>,
     decision: Decision,
     qualifies: bool,
+    latest_decision: Decision,
     checked: Option<SystemTime>,
     observed: Option<Instant>,
 }
@@ -329,6 +330,10 @@ fn fresh(at: SystemTime, observed: Instant, config: &Config) -> bool {
 }
 
 impl Live {
+    #[cfg(windows)]
+    pub fn has_polled(&self) -> bool {
+        self.observed.is_some()
+    }
     pub fn with_history(history: crate::history::History) -> Self {
         Self {
             history,
@@ -438,7 +443,10 @@ async fn drive<R, D>(
                             }
                         }
                         None => {
-                            live.lock().unwrap().checked = None;
+                            let mut state=live.lock().unwrap();
+                            state.decision=state.latest_decision.clone();
+                            if state.decision.action==Action::Shutdown {state.decision=Decision::default();}
+                            rule.queued=None;
                             log::record(dir, "Cancelled shutdown because the reading expired or no longer qualifies");
                         }
                     }
@@ -540,6 +548,7 @@ impl Rule {
             state.shutdown_error = None;
         }
         let mut decision = self.evaluate(&config.shutdown, &sample, now);
+        state.latest_decision = decision.clone();
         // A failed poll during a before hook cannot retract a fresh
         // confirmed request. A newer valid poll can, including calibration.
         if !running || sample.power != Power::Unknown {

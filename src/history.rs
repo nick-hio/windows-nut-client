@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, SyncSender},
     },
 };
@@ -46,7 +46,7 @@ impl History {
             gap: gap || self.update.is_some(),
             update: self.update.take(),
         };
-        if let Some(archive) = &self.archive {
+        if let Some(archive) = &mut self.archive {
             archive.send(point);
         }
         self.push(point);
@@ -81,10 +81,6 @@ impl History {
         while self.points.len() >= LIMIT || self.points.get(1).is_some_and(|p| at - p.at > DAY) {
             self.points.pop_front();
         }
-    }
-
-    pub fn has_polled(&self) -> bool {
-        self.update.is_none()
     }
 
     pub fn snapshot(&self) -> Vec<Point> {
@@ -129,6 +125,8 @@ pub struct Archive {
     writer: SyncSender<(String, Option<Point>)>,
     source: String,
     days: Arc<AtomicU32>,
+    healthy: Arc<AtomicBool>,
+    dropped: bool,
 }
 
 fn source(config: &Config) -> String {
@@ -138,10 +136,17 @@ fn source(config: &Config) -> String {
 impl Archive {
     pub fn open(path: &Path, config: &Config) -> anyhow::Result<Self> {
         let path = path.with_added_extension("sqlite3");
-        let db = Connection::open(&path)?;
-        db.execute_batch("PRAGMA journal_mode=WAL;
-          CREATE TABLE IF NOT EXISTS samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
-          CREATE INDEX IF NOT EXISTS timeline ON samples(at);")?;
+        let open_path = path.clone();
+        let open = move || -> rusqlite::Result<Connection> {
+            let db = Connection::open(&open_path)?;
+            db.execute_batch("PRAGMA journal_mode=WAL;
+              CREATE TABLE IF NOT EXISTS samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
+              CREATE INDEX IF NOT EXISTS timeline ON samples(at);")?;
+            Ok(db)
+        };
+        let mut connection = open().ok();
+        let healthy = Arc::new(AtomicBool::new(connection.is_some()));
+        let health = healthy.clone();
         let (writer, rx) = mpsc::sync_channel::<(String, Option<Point>)>(256);
         let days = Arc::new(AtomicU32::new(config.history_days));
         let retention = days.clone();
@@ -150,7 +155,16 @@ impl Archive {
             .name("history".into())
             .spawn(move || {
                 let mut prune_at = 0;
+                let mut missing = std::collections::HashSet::new();
                 for (source, item) in rx {
+                    if connection.is_none() {
+                        connection = open().ok();
+                    }
+                    let Some(db) = connection.as_ref() else {
+                        crate::log::record(&dir, "History unavailable. Retrying on the next poll.");
+                        missing.insert(source);
+                        continue;
+                    };
                     let now = chrono::Utc::now().timestamp_millis();
                     if now >= prune_at || item.is_none() {
                         let days = retention.load(Ordering::Relaxed);
@@ -166,15 +180,20 @@ impl Archive {
                         }
                         prune_at = now + 3600000;
                     }
-                    if let Some(point) = item
-                        && db
+                    if let Some(mut point) = item {
+                        point.gap |= missing.remove(&source);
+                        let saved = db
                             .execute(
                                 "INSERT OR REPLACE INTO samples VALUES (?1,?2,?3)",
                                 params![source, point.at, serde_json::to_string(&point).unwrap()],
                             )
-                            .is_err()
-                    {
-                        crate::log::record(&dir, "History write failed");
+                            .is_ok();
+                        health.store(saved, Ordering::Relaxed);
+                        if !saved {
+                            missing.insert(source);
+                            crate::log::record(&dir, "History write failed");
+                            connection = None;
+                        }
                     }
                 }
             })?;
@@ -183,15 +202,23 @@ impl Archive {
             writer,
             source: source(config),
             days,
+            healthy,
+            dropped: false,
         })
     }
 
-    fn send(&self, point: Point) {
+    pub fn available(&self) -> bool {
+        self.healthy.load(Ordering::Relaxed)
+    }
+    fn send(&mut self, mut point: Point) {
+        point.gap |= std::mem::take(&mut self.dropped);
         if self
             .writer
             .try_send((self.source.clone(), Some(point)))
             .is_err()
         {
+            self.dropped = true;
+            self.healthy.store(false, Ordering::Relaxed);
             crate::log::record(self.path.parent().unwrap(), "History queue full");
         }
     }
@@ -233,7 +260,14 @@ impl Archive {
     pub fn page(&self, request: Page) -> anyhow::Result<serde_json::Value> {
         let db = self.reader()?;
         let sources = db
-            .prepare("SELECT DISTINCT source FROM samples")?
+            .prepare(
+                "WITH RECURSIVE sources(name) AS (
+                  SELECT min(source) FROM samples
+                  UNION ALL
+                  SELECT (SELECT min(source) FROM samples WHERE source>name)
+                    FROM sources WHERE name IS NOT NULL
+                ) SELECT name FROM sources WHERE name IS NOT NULL",
+            )?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         let name = request.source.unwrap_or_else(|| self.source.clone());
@@ -366,4 +400,43 @@ fn restore_failure_preserves_writer() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("No readings persisted after a failed restore");
+}
+
+#[test]
+fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    let config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    let db_path = path.with_added_extension("sqlite3");
+    std::fs::create_dir(&db_path).unwrap();
+    let archive = Archive::open(&path, &config).unwrap();
+    assert!(!archive.available());
+    let mut history = archive.restore();
+    std::fs::remove_dir(&db_path).unwrap();
+    let wait = |expected: bool| {
+        for _ in 0..150 {
+            if archive.available() == expected {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("History availability did not become {expected}");
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    history.record(now - 2000, &Sample::default(), 5);
+    wait(true);
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch("CREATE TRIGGER test_failure BEFORE INSERT ON samples BEGIN SELECT RAISE(FAIL, 'test'); END;").unwrap();
+    history.record(now - 1000, &Sample::default(), 5);
+    wait(false);
+    db.execute_batch("DROP TRIGGER test_failure;").unwrap();
+    history.record(now, &Sample::default(), 5);
+    wait(true);
+    let points = archive.recent().unwrap().snapshot();
+    assert_eq!(points.len(), 2);
+    assert!(points[1].gap);
 }

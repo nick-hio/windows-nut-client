@@ -7,6 +7,8 @@ mod hooks;
 mod log;
 mod monitor;
 mod nut;
+#[cfg(windows)]
+mod ready;
 mod reasons;
 #[cfg(windows)]
 mod service;
@@ -52,7 +54,10 @@ struct Args {
     service: bool,
     #[cfg(windows)]
     #[arg(long, hide = true)]
-    finish_update: bool,
+    finish_update: Option<PathBuf>,
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    ready_event: Option<String>,
     /// Keep the monitor attached to the terminal without a desktop window or tray
     #[arg(long)]
     no_window: bool,
@@ -127,7 +132,7 @@ impl Server {
         drop(live);
         let nut = &self.config.nut;
         json!({
-            "updates":self.updates,"archive_available":self.archive.is_some(),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host, "ups":nut.ups,
+            "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
             "remaining_seconds":decision.remaining_seconds,"shutdown_error":shutdown_error
@@ -419,8 +424,16 @@ fn run_until_exit(monitor: impl Future<Output = Result<()>>) -> Result<()> {
 fn main() -> Result<()> {
     let args = Args::parse();
     #[cfg(windows)]
-    if args.finish_update {
-        return updates::finish(&args);
+    if let Some(staged) = &args.finish_update {
+        let result = updates::finish(&args, staged);
+        if let Err(e) = &result {
+            let path = args.config.as_deref().unwrap_or(staged);
+            log::update(
+                path.parent().unwrap(),
+                &format!("Update helper failed: {e}"),
+            );
+        }
+        return result;
     }
     #[cfg(windows)]
     if args.service {
@@ -511,7 +524,17 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     } else {
         args.port.unwrap_or(8080)
     };
-    let hooks = hooks::Hooks::load(dir)?;
+    let hooks = match hooks::Hooks::load(dir) {
+        Ok(hooks) => hooks,
+        Err(err) if args.check => return Err(err),
+        Err(_) => {
+            log::record(
+                dir,
+                "Invalid hooks.yaml. Monitoring continues without hooks.",
+            );
+            hooks::Hooks::default()
+        }
+    };
     let auth = auth::Auth::load(path)?;
     if args.check {
         println!("Configuration valid");
@@ -544,27 +567,28 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         auth,
         archive,
         hooks,
-        updates: updates::State::new(restart),
+        updates: updates::State::new(restart, path),
     }));
-    if marker.exists() {
-        // Acknowledge only after the new monitor has completed a poll. NUT
-        // may be offline, so even an unsuccessful read counts as running.
+    #[cfg(windows)]
+    if let Some(name) = args.ready_event.clone() {
         let monitor = server.clone();
         tokio::spawn(async move {
-            loop {
-                if monitor
-                    .lock()
-                    .await
-                    .live
-                    .lock()
-                    .unwrap()
-                    .history
-                    .has_polled()
-                {
-                    let _ = fs::remove_file(marker);
+            for _ in 0..300 {
+                let polled = monitor.lock().await.live.lock().unwrap().has_polled();
+                if polled && ready::Ready::signal(&name).is_ok() {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        });
+    }
+    if marker.exists() {
+        tokio::spawn(async move {
+            for _ in 0..30 {
+                if fs::remove_file(&marker).is_ok() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
         });
     }

@@ -1,0 +1,64 @@
+//! One-shot readiness event shared by the update helper and replacement.
+//! It survives filesystem failures, including a locked history gap marker.
+use anyhow::{Result, ensure};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use windows_sys::Win32::{
+    Foundation::{HANDLE, WAIT_OBJECT_0},
+    System::Threading::{
+        CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
+    },
+};
+
+pub struct Ready {
+    pub name: String,
+    handle: OwnedHandle,
+}
+
+fn wide(name: &str) -> Vec<u16> {
+    name.encode_utf16().chain([0]).collect()
+}
+
+fn owned(handle: HANDLE) -> std::io::Result<OwnedHandle> {
+    if handle.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: CreateEventW and OpenEventW return owned, closeable handles.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+impl Ready {
+    pub fn create() -> Result<Self> {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce)?;
+        let name = format!("Global\\WNC-Ready-{:032x}", u128::from_le_bytes(nonce));
+        // SAFETY: null selects the default ACL. The UTF-16 name is NUL terminated.
+        let handle = owned(unsafe { CreateEventW(std::ptr::null(), 1, 0, wide(&name).as_ptr()) })?;
+        Ok(Self { name, handle })
+    }
+    pub fn signalled(&self) -> bool {
+        // SAFETY: self keeps the event alive for the nonblocking wait.
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+    pub fn signal(name: &str) -> Result<()> {
+        ensure!(
+            name.starts_with("Global\\WNC-Ready-"),
+            "Invalid readiness event"
+        );
+        // SAFETY: the name is NUL terminated and the handle stays alive during SetEvent.
+        let handle = owned(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide(name).as_ptr()) })?;
+        ensure!(
+            unsafe { SetEvent(handle.as_raw_handle()) } != 0,
+            "Cannot signal update readiness"
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn readiness_is_specific_to_one_launch() {
+    let first = Ready::create().unwrap();
+    let other = Ready::create().unwrap();
+    assert!(!first.signalled());
+    Ready::signal(&first.name).unwrap();
+    assert!(first.signalled() && !other.signalled());
+}

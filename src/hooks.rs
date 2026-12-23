@@ -115,18 +115,10 @@ async fn runs_only_matching_local_commands() {
     let file = dir.path().join("hooks.yaml");
     std::fs::write(&file, "- event: online\n  program: relative.exe").unwrap();
     assert!(Hooks::load(dir.path()).is_err());
-    #[cfg(windows)]
-    std::fs::write(dir.path().join("fixture.cmd"), "@echo ok>hook.txt\r\n").unwrap();
-    #[cfg(windows)]
-    let (program, args) = (
-        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"),
-        "['/d', '/c', 'fixture.cmd']",
-    );
-    #[cfg(not(windows))]
-    let (program, args) = (
-        std::path::PathBuf::from("/bin/sh"),
-        "['-c', 'echo ok > hook.txt']",
-    );
+    // Use the same child on both platforms. Shell quoting and redirection
+    // would test the shell instead of the executable/argv hook interface.
+    let program = std::env::current_exe().unwrap();
+    let args = "['--exact', 'hooks::write_hook_fixture', '--ignored']";
     std::fs::write(
         &file,
         format!(
@@ -141,4 +133,12 @@ async fn runs_only_matching_local_commands() {
     assert!(!output.exists());
     hooks.run(dir.path(), Event::Online).await;
     assert_eq!(std::fs::read_to_string(output).unwrap().trim(), "ok");
+}
+
+#[test]
+#[ignore = "subprocess fixture for runs_only_matching_local_commands"]
+fn write_hook_fixture() {
+    assert!(Path::new("hooks.yaml").is_file());
+    assert!(std::env::var_os("NUT_PASSWORD").is_none());
+    std::fs::write("hook.txt", "ok").unwrap();
 }

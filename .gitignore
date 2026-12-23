@@ -25,3 +25,4 @@ monitor.log.old
 *.yaml.update
 hooks.yaml
 *.yaml.last-update
+*.yaml.rollback

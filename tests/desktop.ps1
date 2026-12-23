@@ -57,7 +57,7 @@ try {
             if (![MonitorWindow]::PostMessageW($window, 0x111, 101, 0)) { throw 'Cannot send Exit' }
         }
         if (!$client.WaitForExit(5000) -or $client.ExitCode -ne 0) { throw 'Monitor did not exit cleanly' }
-        if ((Get-Content "$root/monitor.log" -Raw) -notmatch 'Monitoring stopped from desktop') { throw 'Missing exit log' }
+        if ((Get-Content "$root/monitor.log" -Raw) -notmatch 'Monitoring stopped') { throw 'Missing exit log' }
         Remove-Item "$root/monitor.log"
         Write-Host "Close behavior passed (keep_running_on_close=$keep)"
     }

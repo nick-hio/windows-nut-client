@@ -90,7 +90,7 @@ On **Overview**, choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **2
 
 Open **History** to browse saved UPS sources in six-hour windows. Choose **Earlier**, **Later**, **Latest** or jump to the end of a UTC date. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
 
-WNC stores history in `config.yaml.sqlite3` beside the configuration. By default it keeps all readings. Set a retention period in days to delete older records across all sources on save and hourly. Only fresh polls can trigger shutdown.
+A storage warning means WNC could not save readings. It retries on the next poll and breaks the graph across missing readings. WNC stores history in `config.yaml.sqlite3` beside the configuration. By default it keeps all readings. Set a retention period in days to delete older records across all sources on save and hourly. Only fresh polls can trigger shutdown.
 
 Change the time zone on **Overview**, or preview it in **Preferences** and select **Save changes**. The choice stays in this browser.
 
@@ -184,7 +184,7 @@ Windows x64 builds check GitHub at startup and every six hours. In **Preferences
 
 Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and validates the configuration with the staged binary. Installation requires fresh mains power and an idle shutdown policy. If power is unavailable, a scheduled install retries for up to an hour. Editing the configuration or restarting cancels that pending install. Manual installs can be retried on mains power. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
 
-Use a private, writable directory with one monitor per executable. If startup fails, the helper tries to restore the previous binary. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
+Use a private, writable directory with one monitor per executable. If startup fails, the helper tries to restore the previous binary. Automatic installation skips that release after rollback. You can retry manually. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
 
 ## Development
 

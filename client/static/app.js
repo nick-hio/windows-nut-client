@@ -114,6 +114,7 @@ function show(data, requestedAt) {
     }
   }
   lastStatus = data;
+  $("archiveFailure").hidden = data.archive_available !== false;
   if (data.updates) showUpdates(data.updates);
   const state = data.state;
   $("source").textContent = $("serverSource").textContent = data.ups + " @ " + data.host;
@@ -239,10 +240,14 @@ api("login").then((needed) => {
 
 for (const [i, day] of ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"].entries())
   $("weekday").add(new Option(day, i));
-$("autoUpdate").onchange = () => { $("schedule").hidden = !$("autoUpdate").checked; };
+$("autoUpdate").onchange = () => {
+  $("schedule").hidden = !$("autoUpdate").checked;
+  $("updateTime").required = $("autoUpdate").checked;
+};
 function showUpdates(info) {
   $("version").textContent = "Version " + info.current;
-  $("updateMessage").textContent = info.message;
+  $("updateMessage").textContent = info.rollback && info.rollback !== info.current
+    ? "Version " + info.rollback + " rolled back. " + info.message : info.message;
   $("checkUpdates").disabled = info.busy || !info.supported;
   $("installUpdate").hidden = !info.latest || info.busy;
   $("available").hidden = !info.latest || page === "prefs";
@@ -448,7 +453,7 @@ function draft(kind) {
     config.history_days = $("history_days").valueAsNumber || 0;
   } else if (kind === "prefs") {
     if (config.updates) config.updates = {
-      enabled: $("autoUpdate").checked, day: Number($("weekday").value), time: $("updateTime").value,
+      enabled: $("autoUpdate").checked, day: Number($("weekday").value), time: $("updateTime").value || config.updates.time,
     };
     config.power_api_enabled = $("power_api_enabled").checked;
   } else {

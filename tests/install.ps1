@@ -48,10 +48,12 @@ try {
         $previous = Join-Path $dir 'wnc.previous.exe'
         $exe = Join-Path $dir 'wnc.exe'
         Copy-Item -LiteralPath $exe -Destination $previous -Force
-        if ($rollback) { Set-Content $exe 'invalid binary' }
+        $staged = Join-Path $dir 'staged.exe'
+        if ($rollback) { Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $staged }
+        else { Copy-Item -LiteralPath $exe -Destination $staged }
         $marker = Join-Path $dir 'config.yaml.update'
         [IO.File]::WriteAllText($marker, [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
-        $helper = Start-Process $previous -ArgumentList '--finish-update --service' -PassThru
+        $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --service' -f $staged) -PassThru
         if (!$helper.WaitForExit(60000) -or $helper.ExitCode) { throw 'Service update helper failed' }
         if ((Test-Path $marker) -or (Get-Service WindowsNUTMonitor).Status -ne 'Running') { throw 'Service failed to resume' }
         $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing

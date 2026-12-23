@@ -440,3 +440,18 @@ test("save weekly updates without changing the shutdown rules",async () => {
   assert.deepEqual(app.writes[0].config.updates,{enabled:true,day:4,time:"17:32"});
   assert.deepEqual(app.writes[0].config.shutdown,config.config.shutdown);
 });
+
+test("disabling scheduled updates allows a cleared time and keeps the last valid schedule",async()=>{
+  const app=dashboard();
+  await app.login();
+  const doc=structuredClone(config);
+  doc.config.updates={enabled:true,day:2,time:"17:32"};
+  app.replies.push(doc,doc,dry);
+  await app.ui.preferences.onclick();
+  app.ui.updateTime.value="";
+  app.ui.autoUpdate.checked=false;
+  app.ui.autoUpdate.onchange();
+  assert.equal(app.ui.updateTime.required,false);
+  await app.ui.prefsForm.onsubmit(submit);
+  assert.deepEqual(app.writes[0].config.updates,{enabled:false,day:2,time:"17:32"});
+});
