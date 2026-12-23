@@ -2,7 +2,18 @@
 
 Keep the YAML file and `.env` together in a private, writable directory. The default is the executable’s directory. A missing YAML file is initialized from [config.example.yaml](config.example.yaml) on startup. The limit is 64 KiB. Duplicate keys, aliases and unknown settings are rejected.
 
-Use UTF-8 and one literal `KEY=value` per line in `.env`. Do not add shell quotes or spaces around values. Lines starting with `#` are comments. Use a unique random `WNC_ADMIN_TOKEN` of at least 32 alphanumeric characters on each PC. The first normal startup generates one if both the file and the environment token are absent. Process environment variables take priority. The scheduled task runs under SYSTEM and cannot use your personal environment. Restart after changing credentials.
+## Environment
+
+Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrounding spaces. Lines starting with `#` are comments. WNC reads the file beside the executable, then the file beside the YAML. The process environment takes priority. Restart after changes. A direct launch inherits user and system variables. The SYSTEM service has its own environment and cannot read your personal variables.
+
+| Variable | Behavior |
+| --- | --- |
+| `WNC_HOST` | IP address, default `127.0.0.1`. Use `0.0.0.0` for all IPv4 interfaces. |
+| `WNC_PORT` | TCP port, default `8080`. If explicitly configured and busy, WNC chooses an available port and logs it. An explicit `--port` overrides the variable and pins the port. Without the variable WNC retries the requested port. Use `0` for OS selection. |
+| `WNC_ADMIN_TOKEN` | Initial setup credential of at least 32 alphanumeric characters. WNC generates it if missing. It stops authorizing requests after password setup. |
+| `NUT_USERNAME`, `NUT_PASSWORD` | Required only for authenticated NUT connections. |
+
+**HTTP is unencrypted.** Keep the loopback default unless you have a trusted network or encrypted tunnel. Restrict inbound access with the firewall. Use a literal IP in the URL. The public power API shares the same listener.
 
 ## Server
 
@@ -15,7 +26,11 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Do not add shell quote
 | `nut.authenticate` | `false` | Send `NUT_USERNAME` and `NUT_PASSWORD` before reading variables |
 | `poll_seconds` | `5` | Seconds between a completed NUT read and the next poll, 1–60 |
 | `keep_running_on_close` | `true` | Hide the Windows app window in the taskbar tray on close. Set to `false` to stop the monitor on close. Applies only to direct desktop launches. |
-| `power_api_enabled` | `true` | Allow local apps to read `/api/power` without a token. When disabled, reads return HTTP 404. |
+| `power_api_enabled` | `true` | Allow reachable clients to read `/api/power` without a token. When disabled, reads return HTTP 404. |
+| `history_days` | `0` | Days to keep, 1–36500. Zero keeps all history. |
+| `updates.enabled` | `false` | Install the latest stable GitHub release automatically. |
+| `updates.day` | `0` | Sunday (0) through Saturday (6). |
+| `updates.time` | `"03:00"` | Monitor local time in 24-hour HH:MM format. |
 | `shutdown` | Required | Rules for the PC running this monitor |
 
 The five-second poll timeout includes DNS, connection attempts and reading the response. If DNS is unreliable during outages or returns unreachable addresses, use a stable server IP.
@@ -29,6 +44,7 @@ Set these properties under `shutdown`. Use [config.example.yaml](config.example.
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `dry_run` | `true` | Report the shutdown decision without sending a shutdown command |
+| `reason` | `null` | Optional quoted `shutdown.exe /d` code from this machine’s `shutdown.exe /?` list. For example, `"6:12"` for a power environment failure if available. |
 | `force` | `false` | Force applications to close during shutdown. Unsaved work can be lost. |
 | `contact_loss_seconds` | `null` | Shut down after losing UPS data during an outage. Set at least twice `poll_seconds`, up to 604800 seconds, or leave disabled. |
 | `battery_below` | `null` | Trigger at or below this percentage, 0–100 |
@@ -49,16 +65,38 @@ The ordinary thresholds and delay accept integer seconds from 0 to 604800. A nul
 ### Urgent requests and retries
 
 - Low battery on battery (`OB LB`) and forced shutdown (`FSD`) bypass thresholds and delay. Calibration (`CAL`) suppresses all triggers except `FSD`. An unambiguous `OL CAL` also counts as restored power. Dry run still applies. A live rule can act immediately after startup or a save.
-- The only command is [Windows shutdown](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) with `shutdown.exe /s /t 0`. It targets this PC. Power restoration cannot recall a command already sent.
+- The built-in shutdown command uses [Windows shutdown](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) with `shutdown.exe /s /t 0`. It targets this PC. Power restoration cannot recall a command already sent.
 - After Windows accepts a request, the monitor suppresses duplicates for two minutes. If the PC stays on, it can request shutdown again when a rule still qualifies. With `force` off, a worsening condition can prompt an earlier request at low battery and another at `FSD`. The monitor never enables `force` automatically.
 - The monitor continues polling during a shutdown attempt. After a failed or timed-out command, attempts at the same or a lower urgency wait at least 30 seconds. A higher urgency bypasses that wait. If an emergency arrives during a command, the monitor checks it again at completion. A fresh emergency can prompt another attempt after failure or an unforced success. A newer valid reading supersedes it. An urgent reading also starts or preserves the ordinary countdown if its trigger is active. If a command fails and NUT disappears, even after `OB LB` or `FSD`, the monitor needs a new qualifying reading to retry unless you enabled contact-loss shutdown. Changing the NUT connection, polling interval or shutdown rules restarts monitoring and resets timers. Saving only desktop or API preferences preserves the timers.
 
 ## Unattended operation
 
-Open applications or signed-in users can prevent an ordinary shutdown, including when the task runs as SYSTEM. Dry run cannot check whether Windows will allow shutdown. Test your intended sign-in and lock states on a disposable PC before relying on unattended operation. Check the dashboard and `monitor.log` for command errors. Enable `force: true` to add [`/f`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) to the initial request. **This can discard unsaved work.** A “Sent” status confirms only that Windows accepted the request.
+Open applications or signed-in users can prevent an ordinary shutdown, including when the service runs as SYSTEM. Dry run cannot check whether Windows will allow shutdown. Test your intended sign-in and lock states on a disposable PC before relying on unattended operation. Check the dashboard and `monitor.log` for command errors. Enable `force: true` to add [`/f`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) to the initial request. **This can discard unsaved work.** A “Sent” status confirms only that Windows accepted the request.
 
 If the server or switch may shut down before the PC, consider `contact_loss_seconds: 30` with the default five-second polling interval. This is an independent [loss-of-contact policy](https://networkupstools.org/docs/man/upsmon.conf.html). Allow several polls and network timeouts while leaving enough battery runtime for Windows to shut down. At least two consecutive failed polls are required, even if the first timeout exceeds the limit. Test it in dry run first.
 
 - After confirmed battery power, low battery or forced shutdown, a failed poll checks the time since that last confirmation. The dashboard labels this countdown **Contact loss**. When both requirements are met, the PC requests shutdown without another delay. Failed polls include missing, stale and invalid replies. When enabled, the power API continues to report `unknown`.
 - Startup, restored mains power, calibration, a gap between completed poll attempts longer than the continuity limit above, and a monitoring restart clear the outage history. A lost connection alone after an online reading cannot cause shutdown. A valid battery reading starts the loss interval over.
 - A network failure can mask restored mains power. With this option enabled the PC may still shut down. This client polls NUT without registering as a secondary. The primary does not wait for it. A short `FSD` signal may fall between polls. Allow time for polling and shutdown before the primary cuts power. Use a stable server address and keep the network powered. If the PC never observes the outage it cannot infer one.
+
+## Power event commands
+
+Create `hooks.yaml` beside the configuration. Protect it and the scripts with the same file permissions as the executable. Restart to apply changes. The dashboard cannot edit commands. A service runs them as SYSTEM.
+
+```yaml
+- event: on_battery
+  program: 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+  args: ['-NoProfile', '-File', 'C:\UPS\notify.ps1']
+- event: online
+  after_seconds: 15
+  program: 'C:\UPS\report.exe'
+  args: ['restored']
+- event: before_shutdown
+  program: 'C:\UPS\flush.exe'
+```
+
+Use an absolute executable path and separate arguments. Repeat an event for multiple commands. Up to 64 entries run concurrently. No shell expansion is applied. Set `after_seconds` from 0 to 3600 to delay a command after detection. Delayed commands run even if the state changes again. Restarting cancels pending work.
+
+- The six [power states](README.md#read-ups-power-from-another-app) fire on the first sample and on transitions. `pending` fires when a countdown starts. **These hooks run even in dry run.**
+- Live shutdown hooks run at `before_shutdown`, `shutdown` (dispatch) and `after_shutdown` (Windows accepted the request). Before hooks cannot have a delay. They share a two-second budget while polling continues. Other commands have 30 seconds. A shutdown may terminate them earlier.
+- Hook failures are logged. They cannot veto a shutdown. Only run trusted programs. Test with harmless scripts first.
