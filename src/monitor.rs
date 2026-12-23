@@ -309,6 +309,7 @@ pub struct Live {
     pub error: Option<String>,
     pub shutdown_error: Option<String>,
     decision: Decision,
+    qualifies: bool,
     checked: Option<SystemTime>,
     observed: Option<Instant>,
 }
@@ -381,18 +382,6 @@ pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live:
         &live,
         || read(&config, &secrets),
         || async {
-            if timeout(
-                Duration::from_secs(2),
-                hooks.run(&dir, Event::BeforeShutdown),
-            )
-            .await
-            .is_err()
-            {
-                log::record(&dir, "Before-shutdown hooks timed out");
-            }
-            if !live.lock().unwrap().fresh(&config) {
-                return Err("Reading expired".into());
-            }
             hooks.fire(&dir, Event::Shutdown);
             let result = dispatch(&config.shutdown, &dir).await;
             if result.is_ok() {
@@ -438,12 +427,12 @@ async fn drive<R, D>(
                     match result {
                         Some((level, result)) => {
                             if let Some(request) = rule.finish(config, dir, live, level, result) {
-                                command = Some(Box::pin(attempt(config, live, request, &send)));
+                                command = Some(Box::pin(attempt(config, dir, live, request, &send)));
                             }
                         }
                         None => {
                             live.lock().unwrap().checked = None;
-                            log::record(dir, "Cancelled shutdown because the reading expired");
+                            log::record(dir, "Cancelled shutdown because the reading expired or no longer qualifies");
                         }
                     }
                 }
@@ -456,19 +445,39 @@ async fn drive<R, D>(
         }
         if let Some(request) = rule.observe(config, dir, live, reading, acquired, command.is_some())
         {
-            command = Some(Box::pin(attempt(config, live, request, &send)));
+            command = Some(Box::pin(attempt(config, dir, live, request, &send)));
         }
     }
 }
 
 async fn attempt<F: Future<Output = CommandResult>>(
     config: &Config,
+    dir: &Path,
     live: &Mutex<Live>,
     request: Request,
     send: impl FnOnce() -> F,
 ) -> Option<(Urgency, CommandResult)> {
     if !live.lock().unwrap().fresh(config) || !fresh(request.acquired, request.observed, config) {
         return None;
+    }
+    let hooks = live.lock().unwrap().hooks.clone();
+    if hooks.has(Event::BeforeShutdown) {
+        if timeout(
+            Duration::from_secs(2),
+            hooks.run(dir, Event::BeforeShutdown),
+        )
+        .await
+        .is_err()
+        {
+            log::record(dir, "Before-shutdown hooks timed out");
+        }
+        let state = live.lock().unwrap();
+        if !state.qualifies
+            || !state.fresh(config)
+            || !fresh(request.acquired, request.observed, config)
+        {
+            return None;
+        }
     }
     let result = timeout(COMMAND_TIMEOUT, send())
         .await
@@ -524,6 +533,7 @@ impl Rule {
             state.shutdown_error = None;
         }
         let mut decision = self.evaluate(&config.shutdown, &sample, now);
+        state.qualifies = decision.action == Action::Shutdown;
         let request = Request {
             level: Urgency::from(sample.power),
             acquired,

@@ -33,6 +33,8 @@ jobs:
       - run: cargo build --locked --features test-recorder
       - name: Exercise the local monitor with shutdown replaced by a recorder
         run: ./tests/integration.ps1 ./target/debug/wnc.exe
+      - name: Check the update restart and rollback helper
+        run: ./tests/update.ps1 ./target/release/wnc.exe
       - name: Check Windows service installation and restart
         shell: powershell
         run: .\tests\install.ps1

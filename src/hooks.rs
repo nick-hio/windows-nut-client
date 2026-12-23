@@ -69,8 +69,11 @@ impl Hooks {
         );
         Ok(Self(Arc::new(hooks)))
     }
+    pub fn has(&self, event: Event) -> bool {
+        self.0.iter().any(|h| h.event == event)
+    }
     pub fn fire(&self, dir: &Path, event: Event) {
-        if self.0.iter().any(|h| h.event == event) {
+        if self.has(event) {
             let hooks = self.clone();
             let dir = dir.to_owned();
             tokio::spawn(async move {
@@ -92,13 +95,48 @@ impl Hooks {
                 .kill_on_drop(true);
             let delay = h.after_seconds;
             let dir = dir.to_owned();
-            jobs.spawn(async move{
-                if delay>0 {sleep(Duration::from_secs(delay)).await;}
-                if !matches!(timeout(Duration::from_secs(30),cmd.status()).await,Ok(Ok(status)) if status.success()){
-                    crate::log::record(&dir,format_args!("Hook {} failed",index+1));
+            jobs.spawn(async move {
+                if delay > 0 {
+                    sleep(Duration::from_secs(delay)).await;
+                }
+                let result = timeout(Duration::from_secs(30), cmd.status()).await;
+                if !matches!(result, Ok(Ok(status)) if status.success()) {
+                    crate::log::record(&dir, format_args!("Hook {} failed", index + 1));
                 }
             });
         }
         while jobs.join_next().await.is_some() {}
     }
+}
+
+#[tokio::test]
+async fn runs_only_matching_local_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("hooks.yaml");
+    std::fs::write(&file, "- event: online\n  program: relative.exe").unwrap();
+    assert!(Hooks::load(dir.path()).is_err());
+    #[cfg(windows)]
+    let (program, args) = (
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"),
+        "['/d', '/c', 'echo ok > hook.txt']",
+    );
+    #[cfg(not(windows))]
+    let (program, args) = (
+        std::path::PathBuf::from("/bin/sh"),
+        "['-c', 'echo ok > hook.txt']",
+    );
+    std::fs::write(
+        &file,
+        format!(
+            "- event: online\n  program: '{}'\n  args: {args}",
+            program.display()
+        ),
+    )
+    .unwrap();
+    let hooks = Hooks::load(dir.path()).unwrap();
+    hooks.run(dir.path(), Event::OnBattery).await;
+    let output = dir.path().join("hook.txt");
+    assert!(!output.exists());
+    hooks.run(dir.path(), Event::Online).await;
+    assert_eq!(std::fs::read_to_string(output).unwrap().trim(), "ok");
 }

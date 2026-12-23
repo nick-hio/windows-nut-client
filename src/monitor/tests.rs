@@ -18,7 +18,7 @@ impl Rule {
         send: impl FnOnce() -> F,
     ) {
         if let Some(request) = self.observe(config, dir, live, reading, acquired, false) {
-            let (level, result) = attempt(config, live, request, send).await.unwrap();
+            let (level, result) = attempt(config, dir, live, request, send).await.unwrap();
             self.finish(config, dir, live, level, result);
         }
     }
@@ -740,6 +740,7 @@ async fn pause_before_dispatch_discards_decision() {
     });
     let result = attempt(
         &config,
+        Path::new("."),
         &live,
         Request {
             level: Urgency::LowBattery,
@@ -942,7 +943,7 @@ async fn wall_clock_rollback_cannot_revive_telemetry_or_queued_commands() {
         Power::OnBattery
     );
     assert!(
-        attempt(&config, &live, request, || async {
+        attempt(&config, dir.path(), &live, request, || async {
             panic!("expired command")
         })
         .await

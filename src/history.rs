@@ -260,3 +260,54 @@ impl History {
         self.update = update;
     }
 }
+
+#[test]
+fn archive_pages_separate_sources_and_prune_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    let mut config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    let mut archive = Archive::open(&path, &config).unwrap();
+    let mut history = archive.recent().unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let sample = Sample {
+        power: Power::Online,
+        ..Default::default()
+    };
+    history.record(now - 2 * DAY, &sample, 5);
+    history.resume(Some(now - 3000));
+    history.record(now, &sample, 5);
+    let count = |expected| {
+        for _ in 0..100 {
+            let n: i64 = Connection::open(path.with_added_extension("sqlite3"))
+                .unwrap()
+                .query_row("SELECT count(*) FROM samples", [], |r| r.get(0))
+                .unwrap();
+            if n == expected {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("Expected {expected} rows");
+    };
+    count(2);
+    let page = archive
+        .page(Page {
+            end: None,
+            source: None,
+        })
+        .unwrap();
+    assert_eq!(page["older"], now - 2 * DAY);
+    assert_eq!(
+        archive.recent().unwrap().snapshot().last().unwrap().update,
+        Some(now - 3000)
+    );
+    config.nut.ups = "different".into();
+    config.history_days = 1;
+    archive.configure(&config);
+    count(1);
+    assert!(archive.recent().unwrap().snapshot().is_empty());
+}

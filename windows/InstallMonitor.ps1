@@ -5,7 +5,7 @@ param(
     [ValidateRange(1, 65535)][int]$Port = 8080
 )
 $ErrorActionPreference = 'Stop'
-if (!$Binary) { $Binary = Join-Path $PSScriptRoot '..\target\release\wnc.exe' }
+if (!$Binary) { $Binary = Join-Path $PSScriptRoot '..\wnc.exe'; if (!(Test-Path -LiteralPath $Binary)) { $Binary = Join-Path $PSScriptRoot '..\target\release\wnc.exe' } }
 $name = 'WindowsNUTMonitor'
 $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 $exe = Join-Path $dir 'wnc.exe'
