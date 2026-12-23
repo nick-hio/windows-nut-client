@@ -1260,3 +1260,62 @@ async fn before_hook_preserves_fresh_fsd_across_contact_loss_but_respects_calibr
         assert_eq!(ran, expected);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn failed_shutdown_reason_rechecks_eligibility_before_fallback() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+    use std::{cell::Cell, process::ExitStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.reason = Some("6:12".into());
+    config.poll_seconds = 1;
+    for (after, delay, expected) in [
+        (Power::Calibrating, 1, 1),
+        (Power::OnBattery, 1, 1),
+        (Power::LowBattery, 1, 2),
+        (Power::Unknown, 1, 2),
+        (Power::Unknown, 10, 1),
+    ] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(Power::LowBattery),
+            SystemTime::now(),
+            false,
+        )
+        .unwrap();
+        let calls = Cell::new(0);
+        let command = dispatch(&config, dir.path(), &live, |reason| {
+            calls.set(calls.get() + 1);
+            async move {
+                if reason.is_some() {
+                    sleep(Duration::from_secs(delay)).await;
+                    Ok(ExitStatus::from_raw(0x100))
+                } else {
+                    Ok(ExitStatus::default())
+                }
+            }
+        });
+        let poll = async {
+            sleep(Duration::from_millis(delay * 1000 - 100)).await;
+            rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                sample(after),
+                SystemTime::now(),
+                true,
+            );
+        };
+        let (result, ()) = tokio::join!(biased;command,poll);
+        assert_eq!(calls.get(), expected, "after={after:?} delay={delay}");
+        assert_eq!(result.is_ok(), expected == 2);
+    }
+}

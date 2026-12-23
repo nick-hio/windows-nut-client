@@ -102,6 +102,9 @@ impl Secrets {
         }
         values.extend(env::vars_os().filter_map(|(k, v)| {
             let key = k.to_str()?.to_ascii_uppercase();
+            if key == "WNC_ADMIN_TOKEN" && v.is_empty() {
+                return None;
+            }
             matches!(
                 key.as_str(),
                 "WNC_HOST" | "WNC_PORT" | "WNC_ADMIN_TOKEN" | "NUT_USERNAME" | "NUT_PASSWORD"

@@ -471,6 +471,20 @@ fn changed_environment_cancels_the_update() {
     assert!(verify_inputs(&path, &raw, &secrets).is_err());
 }
 
+fn cancel_gap(marker: &Path) {
+    if let Err(error) = std::fs::remove_file(marker)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::log::record(
+            marker.parent().unwrap(),
+            format_args!(
+                "Update cancelled. Could not remove the gap marker {}: {error}",
+                marker.display()
+            ),
+        );
+    }
+}
+
 struct Prepared {
     child: std::process::Child,
     staged: tempfile::TempPath,
@@ -502,7 +516,7 @@ impl Prepared {
         let start = chrono::Utc::now().timestamp_millis();
         begin_gap(&marker, start)?;
         let staged = self.staged.keep().inspect_err(|_| {
-            let _ = std::fs::remove_file(&marker);
+            cancel_gap(&marker);
         })?;
         let send: Result<()> = (|| {
             // A weekly install can have waited for mains power for an hour.
@@ -523,7 +537,7 @@ impl Prepared {
             Ok(())
         })();
         if let Err(e) = send {
-            let _ = std::fs::remove_file(&marker);
+            cancel_gap(&marker);
             let _ = std::fs::remove_file(staged);
             return Err(e);
         }

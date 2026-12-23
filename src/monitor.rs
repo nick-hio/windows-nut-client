@@ -262,38 +262,61 @@ fn command(system: &Path, force: bool, reason: Option<&str>) -> Command {
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(7);
 
-#[cfg(not(feature = "test-recorder"))]
-async fn dispatch(rules: &Shutdown, dir: &Path) -> Result<(), String> {
-    use std::process::Stdio;
-    let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
-    let system = PathBuf::from(root).join("System32");
-    let mut reason = rules.reason.as_deref();
-    loop {
-        let status = command(&system, rules.force, reason)
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map_err(|e| e.to_string())?;
-        if status.success() {
-            return Ok(());
-        }
-        if reason.take().is_none() {
-            return Err(status.to_string());
-        }
-        log::record(
-            dir,
-            "Shutdown with reason failed. Retrying with Windows default.",
-        );
+async fn dispatch<'a, F: Future<Output = Result<std::process::ExitStatus, String>>>(
+    config: &'a Config,
+    dir: &Path,
+    live: &Mutex<Live>,
+    execute: impl Fn(Option<&'a str>) -> F,
+) -> CommandResult {
+    let reason = config.shutdown.reason.as_deref();
+    let status = execute(reason).await?;
+    if status.success() {
+        return Ok(());
+    }
+    if reason.is_none() || !live.lock().unwrap().still_qualifies(config) {
+        return Err(status.to_string());
+    }
+    // The first command may have spanned several polls. Only the current
+    // decision can authorize starting another shutdown process.
+    log::record(
+        dir,
+        "Shutdown with reason failed. Retrying with Windows default.",
+    );
+    let status = execute(None).await?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(status.to_string())
     }
 }
 
+#[cfg(not(feature = "test-recorder"))]
+async fn run_command(
+    rules: &Shutdown,
+    _dir: &Path,
+    reason: Option<&str>,
+) -> Result<std::process::ExitStatus, String> {
+    use std::process::Stdio;
+    let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
+    let system = PathBuf::from(root).join("System32");
+    command(&system, rules.force, reason)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(feature = "test-recorder")]
-async fn dispatch(rules: &Shutdown, dir: &Path) -> Result<(), String> {
+async fn run_command(
+    rules: &Shutdown,
+    dir: &Path,
+    reason: Option<&str>,
+) -> Result<std::process::ExitStatus, String> {
     use std::io::Write;
-    let cmd = command(Path::new("System32"), rules.force, rules.reason.as_deref());
+    let cmd = command(Path::new("System32"), rules.force, reason);
     let args = cmd
         .as_std()
         .get_args()
@@ -305,7 +328,8 @@ async fn dispatch(rules: &Shutdown, dir: &Path) -> Result<(), String> {
         .append(true)
         .open(dir.join("requests.txt"))
         .map_err(|e| e.to_string())?;
-    writeln!(file, "{args}").map_err(|e| e.to_string())
+    writeln!(file, "{args}").map_err(|e| e.to_string())?;
+    Ok(std::process::ExitStatus::default())
 }
 
 #[derive(Default)]
@@ -316,7 +340,7 @@ pub struct Live {
     pub error: Option<String>,
     pub shutdown_error: Option<String>,
     decision: Decision,
-    qualifies: bool,
+    qualifying: Option<(SystemTime, Instant)>,
     latest_decision: Decision,
     checked: Option<SystemTime>,
     observed: Option<Instant>,
@@ -345,6 +369,13 @@ impl Live {
         self.checked
             .zip(self.observed)
             .is_some_and(|(at, observed)| fresh(at, observed, config))
+    }
+
+    fn still_qualifies(&self, config: &Config) -> bool {
+        self.fresh(config)
+            && self
+                .qualifying
+                .is_some_and(|(at, observed)| fresh(at, observed, config))
     }
 
     pub fn current(&self, config: &Config) -> Sample {
@@ -395,7 +426,10 @@ pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live:
         || read(&config, &secrets),
         || async {
             hooks.fire(&dir, Event::Shutdown);
-            let result = dispatch(&config.shutdown, &dir).await;
+            let result = dispatch(&config, &dir, &live, |reason| {
+                run_command(&config.shutdown, &dir, reason)
+            })
+            .await;
             if result.is_ok() {
                 hooks.fire(&dir, Event::AfterShutdown);
             }
@@ -487,16 +521,16 @@ async fn attempt<F: Future<Output = CommandResult>>(
             log::record(dir, "Before-shutdown hooks timed out");
         }
         let state = live.lock().unwrap();
-        if !state.qualifies
-            || !state.fresh(config)
-            || !fresh(request.acquired, request.observed, config)
-        {
+        if !state.still_qualifies(config) || !fresh(request.acquired, request.observed, config) {
             return None;
         }
     }
     let result = timeout(COMMAND_TIMEOUT, send())
         .await
         .unwrap_or_else(|_| Err("command timed out".into()));
+    if result.is_err() && !live.lock().unwrap().still_qualifies(config) {
+        return None;
+    }
     Some((request.level, result))
 }
 
@@ -552,7 +586,7 @@ impl Rule {
         // A failed poll during a before hook cannot retract a fresh
         // confirmed request. A newer valid poll can, including calibration.
         if !running || sample.power != Power::Unknown {
-            state.qualifies = decision.action == Action::Shutdown;
+            state.qualifying = (decision.action == Action::Shutdown).then_some((acquired, now));
         }
         let request = Request {
             level: Urgency::from(sample.power),
