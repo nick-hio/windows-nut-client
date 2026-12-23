@@ -68,7 +68,7 @@ With the initial settings, either threshold starts a 60-second delay while the U
 
 Choose minutes or seconds for runtime and time on battery. Select **Save changes** and check the rule summary under **This PC**.
 
-<img src="docs/rules.png" width="540" alt="Edit rules with Dry run on, a 25% charge threshold, 5 minutes of runtime and a 60-second delay" />
+<img src="docs/rules.png" width="540" alt="Edit rules with Dry run on, the Windows default shutdown reason, a 25% charge threshold, 5 minutes of runtime and a 60-second delay" />
 
 ### Before you turn off Dry run
 
