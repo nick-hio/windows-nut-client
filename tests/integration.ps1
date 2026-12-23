@@ -230,6 +230,23 @@ try {
     $client.WaitForExit()
     Start-Client
     Wait-State online idle
+    $history = Invoke-RestMethod "$base/api/history" -Headers $auth
+    if ($history.history.power -notcontains 'low_battery') { throw 'Lost SQLite history on restart' }
+    Expect-Http history 401
+    $first = @{password='integration-first-password';code=$admin}
+    $session = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body ($first | ConvertTo-Json)
+    Expect-Http status 401 $auth
+    $signedIn = @{Authorization="Bearer $($session.token)"}
+    Expect-Http status 200 $signedIn
+    $reset = & $exe --record-shutdown --reset-password
+    $credentials = @{password='integration-replacement-password';code=$reset}
+    Expect-Http login 200 @{} $credentials
+    Expect-Http status 401 $signedIn
+    Expect-Http login 401 @{} $credentials
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    Start-Client
+    Expect-Http login 200 @{} @{password=$credentials.password}
 } finally {
     $env:WNC_ADMIN_TOKEN = $inheritedToken
     $listener.Stop()

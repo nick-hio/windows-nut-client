@@ -6,7 +6,7 @@ Monitor a UPS through a Network UPS Tools (NUT) server. Each Windows PC can use 
 
 ## Run on Windows
 
-Download **windows-nut-client-x64** from a [successful push to main](https://github.com/nick-hio/windows-nut-client/actions/workflows/windows.yml?query=branch%3Amain+event%3Apush). For changes still on `dev`, [build that branch from source](#development).
+Download **windows-nut-client-x64.zip** from the [latest release](https://github.com/nick-hio/windows-nut-client/releases/latest). For changes still on `dev`, [build that branch from source](#development).
 
 Extract the package to a private, writable folder. Protect the executable, settings and admin token. Anyone who can change the files or read the token can control shutdown.
 
@@ -14,7 +14,7 @@ Choose **one** way to run the monitor on each PC.
 
 ### Start at system startup
 
-Use the scheduled task to monitor the UPS before sign-in and after sign-out. It can start and keep running on battery. It has no desktop window or tray icon.
+Use the Windows service to monitor the UPS before sign-in and after sign-out. It can start and keep running on battery. It has no desktop window or tray icon.
 
 Open Windows PowerShell as administrator in the extracted folder. Run the installer below. To change the dashboard port, append `-Port 8081`.
 
@@ -22,26 +22,25 @@ Open Windows PowerShell as administrator in the extracted folder. Run the instal
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1
 ```
 
-The installer copies the executable to a new `%ProgramFiles%\WindowsNUTClient` folder. It starts `WindowsNUTMonitor` as SYSTEM with fresh settings and checks the local power API.
+The installer copies the executable to a new `%ProgramFiles%\WindowsNUTClient` folder. It starts `WindowsNUTMonitor` as SYSTEM with fresh settings and checks the service listener.
 
 ### Run while signed in
 
-Open `target\release\windows-nut-client.exe` and select **Open dashboard**. You can also move the executable to a private, writable folder before launch.
+Open `wnc.exe` and select **Open dashboard**. You can also move the executable to a private, writable folder before launch.
 
 - Closing the app window keeps monitoring active by default. Click the lightning bolt in the notification area to reopen it.
 - To stop monitoring, right-click the icon and choose **Exit**. Check **Show hidden icons** if needed.
-- To stop on window close, open **Preferences**. Turn off **Keep monitoring when the window closes** and select **Save changes**.
 
 Closing a browser tab leaves the monitor running. Signing out of Windows stops a direct launch.
 
 ## Connect to your UPS
 
-On first launch, the monitor creates `config.yaml` beside the running executable. It generates a random admin token in `.env` unless you already supplied the file or token. For the scheduled task, open `%ProgramFiles%\WindowsNUTClient\.env` as administrator.
+On first launch, the monitor creates `config.yaml` beside the running executable. It generates a random admin token in `.env` unless you supplied a token. For the Windows service, open `%ProgramFiles%\WindowsNUTClient\.env` as administrator.
 
 If NUT requires a login, add `NUT_USERNAME` and `NUT_PASSWORD` to `.env` and restart the monitor. Use a trusted network or tunnel. NUT credentials travel in plain text.
 
 1. Open the [local dashboard](http://127.0.0.1:8080/). Use your chosen port if you changed it.
-2. Paste the value after `WNC_ADMIN_TOKEN=` into **Admin token**. Select **Open dashboard**.
+2. Paste the value after `WNC_ADMIN_TOKEN=` into **Setup token**. Create a password of 12 to 256 characters. Select **Open dashboard**.
 3. Open **Configuration**. Enter the **NUT server** address and **UPS name**.
 4. Check the port (default `3493`) and poll interval (default 5 seconds). Turn on **Authentication** if required.
 5. Select **Test connection**. This reads the UPS once with the proposed settings. It leaves the saved configuration and running monitor unchanged.
@@ -49,9 +48,15 @@ If NUT requires a login, add `NUT_USERNAME` and `NUT_PASSWORD` to `.env` and res
 
 ![Configuration showing a successful connection test and the saved YAML for a simulated UPS](docs/configuration.png)
 
+### Recover a lost password
+
+Select **Forgot password?**. In PowerShell on the monitor PC, run `.\wnc.exe --reset-password` in its installation directory. Use an elevated terminal for the service. Include the original `--config` path if applicable. Paste the single-use code within ten minutes and create a new password. This revokes all sessions without interrupting polling.
+
+The setup token can administer the API until you set a password. After setup, WNC stores an Argon2id password hash beside the YAML. Sessions expire after 12 hours or a restart.
+
 ## Set shutdown rules
 
-Select **Edit rules** under **This PC**. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
+Select **Edit rules** under **This PC**. Choose a shutdown reason from the codes Windows reports, or keep the system default. See [power event commands](CONFIGURATION.md#power-event-commands) for local scripts. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
 
 With the initial settings, either threshold starts a 60-second delay while the UPS runs on battery.
 
@@ -68,7 +73,7 @@ Choose minutes or seconds for runtime and time on battery. Select **Save changes
 ### Before you turn off Dry run
 
 - Keep the NUT server and network powered during outages.
-- For the scheduled task, verify monitoring after a restart and a cold start.
+- For the Windows service, verify monitoring after a restart and a cold start.
 - Check that the monitor account can shut down Windows. Open apps or signed-in users can block shutdown.
 - Review [unattended operation](CONFIGURATION.md#unattended-operation). **Lost contact on battery** bypasses the delay. **Force apps to close** can discard unsaved work. Both are off by default.
 
@@ -78,12 +83,14 @@ Low battery while on battery (`OB LB`) and forced shutdown (`FSD`) bypass the no
 
 ## Review power history
 
-On **Overview**, choose **15 min**, **1 hour**, **6 hours** or **24 hours**. The range applies to both panels.
+On **Overview**, choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **24 hours**. The range applies to both panels.
 
-- **Power history** plots battery charge and UPS load. Shaded areas show time on battery.
-- **Power events** lists the latest status changes, including when power returned.
+- **Power history** plots battery charge and UPS load. Amber shows battery operation. Violet marks gaps during updates.
+- **Power events** lists the latest status changes, including when power returned. Numbers count events within the last 24 hours.
 
-The monitor keeps up to 24 hours of readings in memory. Restarting the app or changing the NUT connection clears history. Changing rules or the poll interval preserves it. History never drives shutdown decisions.
+Open **History** to browse saved UPS sources in six-hour windows. Choose **Earlier**, **Later**, **Latest** or jump to the end of a date in your selected time zone. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
+
+A storage warning means WNC could not save readings. It retries on the next poll and buffers up to 256 failed writes in memory. Longer outages can lose readings. The graph marks gaps in recorded data. WNC stores history in `config.yaml.sqlite3` beside the configuration. By default it keeps all readings. Set a retention period in days to delete older records across all sources on save and hourly. Only fresh polls can trigger shutdown.
 
 Change the time zone on **Overview**, or preview it in **Preferences** and select **Save changes**. The choice stays in this browser.
 
@@ -93,13 +100,13 @@ Change the time zone on **Overview**, or preview it in **Preferences** and selec
 
 The monitor validates each configuration save and backs up the previous file as `config.yaml.bak`. Saving connection settings, rules or app preferences through the forms removes YAML comments. Use **Edit YAML** to keep comments.
 
-Changing the NUT connection, poll interval or shutdown rules resets shutdown timers. Changes to the Windows app and local power API preferences take effect immediately and preserve timers. Restart the monitor after editing files directly.
+Changing the NUT connection, poll interval or shutdown rules resets shutdown timers. Changes to update, history and power API preferences take effect immediately and preserve timers. Restart the monitor after editing files directly.
 
 ## Read UPS power from another app
 
-By default, any local process can read `GET http://127.0.0.1:8080/api/power` without a token. It returns the cached sample without polling NUT. Dashboard status and settings still require the admin token.
+By default, any local process can read `GET http://127.0.0.1:8080/api/power` without a token. It returns the cached sample without polling NUT. Dashboard status and settings require authentication.
 
-The server listens on IPv4 loopback and accepts the host names `127.0.0.1` and `localhost`. Keep this route off remote proxies.
+The default listener is loopback only. Changing [WNC_HOST](CONFIGURATION.md#environment) also exposes this endpoint on the selected interface.
 
 ```powershell
 try {
@@ -119,13 +126,31 @@ try {
 }
 ```
 
-`power` is `online`, `on_battery`, `low_battery`, `calibrating`, `forced_shutdown` or `unknown`. Missing metrics are null.
+| JSON field | Type and meaning |
+| --- | --- |
+| `power` | Normalized state. See the table below in priority order. |
+| `status` | Raw NUT `ups.status` string with space-separated flags, or null |
+| `sampled_at` | Time the monitor finished reading NUT in UTC, RFC 3339, or null |
+| `battery_percent` | Battery charge, number from 0 to 100, or null |
+| `runtime_seconds` | Estimated runtime, number from 0 to 31536000 seconds, or null |
+| `load_percent` | UPS load, number from 0 to 1000, or null. Overloads can exceed 100. |
+
+| `power` | Condition |
+| --- | --- |
+| `forced_shutdown` | `FSD` present, even during calibration |
+| `calibrating` | `CAL` present |
+| `online` | `OL` without `OB` |
+| `low_battery` | `OB LB` without `OL` |
+| `on_battery` | `OB` without `OL` or `LB` |
+| `unknown` | Missing, stale, ambiguous or invalid status, or a communication error |
+
+Missing, nonnumeric and out-of-range metrics return null independently. A duplicate recognized field invalidates the sample. The public endpoint omits shutdown rules, decisions and credentials.
 
 At startup or after a failed poll, the API returns HTTP 200 with `unknown` and null readings. The same applies to samples older than `poll_seconds + 8` seconds.
 
 Treat connection failures as unknown too. Check the UTC `sampled_at` for a shorter freshness limit.
 
-To disable access, turn off **Local power API** in **Preferences** and save. The endpoint returns HTTP 404. Monitoring and the dashboard keep working.
+To disable access, turn off **Power API** in **Preferences** and save. The endpoint returns HTTP 404. Monitoring and the dashboard keep working.
 
 ## Manage the monitor
 
@@ -134,7 +159,7 @@ To disable access, turn off **Local power API** in **Preferences** and save. The
 Run this example from the executable folder. Create the configuration folder first.
 
 ```powershell
-.\windows-nut-client.exe --no-window --config "$env:LOCALAPPDATA\WindowsNUTClient\config.yaml" --port 8081
+.\wnc.exe --no-window --config "$env:LOCALAPPDATA\WindowsNUTClient\config.yaml" --port 8081
 ```
 
 - `--no-window` skips the desktop window and tray icon. Keep the terminal open. Press Ctrl+C to stop.
@@ -143,30 +168,23 @@ Run this example from the executable folder. Create the configuration folder fir
 
 ### Troubleshooting
 
-- **Dashboard unavailable at startup** — Monitoring and shutdown continue. The monitor retries the port every three seconds. Verify the port owner before entering the token. The power API also needs this port.
+- **Dashboard unavailable at startup** — Monitoring and shutdown continue. Without `WNC_PORT`, the monitor retries every three seconds. With `WNC_PORT`, check `monitor.log` for the fallback port. Verify the port owner before entering credentials. The power API also needs this port.
 - **Dashboard disconnected** — Sign in again in the same tab to resume edits. Reloading discards unsaved changes.
 - **Startup or shutdown errors** — Check `monitor.log` beside the YAML file. At 1 MiB, it rotates to `monitor.log.old`. A stalled disk can cause missed entries.
 
-### Scheduled task
+### Windows service
 
-Run these commands as administrator.
+Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Restart-Service WindowsNUTMonitor` as administrator. To remove the service, stop it and run `sc.exe delete WindowsNUTMonitor`. Keep the installation directory until you have a private backup.
 
-| Action | PowerShell command |
-| --- | --- |
-| Stop now | `Stop-ScheduledTask WindowsNUTMonitor` |
-| Start now | `Start-ScheduledTask WindowsNUTMonitor` |
-| Disable automatic startup | `Disable-ScheduledTask WindowsNUTMonitor` |
-| Enable automatic startup | `Enable-ScheduledTask WindowsNUTMonitor` |
+**Migrating a scheduled task** · While on mains power, stop the old task, back up its entire directory privately and unregister it. Move the old directory aside. Run the installer, stop the service, restore your YAML and `.env` into the protected directory and run `.\wnc.exe --check`. Start the service and verify fresh readings. Never run both monitors together.
 
-Upgrade while the PC is on mains power.
+### In-app updates
 
-1. Stop the task and wait for it to exit.
-2. Back up `%ProgramFiles%\WindowsNUTClient` privately.
-3. Replace only `windows-nut-client.exe` with a trusted build.
-4. Run `.\windows-nut-client.exe --check` in the installation folder.
-5. After validation, start the task and verify current readings. If startup fails, stop the task and restore the backup.
+Windows x64 builds check GitHub at startup and every six hours. In **Preferences**, select **Check for updates** or **Install now**. Automatic installation defaults to off. Enable it and save a weekday and time in the monitor PC’s local time zone. The monitor must be running during that minute.
 
-To remove the task, stop it and run `Unregister-ScheduledTask WindowsNUTMonitor`. Back up your settings before deleting the installation folder.
+Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and validates the configuration with the staged binary. Installation requires fresh mains power, an idle shutdown policy and confirmation that queued readings were saved. If the history database stays unavailable, WNC keeps monitoring and defers installation. A scheduled install waits up to an hour for mains power. If the final checks fail, use **Install now** or wait for the next scheduled install. Editing the configuration or restarting cancels that pending install. Manual installs can be retried on mains power. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
+
+Use a private, writable directory with one monitor per executable. If startup fails, the helper tries to restore the previous binary. Automatic installation skips that release after rollback. You can retry manually after WNC has saved the previous update gap in SQLite. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
 
 ## Development
 
@@ -188,11 +206,11 @@ node --check client/static/app.js
 node --check client/static/history.js
 node --test tests/dashboard.mjs
 cargo build --locked --features test-recorder
-.\tests\integration.ps1 .\target\debug\windows-nut-client.exe
+.\tests\integration.ps1 .\target\debug\wnc.exe
 ```
 
 The integration test uses a simulated UPS. The `test-recorder` build requires `--record-shutdown` and records shutdown requests to a file. **Never install it for protection.**
 
-To test the window and tray, sign in to Windows with Explorer running. Run `.\tests\desktop.ps1 .\target\release\windows-nut-client.exe`. It uses an isolated dry-run configuration.
+To test the window and tray, sign in to Windows with Explorer running. Run `.\tests\desktop.ps1 .\target\release\wnc.exe`. It uses an isolated dry-run configuration.
 
-Open pull requests against `dev`. Windows CI checks pull requests and pushes to `dev` and `main`. It also tests the scheduled task and runtime linkage. Only pushes to `main` publish the installation package.
+Open pull requests against `dev`. Windows CI checks pull requests and pushes to `dev` and `main`. CI also checks the Windows service, update helper and runtime linkage. A merged promotion PR from `dev` into `main` publishes the tested executable, installation bundle and checksums as `v0.2.<workflow run number>`. Merging into `dev` does not publish a release.

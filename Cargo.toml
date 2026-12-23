@@ -1,6 +1,6 @@
 [package]
 name = "windows-nut-client"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
@@ -9,7 +9,11 @@ test-recorder = []
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+argon2 = "0.5"
+rusqlite = { version = "0.44", features = ["bundled"] }
+semver = "1"
+ureq = { version = "3", features = ["json"] }
+axum = { version = "0.8", default-features = false, features = ["query", "http1", "json", "tokio"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 getrandom = { version = "0.4", features = ["std"] }
@@ -29,7 +33,12 @@ tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
-    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console",
+    "Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_Graphics_Gdi", "Win32_System_Console",
     "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop",
     "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
+windows-service = "0.8"
+
+[[bin]]
+name = "wnc"
+path = "src/main.rs"

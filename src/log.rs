@@ -47,7 +47,7 @@ pub fn record(dir: &Path, message: impl std::fmt::Display) {
 // drain pending events and record the exit without hanging on a stalled disk.
 pub fn stopped(dir: &Path) {
     let (done, written) = mpsc::channel();
-    enqueue(dir, "Monitoring stopped from desktop", Some(done));
+    enqueue(dir, "Monitoring stopped", Some(done));
     let _ = written.recv_timeout(std::time::Duration::from_millis(250));
 }
 
@@ -71,4 +71,9 @@ fn append(dir: &Path, line: &str) -> io::Result<()> {
         OpenOptions::new().create(true).append(true).open(file)?,
         "{line}"
     )
+}
+
+#[cfg(windows)]
+pub fn update(dir: &Path, message: &str) {
+    let _ = append(dir, &format!("{} {message}", crate::nut::timestamp()));
 }

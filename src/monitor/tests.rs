@@ -18,7 +18,7 @@ impl Rule {
         send: impl FnOnce() -> F,
     ) {
         if let Some(request) = self.observe(config, dir, live, reading, acquired, false) {
-            let (level, result) = attempt(config, live, request, send).await.unwrap();
+            let (level, result) = attempt(config, dir, live, request, send).await.unwrap();
             self.finish(config, dir, live, level, result);
         }
     }
@@ -740,6 +740,7 @@ async fn pause_before_dispatch_discards_decision() {
     });
     let result = attempt(
         &config,
+        Path::new("."),
         &live,
         Request {
             level: Urgency::LowBattery,
@@ -942,7 +943,7 @@ async fn wall_clock_rollback_cannot_revive_telemetry_or_queued_commands() {
         Power::OnBattery
     );
     assert!(
-        attempt(&config, &live, request, || async {
+        attempt(&config, dir.path(), &live, request, || async {
             panic!("expired command")
         })
         .await
@@ -953,12 +954,12 @@ async fn wall_clock_rollback_cannot_revive_telemetry_or_queued_commands() {
 #[test]
 fn shutdown_command_can_only_target_this_pc() {
     let system = Path::new("System32");
-    let forced = command(system, true);
+    let forced = command(system, true, None);
     assert_eq!(
         forced.as_std().get_args().collect::<Vec<_>>(),
         ["/s", "/t", "0", "/f"]
     );
-    let cmd = command(system, false);
+    let cmd = command(system, false, None);
     assert_eq!(cmd.as_std().get_program(), system.join("shutdown.exe"));
     assert_eq!(
         cmd.as_std().get_args().collect::<Vec<_>>(),
@@ -1210,5 +1211,111 @@ fn all_five_poll_combinations_respect_shared_and_independent_delays() {
             continuous || resumed,
             "{history:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn before_hook_preserves_fresh_fsd_across_contact_loss_but_respects_calibration() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    let exe = std::env::current_exe().unwrap();
+    std::fs::write(
+        dir.path().join("hooks.yaml"),
+        format!(
+            "- event: before_shutdown\n  program: '{}'\n  args: ['--list']",
+            exe.display()
+        ),
+    )
+    .unwrap();
+    for (reading, expected) in [
+        (Err("offline".into()), true),
+        (sample(Power::Calibrating), false),
+    ] {
+        let mut rule = Rule::default();
+        let live = Mutex::new(Live {
+            hooks: Hooks::load(dir.path()).unwrap(),
+            ..Default::default()
+        });
+        let request = rule
+            .observe(
+                &config,
+                dir.path(),
+                &live,
+                sample(Power::ForcedShutdown),
+                SystemTime::now(),
+                false,
+            )
+            .unwrap();
+        let mut ran = false;
+        let invoke = attempt(&config, dir.path(), &live, request, || async {
+            ran = true;
+            Ok(())
+        });
+        let poll = async {
+            rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), true);
+        };
+        tokio::join!(biased; invoke,poll);
+        assert_eq!(ran, expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_shutdown_reason_rechecks_eligibility_before_fallback() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+    use std::{cell::Cell, process::ExitStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.reason = Some("6:12".into());
+    config.poll_seconds = 1;
+    for (after, delay, expected) in [
+        (Power::Calibrating, 1, 1),
+        (Power::OnBattery, 1, 1),
+        (Power::LowBattery, 1, 2),
+        (Power::Unknown, 1, 2),
+        (Power::Unknown, 10, 1),
+    ] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(Power::LowBattery),
+            SystemTime::now(),
+            false,
+        )
+        .unwrap();
+        let calls = Cell::new(0);
+        let command = dispatch(&config, dir.path(), &live, |reason| {
+            calls.set(calls.get() + 1);
+            async move {
+                if reason.is_some() {
+                    sleep(Duration::from_secs(delay)).await;
+                    Ok(ExitStatus::from_raw(0x100))
+                } else {
+                    Ok(ExitStatus::default())
+                }
+            }
+        });
+        let poll = async {
+            sleep(Duration::from_millis(delay * 1000 - 100)).await;
+            rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                sample(after),
+                SystemTime::now(),
+                true,
+            );
+        };
+        let (result, ()) = tokio::join!(biased;command,poll);
+        assert_eq!(calls.get(), expected, "after={after:?} delay={delay}");
+        assert_eq!(result.is_ok(), expected == 2);
     }
 }

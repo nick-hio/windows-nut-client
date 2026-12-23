@@ -19,3 +19,10 @@ monitor.log.old
 
 .idea/
 .vscode/
+*.sqlite3*
+*.yaml.password
+*.yaml.reset
+*.yaml.update
+hooks.yaml
+*.yaml.last-update
+*.yaml.rollback

@@ -1,15 +1,21 @@
 name: Test and build
 on:
   pull_request:
+    types: [opened, reopened, synchronize, closed]
   push:
     branches: [main, dev]
 permissions:
   contents: read
 jobs:
   windows:
+    if: github.event.action != 'closed' || (github.event.pull_request.merged && github.base_ref == 'main')
+    env:
+      WNC_VERSION: 0.2.${{ github.run_number }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.action == 'closed' && github.event.pull_request.merge_commit_sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
@@ -17,29 +23,53 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: node --check client/static/app.js
+      - run: node --check client/static/history.js
       - run: node --test tests/dashboard.mjs
       - run: cargo test --locked
       - run: cargo build --locked --release
       - name: Check static Visual C++ runtime linkage
         run: |
-          $bytes = [IO.File]::ReadAllBytes((Resolve-Path target/release/windows-nut-client.exe).Path)
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path target/release/wnc.exe).Path)
           if ([Text.Encoding]::ASCII.GetString($bytes) -match 'VCRUNTIME[0-9_]+\.dll') {
             throw 'The executable requires a separate Visual C++ runtime'
           }
       - run: cargo build --locked --features test-recorder
       - name: Exercise the local monitor with shutdown replaced by a recorder
-        run: ./tests/integration.ps1 ./target/debug/windows-nut-client.exe
-      - name: Check boot installation and battery settings
+        run: ./tests/integration.ps1 ./target/debug/wnc.exe
+      - name: Check the update restart and rollback helper
+        run: ./tests/update.ps1 ./target/release/wnc.exe
+      - name: Check Windows service installation and restart
         shell: powershell
         run: .\tests\install.ps1
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event.action == 'closed' && github.event.pull_request.merged && github.base_ref == 'main'
         with:
           name: windows-nut-client-x64
           path: |
-            target/release/windows-nut-client.exe
+            target/release/wnc.exe
             windows/InstallMonitor.ps1
             README.md
             docs/*.png
             CONFIGURATION.md
             config.example.yaml
+
+  release:
+    needs: windows
+    if: github.event.action == 'closed' && github.event.pull_request.merged && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-nut-client-x64
+      - name: Publish tested Windows executable and installation bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          TAG: v0.2.${{ github.run_number }}
+        run: |
+          cp target/release/wnc.exe .
+          zip -r windows-nut-client-x64.zip wnc.exe windows docs *.md config.example.yaml
+          sha256sum wnc.exe windows-nut-client-x64.zip > SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$MERGE_SHA" --generate-notes wnc.exe windows-nut-client-x64.zip SHA256SUMS

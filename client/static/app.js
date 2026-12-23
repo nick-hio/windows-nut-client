@@ -52,7 +52,7 @@ function formatDate(timestamp, select = zone) {
 $("prefZone").onchange = () => {
   $("timePreview").textContent = formatDate(Date.now(), $("prefZone"));
 };
-for (const m of [15, 60, 360, 1440]) {
+for (const m of [15, 60, 360, 720, 1440]) {
   $("range" + m).onclick = () => {
     minutes = m;
     renderHistory(lastStatus);
@@ -77,13 +77,13 @@ const labels = {
   local_error: "Shutdown failed",
 };
 async function api(path, body) {
-  if (!token) throw Error("Sign in again.");
+  if (!token && path !== "login") throw Error("Sign in again.");
   const response = await fetch("/api/" + path, {
     redirect: "error",
     signal: AbortSignal.timeout(8000),
     method: body ? "PUT" : "GET",
     headers: {
-      Authorization: "Bearer " + token,
+      ...(token ? { Authorization: "Bearer " + token } : {}),
       "Content-Type": "application/json",
     },
     body: body ? JSON.stringify(body) : undefined,
@@ -114,6 +114,8 @@ function show(data, requestedAt) {
     }
   }
   lastStatus = data;
+  $("archiveFailure").hidden = data.archive_available !== false;
+  if (data.updates) showUpdates(data.updates);
   const state = data.state;
   $("source").textContent = $("serverSource").textContent = data.ups + " @ " + data.host;
   $("power").textContent = $("serverState").textContent = labels[state.power];
@@ -179,8 +181,19 @@ async function refresh() {
 $("login").onsubmit = async (event) => {
   event.preventDefault();
   const current = ++session;
-  token = $("token").value;
   try {
+    const length = Array.from($("token").value).length;
+    if (!$("codeRow").hidden && (length < 12 || length > 256)) throw Error("Use a password of 12–256 characters.");
+    const result = await api("login", {
+      password: $("token").value,
+      code: $("codeRow").hidden ? undefined : $("code").value,
+    });
+    if (current !== session) return;
+    token = result.token;
+    $("code").value = "";
+    $("token").value = "";
+    setupNeeded = false;
+    loginMode(false);
     // A save from the disconnected session may commit during sign-in.
     // Do not reveal the dashboard until its status reflects that save.
     let data, requestedAt, request;
@@ -201,7 +214,58 @@ $("login").onsubmit = async (event) => {
     if (current === session) $("error").textContent = error.message;
   }
 };
-$("logout").onclick = () => location.reload();
+$("logout").onclick = async () => {
+  try { await api("logout", {}); } finally { location.reload(); }
+};
+
+let setupNeeded = false;
+function loginMode(reset) {
+  const setting = reset || setupNeeded;
+  $("loginTitle").textContent = reset ? "Reset password" : setting ? "Create password" : "Sign in";
+  $("passwordLabel").textContent = setting ? "New password (12–256 characters)" : "Password";
+  $("token").autocomplete = setting ? "new-password" : "current-password";
+  $("token").minLength = setting ? 12 : 1;
+  $("codeRow").hidden = !setting;
+  $("code").required = setting;
+  $("codeLabel").textContent = reset ? "Recovery code" : "Setup token";
+  $("setupHint").hidden = reset;
+  $("resetHint").hidden = !reset;
+  $("forgot").textContent = reset ? "Back" : "Forgot password?";
+  $("forgot").onclick = () => loginMode(!reset);
+  $("error").textContent = "";
+}
+api("login").then((needed) => {
+  if (session) return;
+  setupNeeded = needed;
+  loginMode(false);
+}).catch(() => { $("error").textContent = "Cannot reach the monitor. Reload to try again."; });
+
+for (const [i, day] of ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"].entries())
+  $("weekday").add(new Option(day, i));
+$("autoUpdate").onchange = () => {
+  $("schedule").hidden = !$("autoUpdate").checked;
+  $("updateTime").required = $("autoUpdate").checked;
+};
+function showUpdates(info) {
+  $("version").textContent = "Version " + info.current;
+  $("updateMessage").textContent = info.rollback && info.rollback !== info.current
+    ? "Version " + info.rollback + " rolled back. " + info.message : info.message;
+  $("checkUpdates").disabled = info.busy || !info.supported;
+  $("installUpdate").hidden = !info.latest || info.busy;
+  $("available").hidden = !info.latest || page === "prefs";
+  $("available").textContent = "Version " + info.latest + " available · View updates";
+}
+async function update(install) {
+  if (install && (dirty || !confirm("Restart monitoring to install the latest version? You’ll need to sign in again."))) {
+    if (dirty) $("notice").textContent = "Save or cancel changes first.";
+    return;
+  }
+  try { showUpdates(await api("update", { install })); }
+  catch (error) { $("notice").textContent = error.message; }
+}
+$("available").onclick = () => openView("prefs");
+$("checkUpdates").onclick = () => update(false);
+$("installUpdate").onclick = () => update(true);
 
 const criteria = [
   "battery_below",
@@ -218,6 +282,12 @@ function units(key, value) {
 }
 function fillRules(config) {
   const rules = config.shutdown;
+  $("reason").replaceChildren();
+  $("reason").add(new Option("Windows default", ""));
+  for (const [code, label] of Object.entries(edit.reasons ?? {}))
+    $("reason").add(new Option(label + " (" + code + ")", code));
+  $("reasonRow").hidden = !Object.keys(edit.reasons ?? {}).length;
+  $("reason").value = rules.reason ?? "";
   for (const key of ["dry_run", "force"]) $(key).checked = rules[key];
   for (const key of criteria) {
     const input = $(key),
@@ -266,17 +336,26 @@ function fillPage(doc) {
       row.append(number, line.slice(0, split), value);
       $("preview").append(row);
     }
+  } else if (page === "archive") {
+    $("history_days").value = doc.config.history_days || "";
+    $("retentionMessage").textContent = "Leave blank to keep all history.";
   } else if (page === "prefs") {
-    $("keep_running_on_closeRow").hidden = !doc.desktop;
-    for (const key of ["keep_running_on_close", "power_api_enabled"]) $(key).checked = doc.config[key];
+    $("power_api_enabled").checked = doc.config.power_api_enabled;
+    $("autoUpdate").checked = doc.config.updates?.enabled ?? false;
+    $("weekday").value = doc.config.updates?.day ?? 0;
+    $("updateTime").value = doc.config.updates?.time ?? "03:00";
+    $("autoUpdate").onchange();
+    if (lastStatus?.updates) showUpdates(lastStatus.updates);
     $("prefZone").value = zone.value;
     $("prefZone").onchange();
   }
 }
 function setPage(next) {
   page = next;
+  if (lastStatus?.updates) showUpdates(lastStatus.updates);
   for (const [id, nav] of [
     ["overview", "home"],
+    ["archive", "historyNav"],
     ["configuration", "settings"],
     ["prefs", "preferences"],
   ]) {
@@ -287,7 +366,7 @@ function setPage(next) {
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 }
 setPage("overview");
-async function openView(next) {
+async function openView(next, archiveEnd) {
   if (saving || modal) return;
   const current = session,
     request = ++editorRequest;
@@ -305,11 +384,20 @@ async function openView(next) {
     } else {
       setPage(next);
       fillPage(doc);
+      if (next === "archive") await loadArchive(archiveEnd);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
   }
 }
+$("historyNav").onclick = () => openView("archive");
+$("allEvents").onclick = async () => {
+  await openView("archive", $("allEvents").archiveEnd);
+  if (page === "archive") {
+    $("eventSection").focus();
+    $("eventSection").scrollIntoView();
+  }
+};
 $("home").onclick = () => openView("overview");
 $("settings").onclick = () => openView("configuration");
 $("preferences").onclick = () => openView("prefs");
@@ -325,19 +413,30 @@ $("copy").onclick = async () => {
 };
 function resetProbe() {
   probeRequest++;
+  $("result").className = "";
   $("result").textContent = "";
   $("test").disabled = false;
 }
+$("port").onblur = () => {
+  if ($("port").value === "") $("port").value = "3493";
+};
 $("test").onclick = async () => {
   if (!$("connectionForm").reportValidity()) return;
   const request = ++probeRequest;
   $("test").disabled = true;
+  $("result").className = "";
   $("result").textContent = "Testing…";
   try {
     await api("test-connection", draft("connection"));
-    if (request === probeRequest) $("result").textContent = "Connection successful";
+    if (request === probeRequest) {
+      $("result").className = "success";
+      $("result").textContent = "Connection successful";
+    }
   } catch (error) {
-    if (request === probeRequest) $("result").textContent = error.message;
+    if (request === probeRequest) {
+      $("result").className = "failure";
+      $("result").textContent = error.message;
+    }
   } finally {
     if (request === probeRequest) $("test").disabled = false;
   }
@@ -346,17 +445,22 @@ function draft(kind) {
   const { revision, config } = structuredClone(edit);
   if (kind === "raw") return { revision, yaml: $("yaml").value };
   if (kind === "editor") {
+    if ("reason" in config.shutdown) config.shutdown.reason = $("reason").value || null;
     for (const key of ["dry_run", "force"]) config.shutdown[key] = $(key).checked;
     for (const key of criteria) {
       const scale = $(key + "Unit").value === "min" ? 60 : 1;
       config.shutdown[key] = $(key).disabled ? null : $(key).valueAsNumber * scale;
     }
+  } else if (kind === "retention") {
+    config.history_days = $("history_days").valueAsNumber || 0;
   } else if (kind === "prefs") {
-    if (edit.desktop) config.keep_running_on_close = $("keep_running_on_close").checked;
+    if (config.updates) config.updates = {
+      enabled: $("autoUpdate").checked, day: Number($("weekday").value), time: $("updateTime").value || config.updates.time,
+    };
     config.power_api_enabled = $("power_api_enabled").checked;
   } else {
     for (const key of ["host", "ups"]) config.nut[key] = $(key).value;
-    config.nut.port = $("port").valueAsNumber;
+    config.nut.port = $("port").value === "" ? 3493 : $("port").valueAsNumber;
     config.nut.authenticate = $("authenticate").checked;
     config.poll_seconds = $("poll_seconds").valueAsNumber;
   }
@@ -424,3 +528,14 @@ async function save(kind) {
   show(saved.status, requestedAt);
   await refresh();
 }
+
+
+$("retentionForm").oninput = () => { dirty = true; };
+$("retentionForm").onsubmit = async (event) => {
+  event.preventDefault();
+  if (saving) return;
+  const days = $("history_days").valueAsNumber;
+  if (days && !confirm("Permanently delete readings older than " + days + " days for all UPS sources?")) return;
+  await save("retention");
+  if (!dirty && page === "archive") await loadArchive();
+};

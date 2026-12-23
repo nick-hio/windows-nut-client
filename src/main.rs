@@ -1,10 +1,18 @@
+mod auth;
 mod config;
 #[cfg(all(windows, not(feature = "test-recorder")))]
 mod desktop;
 mod history;
+mod hooks;
 mod log;
 mod monitor;
 mod nut;
+#[cfg(windows)]
+mod ready;
+mod reasons;
+#[cfg(windows)]
+mod service;
+mod updates;
 
 use anyhow::{Context, Result};
 use axum::{
@@ -26,18 +34,30 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use subtle::ConstantTimeEq;
+
 use tokio::{net::TcpListener, sync::Mutex as AsyncMutex, task::JoinHandle};
 
 #[derive(Parser)]
-#[command(about = "Monitor a UPS and serve the Windows NUT Client dashboard on loopback")]
+#[command(about = "Monitor a UPS and serve the Windows NUT Client dashboard ")]
 struct Args {
     /// YAML file (default: config.yaml beside this executable)
     #[arg(long)]
     config: Option<PathBuf>,
     /// Dashboard and read-only power API port
-    #[arg(long, default_value_t = 8080)]
-    port: u16,
+    #[arg(long)]
+    port: Option<u16>,
+    /// Print a single-use password recovery code, valid for ten minutes
+    #[arg(long)]
+    reset_password: bool,
+    /// Run under the Windows Service Control Manager
+    #[arg(long)]
+    service: bool,
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    finish_update: Option<PathBuf>,
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    ready_event: Option<String>,
     /// Keep the monitor attached to the terminal without a desktop window or tray
     #[arg(long)]
     no_window: bool,
@@ -57,39 +77,37 @@ struct Server {
     config: Arc<Config>,
     live: Arc<Mutex<Live>>,
     worker: JoinHandle<()>,
+    archive: Option<history::Archive>,
+    auth: auth::Auth,
+    updates: updates::State,
+    hooks: hooks::Hooks,
 }
 
 impl Server {
-    fn start(
-        path: PathBuf,
-        secrets: Arc<Secrets>,
-        raw: String,
-        config: Config,
+    fn worker(
+        path: &std::path::Path,
+        secrets: &Arc<Secrets>,
+        config: &Arc<Config>,
         history: history::History,
-    ) -> Self {
-        let config = Arc::new(config);
-        let live = Arc::new(Mutex::new(Live::with_history(history)));
+        hooks: &hooks::Hooks,
+    ) -> (Arc<Mutex<Live>>, JoinHandle<()>) {
+        let mut state = Live::with_history(history);
+        state.hooks = hooks.clone();
+        let live = Arc::new(Mutex::new(state));
         let worker = tokio::spawn(monitor::run(
             config.clone(),
             secrets.clone(),
             path.parent().unwrap().to_owned(),
             live.clone(),
         ));
-        Self {
-            path,
-            secrets,
-            raw,
-            config,
-            live,
-            worker,
-        }
+        (live, worker)
     }
 
     fn authorize(&self, headers: &HeaderMap) -> Result<(), ApiError> {
-        let expected = format!("Bearer {}", self.secrets.get("WNC_ADMIN_TOKEN"));
         if headers
             .get(header::AUTHORIZATION)
-            .is_some_and(|value| bool::from(value.as_bytes().ct_eq(expected.as_bytes())))
+            .and_then(|h| h.to_str().ok()?.strip_prefix("Bearer "))
+            .is_some_and(|v| self.auth.valid(v, self.secrets.get("WNC_ADMIN_TOKEN")))
         {
             Ok(())
         } else {
@@ -114,7 +132,7 @@ impl Server {
         drop(live);
         let nut = &self.config.nut;
         json!({
-            "state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host, "ups":nut.ups,
+            "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
             "remaining_seconds":decision.remaining_seconds,"shutdown_error":shutdown_error
@@ -124,7 +142,7 @@ impl Server {
     fn document(&self) -> Json<Value> {
         Json(json!({
             "yaml": self.raw, "config": *self.config, "revision": self.revision(),
-            "desktop": has_desktop()
+            "desktop": has_desktop(),"reasons":reasons::choices()
         }))
     }
 }
@@ -171,6 +189,14 @@ impl Edit {
             _ => return Err(invalid("Provide a configuration".into())),
         };
         let config = config::parse(&raw, secrets).map_err(|e| invalid(e.to_string()))?;
+        if config
+            .shutdown
+            .reason
+            .as_ref()
+            .is_some_and(|r| !reasons::choices().contains_key(r))
+        {
+            return Err(invalid("Unsupported shutdown reason".into()));
+        }
         Ok((raw, config))
     }
 }
@@ -207,6 +233,9 @@ async fn save(State(app): State<Shared>, headers: HeaderMap, Json(edit): Json<Ed
 async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     let mut server = app.lock().await;
     server.authorize(&headers)?;
+    if server.updates.restarting {
+        return Err((StatusCode::CONFLICT, "Restarting for update".into()));
+    }
     let (raw, config) = edit.parse(&server.secrets)?;
     let io_error = |_| {
         (
@@ -226,6 +255,9 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     config::write(&server.path, &raw).map_err(io_error)?;
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::set_keep_running(config.keep_running_on_close);
+    if let Some(archive) = &mut server.archive {
+        archive.configure(&config);
+    }
     // Desktop and API preferences must not interrupt a shutdown countdown.
     if config.nut == server.config.nut
         && config.poll_seconds == server.config.poll_seconds
@@ -236,17 +268,23 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     } else {
         server.worker.abort();
         let _ = (&mut server.worker).await;
-        let history = if config.nut == server.config.nut {
+        let history = if history::same_source(&config, &server.config) {
             std::mem::take(&mut server.live.lock().unwrap().history)
         } else {
-            Default::default()
+            server
+                .archive
+                .as_ref()
+                .map(history::Archive::restore)
+                .unwrap_or_default()
         };
-        *server = Server::start(
-            server.path.clone(),
-            server.secrets.clone(),
-            raw,
-            config,
+        server.raw = raw;
+        server.config = Arc::new(config);
+        (server.live, server.worker) = Server::worker(
+            &server.path,
+            &server.secrets,
+            &server.config,
             history,
+            &server.hooks,
         );
     }
     // Return the actual decision, including any preserved pending countdown.
@@ -255,22 +293,47 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     Ok(saved)
 }
 
-async fn headers(req: axum::extract::Request, next: Next) -> Response {
-    // Only the loopback dashboard and local clients should be able to
-    // address this listener, even if a different name resolves to loopback.
-    let local = req
+async fn archive(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    axum::extract::Query(page): axum::extract::Query<history::Page>,
+) -> Reply {
+    let server = app.lock().await;
+    server.authorize(&headers)?;
+    let archive = server.archive.clone();
+    drop(server);
+    let unavailable = || {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "History unavailable".into(),
+        )
+    };
+    tokio::task::spawn_blocking(move || archive?.page(page).ok())
+        .await
+        .ok()
+        .flatten()
+        .map(Json)
+        .ok_or_else(unavailable)
+}
+
+async fn headers(
+    State(host): State<std::net::IpAddr>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let valid = req
         .headers()
         .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|value| {
-            let host = match value.split_once(':') {
-                Some((name, port)) if port.parse::<u16>().is_ok() => name,
-                Some(_) => return false,
-                None => value,
-            };
-            host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
+        .and_then(|h| h.to_str().ok()?.parse::<axum::http::uri::Authority>().ok())
+        .is_some_and(|h| {
+            let name = h.host().trim_matches(['[', ']']);
+            (name.eq_ignore_ascii_case("localhost")
+                && (host.is_loopback() || host.is_unspecified()))
+                || name
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| host.is_unspecified() || ip == host)
         });
-    if !local {
+    if !valid {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let mut response = next.run(req).await;
@@ -286,7 +349,7 @@ async fn headers(req: axum::extract::Request, next: Next) -> Response {
     response
 }
 
-fn router(server: Server) -> Router {
+fn router(server: Shared, host: std::net::IpAddr) -> Router {
     macro_rules! asset {
         ($file:literal, $mime:literal) => {
             get(async || {
@@ -324,10 +387,22 @@ fn router(server: Server) -> Router {
         )
         .route("/api/test-connection", axum::routing::put(test_connection))
         .route("/api/power", get(power))
+        .route(
+            "/jetbrains-mono.woff2",
+            asset!("jetbrains-mono.woff2", "font/woff2"),
+        )
+        .route(
+            "/jetbrains-mono-OFL.txt",
+            asset!("jetbrains-mono-OFL.txt", "text/plain"),
+        )
+        .route("/api/logout", axum::routing::put(auth::logout))
+        .route("/api/login", get(auth::setup).put(auth::login))
+        .route("/api/history", get(archive))
+        .route("/api/update", axum::routing::put(updates::request))
         .route("/api/status", get(status))
         .route("/api/config", get(load).put(save))
-        .layer(middleware::from_fn(headers))
-        .with_state(Arc::new(AsyncMutex::new(server)))
+        .layer(middleware::from_fn_with_state(host, headers))
+        .with_state(server)
 }
 
 fn has_desktop() -> bool {
@@ -348,6 +423,25 @@ fn run_until_exit(monitor: impl Future<Output = Result<()>>) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    #[cfg(windows)]
+    if let Some(staged) = &args.finish_update {
+        let result = updates::finish(&args, staged);
+        if let Err(e) = &result {
+            let path = args.config.as_deref().unwrap_or(staged);
+            log::update(
+                path.parent().unwrap(),
+                &format!("Update helper failed: {e}"),
+            );
+        }
+        return result;
+    }
+    #[cfg(windows)]
+    if args.service {
+        return service::start();
+    }
+    run(args, std::future::pending())
+}
+fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
     let path = match &args.config {
         Some(path) => std::path::absolute(path)?,
         None => std::env::current_exe()?.with_file_name("config.yaml"),
@@ -355,7 +449,15 @@ fn main() -> Result<()> {
     let dir = path
         .parent()
         .context("Expected a configuration file path")?;
-    let result = run_until_exit(serve(&args, &path, dir));
+    if args.reset_password {
+        return auth::reset(&path);
+    }
+    let result = run_until_exit(async {
+        tokio::select! {
+            result=serve(&args,&path,dir)=>result,
+            _=stop=>Ok(())
+        }
+    });
     if !args.check && result.is_ok() {
         log::stopped(dir);
     }
@@ -363,7 +465,7 @@ fn main() -> Result<()> {
         // Parser diagnostics can contain configuration text. Keep them off disk.
         log::startup_failure(dir);
         #[cfg(all(windows, not(feature = "test-recorder")))]
-        if !args.no_window && desktop::interactive() {
+        if !args.no_window && !args.service && desktop::interactive() {
             desktop::startup_failure();
         }
     }
@@ -394,45 +496,136 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     }
     let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
     let secrets = Arc::new(Secrets::load(dir, !args.check)?);
-    let config = config::parse(&raw, &secrets)?;
+    let mut config = config::parse(&raw, &secrets)?;
+    if config
+        .shutdown
+        .reason
+        .as_ref()
+        .is_some_and(|r| !reasons::choices().contains_key(r))
+    {
+        if args.check {
+            eprintln!("Unknown shutdown reason. Will use the Windows default.");
+        } else {
+            log::record(dir, "Unknown shutdown reason. Using Windows default.");
+        }
+        config.shutdown.reason = None;
+    }
+    let config = Arc::new(config);
+    let host = match secrets.get("WNC_HOST") {
+        "" => "127.0.0.1",
+        ip => ip,
+    }
+    .parse()
+    .context("Invalid WNC_HOST")?;
+    let configured = secrets.get("WNC_PORT");
+    let fallback = args.port.is_none() && !configured.is_empty();
+    let port = if fallback {
+        configured.parse().context("Invalid WNC_PORT")?
+    } else {
+        args.port.unwrap_or(8080)
+    };
+    let hooks = match hooks::Hooks::load(dir) {
+        Ok(hooks) => hooks,
+        Err(err) if args.check => return Err(err),
+        Err(_) => {
+            log::record(
+                dir,
+                "Invalid hooks.yaml. Monitoring continues without hooks.",
+            );
+            hooks::Hooks::default()
+        }
+    };
+    let auth = auth::Auth::load(path)?;
     if args.check {
         println!("Configuration valid");
         return Ok(());
     }
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::set_keep_running(config.keep_running_on_close);
-    let app = router(Server::start(
-        path.to_owned(),
-        secrets,
+    let archive = history::Archive::open(path, &config)
+        .map_err(|e| log::record(dir, format_args!("History unavailable: {e}")))
+        .ok();
+    let history = archive
+        .as_ref()
+        .map(history::Archive::restore)
+        .unwrap_or_default();
+    let (live, worker) = Server::worker(path, &secrets, &config, history, &hooks);
+    let (restart, mut restarting) = tokio::sync::watch::channel(false);
+    let server = Arc::new(AsyncMutex::new(Server {
+        path: path.to_owned(),
         raw,
         config,
-        Default::default(),
-    ));
+        secrets,
+        live,
+        worker,
+        auth,
+        archive,
+        hooks,
+        updates: updates::State::new(restart, path),
+    }));
+    #[cfg(windows)]
+    if let Some(name) = args.ready_event.clone() {
+        let monitor = server.clone();
+        tokio::spawn(async move {
+            for _ in 0..300 {
+                let polled = monitor.lock().await.live.lock().unwrap().has_polled();
+                if polled && ready::Ready::signal(&name).is_ok() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        });
+    }
+    updates::start(server.clone());
+    let app = router(server, host);
+    let listening = async {
+        tokio::select! {
+            result=listen(host,port,fallback,dir,app)=>result,
+            _=restarting.changed()=>Ok(())
+        }
+    };
     log::record(dir, "Monitoring started");
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    if !args.no_window && desktop::interactive() {
+    if !args.no_window && !args.service && desktop::interactive() {
         let exit = desktop::launch(dir);
         tokio::select! {
             Ok(()) = exit => return Ok(()),
-            result = listen(args, dir, app) => return result,
+            result = listening => return result,
         }
     }
-    listen(args, dir, app).await
+    listening.await
 }
 
-async fn listen(args: &Args, dir: &std::path::Path, app: Router) -> Result<()> {
+async fn listen(
+    host: std::net::IpAddr,
+    mut port: u16,
+    fallback: bool,
+    dir: &std::path::Path,
+    app: Router,
+) -> Result<()> {
     let mut reported = false;
     let listener = loop {
-        match TcpListener::bind(("127.0.0.1", args.port)).await {
+        match TcpListener::bind((host, port)).await {
             Ok(listener) => break listener,
+            Err(err)
+                if fallback
+                    && port != 0
+                    && matches!(
+                        err.kind(),
+                        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+                    ) =>
+            {
+                log::record(
+                    dir,
+                    format_args!("Port {port} occupied. Selecting a free port."),
+                );
+                port = 0;
+            }
             Err(err) => {
                 if !reported {
                     log::record(
                         dir,
-                        format_args!(
-                            "Dashboard unavailable on port {}: {err}. Retrying.",
-                            args.port
-                        ),
+                        format_args!("Dashboard unavailable on port {}: {err}. Retrying.", port),
                     );
                     reported = true;
                 }
@@ -445,7 +638,7 @@ async fn listen(args: &Args, dir: &std::path::Path, app: Router) -> Result<()> {
         format_args!("Dashboard listening on http://{}/", listener.local_addr()?),
     );
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    desktop::dashboard_ready(listener.local_addr()?.port());
+    desktop::dashboard_ready(listener.local_addr()?);
     axum::serve(listener, app).await?;
     Ok(())
 }

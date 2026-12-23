@@ -3,7 +3,7 @@
 use std::{
     path::Path,
     ptr::{null, null_mut},
-    sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
 };
 use tokio::sync::oneshot;
 use windows_sys::{
@@ -25,7 +25,7 @@ const TRAY: u32 = WM_APP + 1;
 const OPEN: usize = 100;
 const EXIT: usize = 101;
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
-static PORT: AtomicU16 = AtomicU16::new(0);
+static ADDRESS: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
 static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -64,8 +64,15 @@ pub fn set_keep_running(keep: bool) {
     KEEP_RUNNING.store(keep, Relaxed);
 }
 
-pub fn dashboard_ready(port: u16) {
-    PORT.store(port, Relaxed);
+pub fn dashboard_ready(mut address: std::net::SocketAddr) {
+    if address.ip().is_unspecified() {
+        address.set_ip(if address.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    let _ = ADDRESS.set(address);
 }
 
 pub fn launch(dir: &Path) -> oneshot::Receiver<()> {
@@ -275,8 +282,7 @@ unsafe extern "system" fn window_proc(
                 }
             }
             WM_COMMAND if wp == OPEN => {
-                let port = PORT.load(Relaxed);
-                if port == 0 {
+                if ADDRESS.get().is_none() {
                     MessageBoxW(
                         window,
                         w!("Dashboard unavailable. Check monitor.log."),
@@ -284,7 +290,7 @@ unsafe extern "system" fn window_proc(
                         MB_ICONWARNING,
                     );
                 } else {
-                    let url: Vec<_> = format!("http://127.0.0.1:{port}/\0")
+                    let url: Vec<_> = format!("http://{}/\0", ADDRESS.get().unwrap())
                         .encode_utf16()
                         .collect();
                     if ShellExecuteW(

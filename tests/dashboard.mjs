@@ -51,6 +51,7 @@ function dashboard() {
     setInterval(fn) { tick = fn; },
     clearInterval() { tick = undefined; },
     async fetch(path, options) {
+      if (path === "/api/login") return { ok: true, json: () => options.body ? {token:"test"} : false };
       if (options.body) writes.push(JSON.parse(options.body));
       const data = await replies.shift();
       if (!data) throw Error("Disconnected");
@@ -120,8 +121,11 @@ test("the countdown advances between polls and waits for confirmation", async ()
 
 test("countdown excludes server processing but includes time in transit", async () => {
   const app = dashboard();
-  const login = app.login({ ...dry, action: "pending", remaining_seconds: 8, generated_at_ms: 5000 });
+  let reply;
+  const login = app.login(new Promise((resolve) => { reply = resolve; }));
+  await new Promise((resolve) => setImmediate(resolve)); // Password exchange precedes the status request.
   app.advance(6000);
+  reply({ ...dry, action: "pending", remaining_seconds: 8, generated_at_ms: 5000 });
   await login;
   assert.equal(app.ui.action.textContent, "Pending · 7s");
   app.advance(7000);
@@ -283,26 +287,26 @@ test("preferences preserve shutdown rules and reopen with the saved values", asy
   Object.assign(doc.config, { keep_running_on_close: true, power_api_enabled: true });
   app.replies.push(doc, doc, dry);
   await app.ui.preferences.onclick();
-  assert.equal(app.ui.keep_running_on_closeRow.hidden, false);
-  for (const input of [app.ui.keep_running_on_close, app.ui.power_api_enabled]) {
+  assert.equal(app.ui.keep_running_on_closeRow, undefined);
+  for (const input of [app.ui.power_api_enabled]) {
     assert.equal(input.checked, true);
     input.checked = false;
   }
   await app.ui.prefsForm.onsubmit(submit);
   assert.deepEqual(app.writes[0], { revision: "a", config: {
-    ...config.config, keep_running_on_close: false, power_api_enabled: false,
+    ...config.config, keep_running_on_close: true, power_api_enabled: false,
   } });
   app.replies.push({ ...app.writes[0], desktop: true });
   await app.ui.preferences.onclick();
-  for (const input of [app.ui.keep_running_on_close, app.ui.power_api_enabled]) assert.equal(input.checked, false);
+  for (const input of [app.ui.power_api_enabled]) assert.equal(input.checked, false);
 });
 
-test("a boot task only offers preferences that apply without a desktop", async () => {
+test("a service only offers preferences that apply without a desktop", async () => {
   const app = dashboard();
   await app.login();
   app.replies.push({ ...config, desktop: false });
   await app.ui.preferences.onclick();
-  assert.equal(app.ui.keep_running_on_closeRow.hidden, true);
+  assert.equal(app.ui.keep_running_on_closeRow, undefined);
   assert.equal(app.ui.power_api_enabledRow.hidden, false);
 });
 
@@ -369,6 +373,9 @@ test("history marks confirmed intervals without inferring restoration from gaps 
     "on_battery","online","on_battery"].map((power,at) => ({power,at,gap:at === 8}));
   const { events, intervals, points } = window(samples, 2, 11, "on_battery");
   assert.equal(events.filter(e => e.restored).length, 1);
+  const afterGap = events.find(e => e.at === 8);
+  assert.equal(afterGap.power, "online");
+  assert.equal(afterGap.restored, false);
   assert.equal(events.find(e => e.restored).at, 3);
   assert.equal(points[0].at, 2);
   assert.equal(intervals[0].start, 1);
@@ -405,4 +412,102 @@ test("range and time zone apply to real events and metrics", async () => {
   assert.match(app.ui.events.innerHTML,/Power restored/);
   assert.match(app.ui.plot.innerHTML,/44%/);
   assert.match(app.ui.plot.innerHTML,/24%/);
+});
+
+test("12 hours numbers visible events against the full day and highlights an update", async () => {
+  const app = dashboard();
+  const hour = 3600000;
+  await app.login({...dry, generated_at_ms: 24*hour, history: [
+    {at:hour, power:"on_battery", battery:90},
+    {at:2*hour, power:"online", battery:90},
+    {at:15*hour, power:"online", battery:96, gap:true, update:15*hour-1500},
+    {at:16*hour, power:"on_battery", battery:95},
+  ]});
+  app.ui.range720.onclick();
+  assert.match(app.ui.events.innerHTML, /#3/);
+  assert.doesNotMatch(app.ui.events.innerHTML, /#2/);
+  assert.match(app.ui.plot.innerHTML, /<title>Update/);
+});
+
+test("save weekly updates without changing the shutdown rules",async () => {
+  const app = dashboard();
+  await app.login();
+  const doc = structuredClone(config);
+  doc.config.updates = {enabled:false,day:0,time:"03:00"};
+  app.replies.push(doc,doc,dry);
+  await app.ui.preferences.onclick();
+  app.ui.autoUpdate.checked = true;
+  app.ui.weekday.value = "4";
+  app.ui.updateTime.value = "17:32";
+  await app.ui.prefsForm.onsubmit(submit);
+  assert.deepEqual(app.writes[0].config.updates,{enabled:true,day:4,time:"17:32"});
+  assert.deepEqual(app.writes[0].config.shutdown,config.config.shutdown);
+});
+
+test("disabling scheduled updates allows a cleared time and keeps the last valid schedule",async()=>{
+  const app=dashboard();
+  await app.login();
+  const doc=structuredClone(config);
+  doc.config.updates={enabled:true,day:2,time:"17:32"};
+  app.replies.push(doc,doc,dry);
+  await app.ui.preferences.onclick();
+  app.ui.updateTime.value="";
+  app.ui.autoUpdate.checked=false;
+  app.ui.autoUpdate.onchange();
+  assert.equal(app.ui.updateTime.required,false);
+  await app.ui.prefsForm.onsubmit(submit);
+  assert.deepEqual(app.writes[0].config.updates,{enabled:false,day:2,time:"17:32"});
+});
+
+test("a failed UPS selection keeps the label paired with the visible history", async () => {
+  const app = dashboard();
+  await app.login();
+  const data = { source: "A", sources: ["A", "B"], history: [{at:1, power:"online",battery:77,load:15}], start:0, end:1000 };
+  app.replies.push(config, data);
+  await app.ui.historyNav.onclick();
+  const { sourceFilter, readings } = app.ui;
+  assert.equal(sourceFilter.value, "A");
+  assert.match(readings.innerHTML, /77%/);
+  sourceFilter.value = "B";
+  const failed = sourceFilter.onchange();
+  assert.equal(sourceFilter.value, "A");
+  await failed;
+  assert.equal(sourceFilter.value, "A");
+  assert.match(readings.innerHTML, /77%/);
+  app.replies.push({...data, source:"B", history:[]});
+  sourceFilter.value = "B";
+  await sourceFilter.onchange();
+  assert.equal(sourceFilter.value, "B");
+  assert.equal(readings.innerHTML, "");
+});
+
+test("History date navigation follows the selected zone through daylight saving changes", () => {
+  const end = runInNewContext(read("history.js") + "\nendOfDay");
+  for (const [timeZone, day, expected] of [
+    ["Asia/Singapore","2026-12-20","2026-12-20T15:59:59.999Z"],
+    ["America/New_York","2026-03-08","2026-03-09T03:59:59.999Z"],
+    ["America/New_York","2026-11-01","2026-11-02T04:59:59.999Z"],
+    ["Pacific/Chatham","2026-12-31","2026-12-31T10:14:59.999Z"],
+    ["UTC","2026-12-31","2026-12-31T23:59:59.999Z"],
+  ]) {
+    const format = new Intl.DateTimeFormat("en-US", { timeZone, year:"numeric", month:"2-digit", day:"2-digit" });
+    assert.equal(new Date(end(day,format)).toISOString(), expected);
+  }
+});
+
+test("password setup counts Unicode characters consistently", async () => {
+  const {ui,replies} = dashboard();
+  await new Promise(resolve => setImmediate(resolve));
+  ui.forgot.onclick();
+  ui.token.value = "🔋".repeat(11);
+  await ui.login.onsubmit(submit);
+  assert.match(ui.error.textContent, /12–256/);
+  ui.token.value = "🔋".repeat(257);
+  await ui.login.onsubmit(submit);
+  assert.match(ui.error.textContent, /12–256/);
+  ui.token.value = "🔋".repeat(12);
+  replies.push(dry);
+  await ui.login.onsubmit(submit);
+  assert.equal(ui.dashboard.hidden, false);
+  assert.equal(ui.error.textContent, "");
 });

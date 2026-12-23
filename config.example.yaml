@@ -5,9 +5,15 @@ nut:
   authenticate: false
 poll_seconds: 5
 power_api_enabled: true
+history_days: 0
+updates:
+  enabled: false
+  day: 0
+  time: "03:00"
 keep_running_on_close: true
 shutdown:
   dry_run: true
+  reason: null
   force: false
   contact_loss_seconds: null
   battery_below: 25

@@ -1,0 +1,1106 @@
+//! Stage and validate while the monitor is running. Only transfer ownership
+//! after confirming fresh mains power under the same lock as the poller.
+use crate::{Reply, Shared, monitor::Action, nut::Power};
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json,
+    http::{HeaderMap, StatusCode},
+};
+use chrono::{Datelike, Local};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+
+const CURRENT: &str = match option_env!("WNC_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+const REPO: &str = "nick-hio/windows-nut-client";
+const SUPPORTED: bool = cfg!(all(
+    windows,
+    target_arch = "x86_64",
+    not(feature = "test-recorder")
+));
+
+#[derive(Serialize)]
+pub struct State {
+    current: &'static str,
+    latest: Option<String>,
+    rollback: Option<String>,
+    supported: bool,
+    busy: bool,
+    pub restarting: bool,
+    message: String,
+    #[serde(skip)]
+    restart: watch::Sender<bool>,
+}
+impl State {
+    pub fn new(restart: watch::Sender<bool>, path: &Path) -> Self {
+        Self {
+            current: CURRENT,
+            latest: None,
+            rollback: std::fs::read_to_string(path.with_added_extension("rollback"))
+                .ok()
+                .filter(|tag| newer(tag).ok().flatten().is_some()),
+            supported: SUPPORTED,
+            busy: false,
+            restarting: false,
+            message: String::new(),
+            restart,
+        }
+    }
+}
+#[derive(Deserialize)]
+pub struct Request {
+    install: bool,
+}
+
+pub async fn request(
+    axum::extract::State(app): axum::extract::State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<Request>,
+) -> Reply {
+    let mut server = app.lock().await;
+    server.authorize(&headers)?;
+    if server.updates.busy {
+        return Err((StatusCode::CONFLICT, "Update already in progress".into()));
+    }
+    launch(app.clone(), &mut server, request.install, false);
+    Ok(Json(serde_json::json!(server.updates)))
+}
+
+#[derive(Default)]
+struct Pending(Option<(crate::config::Schedule, String, Instant)>);
+
+impl Pending {
+    fn take_due(
+        &mut self,
+        schedule: &crate::config::Schedule,
+        now: chrono::DateTime<Local>,
+        last: Option<&str>,
+        busy: bool,
+    ) -> Option<String> {
+        let window = now.format("%Y-%m-%d %H:%M").to_string();
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|(s, _, deadline)| s != schedule || Instant::now() >= *deadline)
+        {
+            self.0 = None;
+        }
+        if self.0.is_none()
+            && schedule.enabled
+            && schedule.day == now.weekday().num_days_from_sunday()
+            && schedule.time == now.format("%H:%M").to_string()
+            && last != Some(&window)
+        {
+            self.0 = Some((
+                schedule.clone(),
+                window,
+                Instant::now() + Duration::from_secs(3600),
+            ));
+        }
+        if busy {
+            return None;
+        }
+        self.0.take().map(|(_, window, _)| window)
+    }
+}
+
+#[test]
+fn schedule_survives_busy_check_and_suppresses_retry_after_rollback() {
+    let now = Local::now();
+    let schedule = crate::config::Schedule {
+        enabled: true,
+        time: now.format("%H:%M").to_string(),
+        day: now.weekday().num_days_from_sunday(),
+    };
+    let mut pending = Pending::default();
+    assert!(pending.take_due(&schedule, now, None, true).is_none());
+    let key = pending
+        .take_due(&schedule, now + chrono::Duration::minutes(2), None, false)
+        .unwrap();
+    assert!(
+        Pending::default()
+            .take_due(&schedule, now, Some(&key), false)
+            .is_none()
+    );
+    pending.take_due(&schedule, now, None, true);
+    assert!(
+        pending
+            .take_due(&crate::config::Schedule::default(), now, None, false)
+            .is_none()
+    );
+}
+
+pub fn start(app: Shared) {
+    if !SUPPORTED {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut pending = Pending::default();
+        let mut next = Instant::now();
+        let attempts = app.lock().await.path.with_added_extension("last-update");
+        let mut last = std::fs::read_to_string(&attempts).ok();
+        loop {
+            let now = Local::now();
+            {
+                let mut server = app.lock().await;
+                let window = pending.take_due(
+                    &server.config.updates,
+                    now,
+                    last.as_deref(),
+                    server.updates.busy,
+                );
+                let due = window.is_some();
+                if !server.updates.busy && (due || next <= Instant::now()) {
+                    if let Some(window) = window {
+                        last = Some(window.clone());
+                        if crate::config::write(&attempts, &window).is_err() {
+                            server.updates.message =
+                                "Cannot record scheduled update attempt".into();
+                            continue;
+                        }
+                    }
+                    next = Instant::now() + Duration::from_secs(21600);
+                    launch(app.clone(), &mut server, due, due);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+    });
+}
+
+fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
+    state.current(config).power == Power::Online && state.decision(config).action == Action::Idle
+}
+
+fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: bool) {
+    server.updates.busy = true;
+    server.updates.message = if install {
+        "Preparing update…"
+    } else {
+        "Checking for updates…"
+    }
+    .into();
+    let path = server.path.clone();
+    let rejected = server.updates.rollback.clone().filter(|_| automatic);
+    let schedule = server.config.updates.clone();
+    let revision = server.revision();
+    tokio::spawn(async move {
+        let result = tokio::task::spawn_blocking(move || stage(install, rejected.as_deref())).await;
+        if automatic && matches!(&result, Ok(Ok((Some(_), Some(_))))) {
+            // Keep the verified candidate while mains power is unavailable.
+            // Bound retries so a weekly maintenance window cannot drift indefinitely.
+            let mut delay = 15;
+            let deadline = Instant::now() + Duration::from_secs(3600);
+            loop {
+                {
+                    let mut server = app.lock().await;
+                    if server.config.updates != schedule || server.revision() != revision {
+                        break;
+                    }
+                    if safe_to_restart(&server.live.lock().unwrap(), &server.config) {
+                        break;
+                    }
+                    server.updates.message =
+                        "Waiting for mains power to install the scheduled update".into();
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                delay = (delay * 2).min(120);
+            }
+        }
+        // Establish a waiting helper without holding either monitor lock.
+        // If the final power or configuration check fails, closing its pipe
+        // cancels the update and the original monitor stays in control.
+        let prepared = async {
+            let (version, staged) = result??;
+            let helper = if let Some(staged) = staged {
+                let candidate = version.clone().context("Missing version")?;
+                Some(
+                    tokio::task::spawn_blocking(move || prepare_helper(&path, staged, &candidate))
+                        .await??,
+                )
+            } else {
+                None
+            };
+            Ok::<_, anyhow::Error>((version, helper))
+        }
+        .await;
+        let mut server = app.lock().await;
+        let result: Result<String> = async {
+            let (version, helper) = prepared?;
+            let Some(version) = version else {
+                server.updates.latest = None;
+                return Ok("Up to date".into());
+            };
+            server.updates.latest = Some(version.clone());
+            let Some(helper) = helper else {
+                return Ok(format!("Version {version} available"));
+            };
+            ensure!(
+                !automatic || server.config.updates == schedule,
+                "Update schedule changed"
+            );
+            ensure!(revision == server.revision(), "Configuration changed");
+            let live = server.live.clone();
+            let config = server.config.clone();
+            let path = server.path.clone();
+            let raw = server.raw.clone();
+            let secrets = server.secrets.clone();
+            // Serialize configuration edits during the final check, but keep
+            // the runtime and independent UPS poller free of disk operations.
+            tokio::task::spawn_blocking(move || {
+                helper.commit(&path, &raw, &secrets, &live, &config)
+            })
+            .await??;
+            server.updates.restarting = true;
+            server.updates.restart.send_replace(true);
+            Ok("Restarting…".into())
+        }
+        .await;
+        let message = result.unwrap_or_else(|e| {
+            crate::log::record(server.path.parent().unwrap(), format_args!("Update: {e}"));
+            format!("Update incomplete · {e}")
+        });
+        server.updates.message = message;
+        server.updates.busy = server.updates.restarting;
+    });
+}
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<Asset>,
+}
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    digest: Option<String>,
+}
+fn newer(tag: &str) -> Result<Option<String>> {
+    let v = Version::parse(tag.trim_start_matches('v'))?;
+    ensure!(
+        v.major == 0 && v.pre.is_empty() && v.build.is_empty(),
+        "Expected a stable 0.y.z release"
+    );
+    Ok((v > Version::parse(CURRENT)?).then(|| v.to_string()))
+}
+fn verify(bytes: &[u8], asset: &Asset) -> Result<()> {
+    let sha: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    ensure!(
+        asset.digest.as_deref() == Some(&format!("sha256:{sha}")),
+        "Release checksum mismatch"
+    );
+    Ok(())
+}
+fn stage(
+    install: bool,
+    rejected: Option<&str>,
+) -> Result<(Option<String>, Option<tempfile::TempPath>)> {
+    ensure!(SUPPORTED, "Updates require a production Windows x64 build");
+    let agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .timeout_global(Some(Duration::from_secs(120)))
+        .build()
+        .new_agent();
+    let response = agent
+        .get(format!(
+            "https://api.github.com/repos/{REPO}/releases/latest"
+        ))
+        .header("User-Agent", "Windows-NUT-Client")
+        .call();
+    if matches!(response, Err(ureq::Error::StatusCode(404))) {
+        anyhow::bail!("No published release available yet");
+    }
+    let release: Release = response?.body_mut().read_json()?;
+    let version = newer(&release.tag_name)?;
+    if !install || version.is_none() || version.as_deref() == rejected {
+        return Ok((version, None));
+    }
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == "wnc.exe")
+        .context("Missing wnc.exe")?;
+    let bytes = agent
+        .get(format!(
+            "https://github.com/{REPO}/releases/download/{}/wnc.exe",
+            release.tag_name
+        ))
+        .call()?
+        .body_mut()
+        .with_config()
+        .limit(100_000_000)
+        .read_to_vec()?;
+    verify(&bytes, asset)?;
+    let exe = std::env::current_exe()?;
+    ensure!(
+        exe.file_name() == Some("wnc.exe".as_ref()),
+        "Run as wnc.exe to update"
+    );
+    let mut file = tempfile::Builder::new()
+        .suffix(".exe")
+        .tempfile_in(exe.parent().unwrap())?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    let staged = file.into_temp_path();
+    #[cfg(windows)]
+    if <crate::Args as clap::Parser>::parse().service {
+        // Preflight recovery while the old monitor is still polling.
+        let _ = service_handle()?;
+        service_processes().context("Cannot verify service manager for rollback")?;
+    }
+    // Copy the recovery executable while polling is still independent of installation.
+    let backup = tempfile::NamedTempFile::new_in(exe.parent().unwrap())?.into_temp_path();
+    std::fs::copy(&exe, &backup)?;
+    backup.persist(exe.with_file_name("wnc.previous.exe"))?;
+    Ok((version, Some(staged)))
+}
+
+#[cfg(windows)]
+fn validate_candidate(staged: &Path, path: &Path, port: Option<u16>) -> Result<()> {
+    let mut cmd = validation_command(staged, path, port);
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
+    let mut child = cmd.spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            ensure!(
+                status.success(),
+                "New release failed validation. Check config.yaml and hooks.yaml"
+            );
+            break;
+        }
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            anyhow::bail!("Configuration check timed out")
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn validation_command(exe: &Path, path: &Path, port: Option<u16>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--check").arg("--config").arg(path);
+    if let Some(port) = port {
+        cmd.arg("--port").arg(port.to_string());
+    }
+    cmd
+}
+
+#[test]
+fn staged_validation_preserves_port_override() {
+    for port in [Some(8081), Some(0), None] {
+        let cmd = validation_command(Path::new("staged.exe"), Path::new("test.yaml"), port);
+        let args = cmd.get_args().collect::<Vec<_>>();
+        assert_eq!(args.get(3).is_some(), port.is_some());
+        if let Some(n) = port {
+            assert_eq!(args[3], "--port");
+            assert_eq!(args[4].to_string_lossy(), n.to_string());
+        }
+    }
+}
+
+fn begin_gap(marker: &Path, start: i64) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(marker.parent().unwrap())?;
+    write!(file, "{start}")?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(marker).context("Cannot start update. Check that the previous gap was saved to history and the configuration directory is writable")?;
+    Ok(())
+}
+
+#[test]
+fn cannot_overwrite_an_uncommitted_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("test.yaml.update");
+    begin_gap(&marker, 123).unwrap();
+    assert!(begin_gap(&marker, 456).is_err());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "123");
+}
+
+fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Result<()> {
+    let dir = path.parent().context("Missing configuration directory")?;
+    ensure!(crate::config::read(path)? == raw, "Configuration changed");
+    let fresh = crate::config::Secrets::load(dir, false)?;
+    ensure!(
+        fresh == *secrets,
+        "Environment changed. Check .env and restart before installing."
+    );
+    crate::config::parse(raw, &fresh)?;
+    crate::auth::Auth::load(path)?;
+    crate::hooks::Hooks::load(dir)?;
+    Ok(())
+}
+
+#[test]
+fn changed_environment_cancels_the_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    // The monitor always keeps a normalized copy of YAML read from disk.
+    // Exercise Windows line endings even on a Unix checkout.
+    let example = crate::config::normalize(include_str!("../config.example.yaml"));
+    std::fs::write(&path, example.replace('\n', "\r\n")).unwrap();
+    let raw = crate::config::read(&path).unwrap();
+    assert_eq!(raw, example);
+    let env = dir.path().join(".env");
+    let token = "a".repeat(64);
+    std::fs::write(&env, format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=127.0.0.1")).unwrap();
+    let secrets = crate::config::Secrets::load(dir.path(), false).unwrap();
+    verify_inputs(&path, &raw, &secrets).unwrap();
+    std::fs::write(
+        &env,
+        format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=invalid\nEXTRA=changed"),
+    )
+    .unwrap();
+    assert!(verify_inputs(&path, &raw, &secrets).is_err());
+}
+
+fn cancel_gap(marker: &Path) {
+    if let Err(error) = std::fs::remove_file(marker)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::log::record(
+            marker.parent().unwrap(),
+            format_args!(
+                "Update cancelled. Could not remove the gap marker {}: {error}",
+                marker.display()
+            ),
+        );
+    }
+}
+
+struct Prepared {
+    child: std::process::Child,
+    staged: tempfile::TempPath,
+}
+
+impl Prepared {
+    fn commit(
+        mut self,
+        path: &Path,
+        raw: &str,
+        secrets: &crate::config::Secrets,
+        live: &std::sync::Mutex<crate::Live>,
+        config: &crate::Config,
+    ) -> Result<()> {
+        let (sequence, ack) = {
+            let state = live.lock().unwrap();
+            ensure!(
+                safe_to_restart(&state, config),
+                "Update deferred. Try again on mains power."
+            );
+            state.history.checkpoint()?
+        };
+        ensure!(
+            ack.recv_timeout(Duration::from_secs(3)).unwrap_or(false),
+            "Update deferred. Waiting for history to be saved."
+        );
+        ensure!(self.child.try_wait()?.is_none(), "Update helper stopped");
+        let marker = path.with_added_extension("update");
+        let start = chrono::Utc::now().timestamp_millis();
+        begin_gap(&marker, start)?;
+        let staged = self.staged.keep().inspect_err(|_| {
+            cancel_gap(&marker);
+        })?;
+        let send: Result<()> = (|| {
+            // A weekly install can have waited for mains power for an hour.
+            // Re-read both .env locations and all startup files after staging.
+            verify_inputs(path, raw, secrets).context("Startup settings changed or unavailable. Check configuration, .env and hooks before updating.")?;
+            let mut pipe = self.child.stdin.take().context("Missing helper pipe")?;
+            let mut state = live.lock().unwrap();
+            ensure!(
+                safe_to_restart(&state, config),
+                "Update deferred. Try again on mains power."
+            );
+            ensure!(
+                state.history.unchanged_since(sequence) && !state.history.recorded_after(start),
+                "A newer reading arrived during handoff. Retry the update."
+            );
+            pipe.write_all(&start.to_le_bytes())?;
+            state.history.stop_recording();
+            Ok(())
+        })();
+        if let Err(e) = send {
+            cancel_gap(&marker);
+            let _ = std::fs::remove_file(staged);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn prepare_helper(_: &Path, _: tempfile::TempPath, _: &str) -> Result<Prepared> {
+    anyhow::bail!("Updates require Windows")
+}
+
+#[cfg(windows)]
+fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<Prepared> {
+    use std::{
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    let previous = std::env::current_exe()?.with_file_name("wnc.previous.exe");
+    let ready = crate::ready::Ready::create()?;
+    let mut cmd = Command::new(&previous);
+    let args = <crate::Args as clap::Parser>::parse();
+    cmd.creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .env("WNC_HELPER_READY", &ready.name)
+        .env("WNC_HELPER_PARENT", std::process::id().to_string())
+        .arg("--finish-update")
+        .arg(&staged)
+        .arg("--config")
+        .arg(path)
+        .env("WNC_CANDIDATE_VERSION", version);
+    if args.no_window {
+        cmd.arg("--no-window");
+    }
+    if args.service {
+        cmd.arg("--service");
+    }
+    if let Some(port) = args.port {
+        cmd.arg("--port").arg(port.to_string());
+    }
+    let mut child = cmd.spawn()?;
+    for _ in 0..200 {
+        ensure!(
+            child.try_wait()?.is_none(),
+            "Update helper exited before handoff"
+        );
+        if ready.signalled() {
+            validate_candidate(&staged, path, args.port)?;
+            return Ok(Prepared { child, staged });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    anyhow::bail!("Update helper failed to acknowledge startup")
+}
+
+// Open the parent before acknowledging readiness. An open process handle
+// stays valid across PID reuse and requires no filesystem access after commit.
+#[cfg(windows)]
+fn await_commit(ready: &str) -> Result<String> {
+    use std::{
+        io::Read,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*};
+    let pid = std::env::var("WNC_HELPER_PARENT")?.parse()?;
+    // SAFETY: request synchronization only, then own the handle exactly once.
+    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    ensure!(!raw.is_null(), "Cannot wait for update parent");
+    let parent = unsafe { OwnedHandle::from_raw_handle(raw) };
+    crate::ready::Ready::signal(ready)?;
+    let mut start = [0u8; 8];
+    std::io::stdin()
+        .read_exact(&mut start)
+        .context("Update cancelled")?;
+    // SAFETY: the parent handle remains alive until this wait completes.
+    ensure!(
+        unsafe { WaitForSingleObject(parent.as_raw_handle(), INFINITE) } == WAIT_OBJECT_0,
+        "Cannot confirm monitor exit"
+    );
+    Ok(i64::from_le_bytes(start).to_string())
+}
+
+#[cfg(windows)]
+pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
+    use std::{fs, process::Command, thread::sleep};
+    let previous = std::env::current_exe()?;
+    ensure!(
+        previous.file_name() == Some("wnc.previous.exe".as_ref())
+            && staged.parent() == previous.parent(),
+        "Invalid update paths"
+    );
+    let exe = previous.with_file_name("wnc.exe");
+    let path = args
+        .config
+        .clone()
+        .unwrap_or_else(|| exe.with_file_name("config.yaml"));
+    let marker = path.with_added_extension("update");
+    let rollback = path.with_added_extension("rollback");
+    let dir = path.parent().unwrap();
+    let lock = fs::File::open(path.with_added_extension("lock"))?;
+    let started = if let Ok(ready) = std::env::var("WNC_HELPER_READY") {
+        await_commit(&ready)?
+    } else {
+        // Direct recovery invocations have no live parent.
+        lock.lock_shared()?;
+        fs::read_to_string(&marker)
+            .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis().to_string())
+    };
+    drop(lock);
+    // Windows releases the image a little after the configuration lock.
+    let mut replaced = false;
+    for _ in 0..100 {
+        if fs::rename(staged, &exe).is_ok() {
+            replaced = true;
+            break;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    if !replaced {
+        let _ = fs::remove_file(staged);
+        crate::log::update(
+            dir,
+            "Cannot replace executable. Restarting original monitor.",
+        );
+    }
+    let launch = |candidate: bool| -> Result<bool> {
+        let event = crate::ready::Ready::create()?;
+        if args.service {
+            return restart_service(&event, &exe, candidate);
+        }
+        let mut child = match Command::new(&exe)
+            .env_remove("WNC_HELPER_READY")
+            .env_remove("WNC_HELPER_PARENT")
+            .arg("--ready-event")
+            .arg(&event.name)
+            .args(std::env::args_os().skip(3))
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => return Ok(false),
+        };
+        for _ in 0..150 {
+            if event.signalled() {
+                return Ok(true);
+            }
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return Ok(false);
+            }
+            sleep(Duration::from_millis(100));
+        }
+        if event.signalled() {
+            return Ok(true);
+        }
+        ensure!(
+            candidate,
+            "Original monitor is slow to become ready. Leaving it running."
+        );
+        if let Err(e) = child.kill()
+            && child.try_wait()?.is_none()
+        {
+            return Err(e.into());
+        }
+        child.wait()?;
+        Ok(false)
+    };
+    let restore = || -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // Only retry a confirmed failure to start. A slow original binary
+        // must keep running, even if its readiness event never arrives.
+        while !launch(false)? {
+            ensure!(
+                Instant::now() < deadline,
+                "Original monitor failed to start"
+            );
+            sleep(Duration::from_millis(500));
+        }
+        Ok(())
+    };
+    if !replaced {
+        return restore();
+    }
+    let ready = match launch(true) {
+        Ok(ready) => ready,
+        // A transient SCM error can occur before the candidate even starts.
+        // Retry the status check before touching the installed image.
+        Err(e)
+            if args.service
+                && retry_discovery(
+                    || Ok(service_handle()?.query_status()?),
+                    || sleep(Duration::from_millis(100)),
+                )
+                .is_ok_and(|s| {
+                    s.current_state == windows_service::service::ServiceState::Stopped
+                }) =>
+        {
+            crate::log::update(dir, &format!("Service launch failed: {e}"));
+            false
+        }
+        Err(e) => return Err(e),
+    };
+    if !ready {
+        crate::log::update(dir, "Candidate did not start. Restoring previous monitor.");
+        let version = std::env::var("WNC_CANDIDATE_VERSION").unwrap_or_else(|_| "unknown".into());
+        let _ = crate::config::write(&rollback, &version);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while let Err(e) = fs::rename(&previous, &exe) {
+            if Instant::now() >= deadline {
+                return Err(e.into());
+            }
+            sleep(Duration::from_millis(100));
+        }
+        let _ = crate::config::write(&marker, &started);
+        restore().context("Rollback failed")?;
+    } else {
+        let _ = fs::remove_file(rollback);
+    }
+    Ok(())
+}
+
+#[test]
+fn versions_and_integrity() {
+    assert!(newer(CURRENT).unwrap().is_none());
+    assert!(newer("v0.9999.1").unwrap().is_some());
+    assert!(newer("v0.2.1-beta").is_err());
+    let asset = Asset {
+        name: "wnc.exe".into(),
+        digest: Some(
+            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+        ),
+    };
+    verify(b"abc", &asset).unwrap();
+    assert!(verify(b"abd", &asset).is_err());
+}
+#[cfg(windows)]
+fn service_handle() -> Result<windows_service::service::Service> {
+    use windows_service::{
+        service::ServiceAccess,
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    let service = manager.open_service(
+        crate::service::NAME,
+        ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::STOP,
+    )?;
+    Ok(service)
+}
+
+#[cfg(windows)]
+fn restart_service(event: &crate::ready::Ready, exe: &Path, installing: bool) -> Result<bool> {
+    use windows_service::service::ServiceState;
+    let pause = || std::thread::sleep(Duration::from_millis(100));
+    let service = if installing {
+        service_handle()?
+    } else {
+        retry_discovery(service_handle, pause)?
+    };
+    // The parent releases its configuration lock just before reporting Stopped.
+    let stopped = || -> Result<()> {
+        for _ in 0..150 {
+            if service
+                .query_status()
+                .is_ok_and(|s| s.current_state == ServiceState::Stopped)
+            {
+                return Ok(());
+            }
+            pause();
+        }
+        anyhow::bail!("Service is still running. Refusing to replace it.")
+    };
+    stopped()?;
+    let before = match service_processes() {
+        Ok(processes) => Some(processes),
+        // Decline the candidate and restore the previous monitor. A snapshot
+        // failure must never prevent starting that known-good binary.
+        Err(_) if installing => return Ok(false),
+        Err(_) => None,
+    };
+    let mut candidate = None;
+    let started = service.start(&[&event.name]).is_ok();
+    if started {
+        for _ in 0..300 {
+            if event.signalled() {
+                return Ok(true);
+            }
+            if let Ok(status) = service.query_status() {
+                if status.current_state == ServiceState::Stopped {
+                    return Ok(false);
+                }
+                if candidate.is_none() && status.current_state == ServiceState::Running {
+                    candidate = verified_candidate(&service, exe).ok();
+                }
+            }
+            pause();
+        }
+    }
+    if event.signalled() {
+        return Ok(true);
+    }
+    if !service
+        .query_status()
+        .is_ok_and(|s| s.current_state == ServiceState::Stopped)
+    {
+        ensure!(
+            installing,
+            "Original service is slow to become ready. Leaving it running."
+        );
+        ensure!(started, "Service was started by a different process");
+        let _ = service.stop();
+        if stopped().is_err() {
+            let process = match candidate {
+                Some(handle) => handle,
+                None => {
+                    let found = retry_discovery(
+                        || {
+                            let status = service.query_status()?;
+                            if status.current_state == ServiceState::Stopped {
+                                return Ok(None);
+                            }
+                            if matches!(
+                                status.current_state,
+                                ServiceState::StartPending | ServiceState::StopPending
+                            ) && status.service_type
+                                == windows_service::service::ServiceType::OWN_PROCESS
+                            {
+                                pending_candidate(
+                                    exe,
+                                    before
+                                        .as_deref()
+                                        .context("Missing pre-launch process snapshot")?,
+                                )
+                                .map(Some)
+                            } else {
+                                verified_candidate(&service, exe).map(Some)
+                            }
+                        },
+                        pause,
+                    )?;
+                    let Some(handle) = found else {
+                        return Ok(false);
+                    };
+                    handle
+                }
+            };
+            stop_unresponsive_candidate(process)?;
+            stopped()?;
+        }
+    }
+    Ok(false)
+}
+
+// Retry the complete identity check on transient SCM or snapshot errors.
+// Never relax process verification, even when recovery times out.
+#[cfg(any(test, windows))]
+fn retry_discovery<T>(mut discover: impl FnMut() -> Result<T>, pause: impl Fn()) -> Result<T> {
+    for _ in 0..50 {
+        if let Ok(found) = discover() {
+            return Ok(found);
+        }
+        pause();
+    }
+    discover()
+}
+
+#[test]
+fn process_discovery_retries_but_never_accepts_an_error() {
+    let mut calls = 0;
+    let found = retry_discovery(
+        || {
+            calls += 1;
+            ensure!(calls >= 3, "snapshot unavailable");
+            Ok(42)
+        },
+        || {},
+    )
+    .unwrap();
+    assert_eq!((found, calls), (42, 3));
+    let mut failed = 0;
+    let result: Result<()> = retry_discovery(
+        || {
+            failed += 1;
+            anyhow::bail!("ambiguous processes")
+        },
+        || {},
+    );
+    assert!(result.is_err());
+    assert_eq!(failed, 51);
+}
+
+// The SCM may have no valid PID during StartPending or StopPending.
+// Compare its child processes before and after our StartService call.
+// Only accept a single new session-zero instance of this installed image.
+#[cfg(windows)]
+fn service_processes() -> Result<Vec<u32>> {
+    use std::os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::{Diagnostics::ToolHelp::*, SystemInformation::GetSystemDirectoryW},
+    };
+    let mut system = vec![0u16; 32768];
+    // SAFETY: the buffer is writable for the supplied number of wide characters.
+    let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+    ensure!(
+        len > 0 && len < system.len(),
+        "Cannot resolve system directory"
+    );
+    let scm = std::path::PathBuf::from(std::ffi::OsString::from_wide(&system[..len]))
+        .join("services.exe")
+        .canonicalize()?;
+    // SAFETY: no process-specific data is requested. Own the returned snapshot once.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    ensure!(
+        snapshot != INVALID_HANDLE_VALUE,
+        "Cannot snapshot processes"
+    );
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut parent = None;
+    let mut children = Vec::new();
+    // SAFETY: the snapshot stays open and entry is initialized with its size.
+    let mut ok = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+    while ok != 0 {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+        if name.eq_ignore_ascii_case("services.exe")
+            && open_image(entry.th32ProcessID, &scm, false).is_ok()
+        {
+            ensure!(parent.is_none(), "Ambiguous service manager");
+            parent = Some(entry.th32ProcessID);
+        }
+        if name.eq_ignore_ascii_case("wnc.exe") {
+            children.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        }
+        // SAFETY: same open snapshot and entry as above.
+        ok = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+    }
+    ensure!(
+        std::io::Error::last_os_error().raw_os_error()
+            == Some(windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES as i32),
+        "Incomplete process snapshot"
+    );
+    let parent = parent.context("Cannot identify service manager")?;
+    Ok(children
+        .into_iter()
+        .filter_map(|(pid, p)| (p == parent).then_some(pid))
+        .collect())
+}
+
+#[cfg(windows)]
+fn pending_candidate(exe: &Path, before: &[u32]) -> Result<std::os::windows::io::OwnedHandle> {
+    let mut candidates = service_processes()?
+        .into_iter()
+        .filter(|pid| !before.contains(pid))
+        .filter_map(|pid| open_image(pid, exe, true).ok().map(|handle| (pid, handle)));
+    let (pid, handle) = candidates
+        .next()
+        .context("No matching new service process")?;
+    ensure!(
+        candidates.next().is_none() && service_processes()?.contains(&pid),
+        "Service process changed or ambiguous"
+    );
+    Ok(handle)
+}
+
+#[cfg(windows)]
+fn verified_candidate(
+    service: &windows_service::service::Service,
+    exe: &Path,
+) -> Result<std::os::windows::io::OwnedHandle> {
+    let status = service.query_status()?;
+    ensure!(
+        status.service_type == windows_service::service::ServiceType::OWN_PROCESS,
+        "Expected a dedicated WNC service"
+    );
+    let pid = status.process_id.context("No running WNC service")?;
+    let handle = open_image(pid, exe, true)?;
+    ensure!(
+        service.query_status()?.process_id == Some(pid),
+        "Service process changed"
+    );
+    Ok(handle)
+}
+
+#[cfg(windows)]
+fn open_image(pid: u32, exe: &Path, terminate: bool) -> Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
+    use windows_sys::Win32::System::{RemoteDesktop::ProcessIdToSessionId, Threading::*};
+    // SAFETY: hold a kernel handle so PID reuse cannot redirect termination.
+    let process = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION
+                | if terminate {
+                    PROCESS_TERMINATE | PROCESS_SYNCHRONIZE
+                } else {
+                    0
+                },
+            0,
+            pid,
+        )
+    };
+    ensure!(
+        !process.is_null(),
+        "Cannot open unresponsive service process"
+    );
+    // SAFETY: OpenProcess succeeded and we take ownership exactly once.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut path = vec![0u16; 32768];
+    let mut size = path.len() as u32;
+    // SAFETY: size is the writable capacity of path in UTF-16 code units.
+    ensure!(
+        unsafe {
+            QueryFullProcessImageNameW(
+                process.as_raw_handle(),
+                PROCESS_NAME_WIN32,
+                path.as_mut_ptr(),
+                &mut size,
+            )
+        } != 0,
+        "Cannot verify service executable"
+    );
+    let running = std::path::PathBuf::from(std::ffi::OsString::from_wide(&path[..size as usize]));
+    let mut session = 0;
+    // SAFETY: session points to a writable DWORD.
+    ensure!(
+        unsafe { ProcessIdToSessionId(pid, &mut session) } != 0
+            && session == 0
+            && running.canonicalize()? == exe.canonicalize()?,
+        "Service process changed during update"
+    );
+    Ok(process)
+}
+
+#[cfg(windows)]
+fn stop_unresponsive_candidate(process: std::os::windows::io::OwnedHandle) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*};
+    // SAFETY: handle is still owned and identifies the verified WNC candidate.
+    unsafe {
+        if WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 {
+            return Ok(());
+        }
+        ensure!(
+            TerminateProcess(process.as_raw_handle(), 1) != 0,
+            "Cannot stop unresponsive candidate"
+        );
+        ensure!(
+            WaitForSingleObject(process.as_raw_handle(), 5000) == WAIT_OBJECT_0,
+            "Service process is still terminating"
+        );
+    }
+    Ok(())
+}

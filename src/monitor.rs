@@ -1,5 +1,6 @@
 use crate::{
     config::{Config, Secrets, Shutdown},
+    hooks::{Event, Hooks},
     log,
     nut::{self, Power, Sample},
 };
@@ -247,27 +248,41 @@ impl Decision {
     }
 }
 
-fn command(system: &Path, force: bool) -> Command {
+fn command(system: &Path, force: bool, reason: Option<&str>) -> Command {
     let mut cmd = Command::new(system.join("shutdown.exe"));
     cmd.args(["/s", "/t", "0"]);
     if force {
         cmd.arg("/f");
+    }
+    if let Some(code) = reason {
+        cmd.args(["/d", code]);
     }
     cmd
 }
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(7);
 
-#[cfg(not(feature = "test-recorder"))]
-async fn dispatch(force: bool, _dir: &Path) -> Result<(), String> {
-    use std::process::Stdio;
-    let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
-    let mut cmd = command(&PathBuf::from(root).join("System32"), force);
-    cmd.kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let status = cmd.status().await.map_err(|err| err.to_string())?;
+async fn dispatch<'a, F: Future<Output = Result<std::process::ExitStatus, String>>>(
+    config: &'a Config,
+    dir: &Path,
+    live: &Mutex<Live>,
+    execute: impl Fn(Option<&'a str>) -> F,
+) -> CommandResult {
+    let reason = config.shutdown.reason.as_deref();
+    let status = execute(reason).await?;
+    if status.success() {
+        return Ok(());
+    }
+    if reason.is_none() || !live.lock().unwrap().still_qualifies(config) {
+        return Err(status.to_string());
+    }
+    // The first command may have spanned several polls. Only the current
+    // decision can authorize starting another shutdown process.
+    log::record(
+        dir,
+        "Shutdown with reason failed. Retrying with Windows default.",
+    );
+    let status = execute(None).await?;
     if status.success() {
         Ok(())
     } else {
@@ -275,10 +290,33 @@ async fn dispatch(force: bool, _dir: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(not(feature = "test-recorder"))]
+async fn run_command(
+    rules: &Shutdown,
+    _dir: &Path,
+    reason: Option<&str>,
+) -> Result<std::process::ExitStatus, String> {
+    use std::process::Stdio;
+    let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
+    let system = PathBuf::from(root).join("System32");
+    command(&system, rules.force, reason)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(feature = "test-recorder")]
-async fn dispatch(force: bool, dir: &Path) -> Result<(), String> {
+async fn run_command(
+    rules: &Shutdown,
+    dir: &Path,
+    reason: Option<&str>,
+) -> Result<std::process::ExitStatus, String> {
     use std::io::Write;
-    let cmd = command(Path::new("System32"), force);
+    let cmd = command(Path::new("System32"), rules.force, reason);
     let args = cmd
         .as_std()
         .get_args()
@@ -290,16 +328,20 @@ async fn dispatch(force: bool, dir: &Path) -> Result<(), String> {
         .append(true)
         .open(dir.join("requests.txt"))
         .map_err(|e| e.to_string())?;
-    writeln!(file, "{args}").map_err(|e| e.to_string())
+    writeln!(file, "{args}").map_err(|e| e.to_string())?;
+    Ok(std::process::ExitStatus::default())
 }
 
 #[derive(Default)]
 pub struct Live {
+    pub hooks: Hooks,
     pub history: crate::history::History,
     pub sample: Sample,
     pub error: Option<String>,
     pub shutdown_error: Option<String>,
     decision: Decision,
+    qualifying: Option<(SystemTime, Instant)>,
+    latest_decision: Decision,
     checked: Option<SystemTime>,
     observed: Option<Instant>,
 }
@@ -312,6 +354,10 @@ fn fresh(at: SystemTime, observed: Instant, config: &Config) -> bool {
 }
 
 impl Live {
+    #[cfg(windows)]
+    pub fn has_polled(&self) -> bool {
+        self.observed.is_some()
+    }
     pub fn with_history(history: crate::history::History) -> Self {
         Self {
             history,
@@ -323,6 +369,13 @@ impl Live {
         self.checked
             .zip(self.observed)
             .is_some_and(|(at, observed)| fresh(at, observed, config))
+    }
+
+    fn still_qualifies(&self, config: &Config) -> bool {
+        self.fresh(config)
+            && self
+                .qualifying
+                .is_some_and(|(at, observed)| fresh(at, observed, config))
     }
 
     pub fn current(&self, config: &Config) -> Sample {
@@ -365,12 +418,23 @@ pub async fn read(config: &Config, secrets: &Secrets) -> Reading {
 }
 
 pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live: Arc<Mutex<Live>>) {
+    let hooks = live.lock().unwrap().hooks.clone();
     drive(
         &config,
         &dir,
         &live,
         || read(&config, &secrets),
-        || dispatch(config.shutdown.force, &dir),
+        || async {
+            hooks.fire(&dir, Event::Shutdown);
+            let result = dispatch(&config, &dir, &live, |reason| {
+                run_command(&config.shutdown, &dir, reason)
+            })
+            .await;
+            if result.is_ok() {
+                hooks.fire(&dir, Event::AfterShutdown);
+            }
+            result
+        },
     )
     .await
 }
@@ -409,12 +473,15 @@ async fn drive<R, D>(
                     match result {
                         Some((level, result)) => {
                             if let Some(request) = rule.finish(config, dir, live, level, result) {
-                                command = Some(Box::pin(attempt(config, live, request, &send)));
+                                command = Some(Box::pin(attempt(config, dir, live, request, &send)));
                             }
                         }
                         None => {
-                            live.lock().unwrap().checked = None;
-                            log::record(dir, "Cancelled shutdown because the reading expired");
+                            let mut state=live.lock().unwrap();
+                            state.decision=state.latest_decision.clone();
+                            if state.decision.action==Action::Shutdown {state.decision=Decision::default();}
+                            rule.queued=None;
+                            log::record(dir, "Cancelled shutdown because the reading expired or no longer qualifies");
                         }
                     }
                 }
@@ -427,13 +494,14 @@ async fn drive<R, D>(
         }
         if let Some(request) = rule.observe(config, dir, live, reading, acquired, command.is_some())
         {
-            command = Some(Box::pin(attempt(config, live, request, &send)));
+            command = Some(Box::pin(attempt(config, dir, live, request, &send)));
         }
     }
 }
 
 async fn attempt<F: Future<Output = CommandResult>>(
     config: &Config,
+    dir: &Path,
     live: &Mutex<Live>,
     request: Request,
     send: impl FnOnce() -> F,
@@ -441,9 +509,28 @@ async fn attempt<F: Future<Output = CommandResult>>(
     if !live.lock().unwrap().fresh(config) || !fresh(request.acquired, request.observed, config) {
         return None;
     }
+    let hooks = live.lock().unwrap().hooks.clone();
+    if hooks.has(Event::BeforeShutdown) {
+        if timeout(
+            Duration::from_secs(2),
+            hooks.run(dir, Event::BeforeShutdown),
+        )
+        .await
+        .is_err()
+        {
+            log::record(dir, "Before-shutdown hooks timed out");
+        }
+        let state = live.lock().unwrap();
+        if !state.still_qualifies(config) || !fresh(request.acquired, request.observed, config) {
+            return None;
+        }
+    }
     let result = timeout(COMMAND_TIMEOUT, send())
         .await
         .unwrap_or_else(|_| Err("command timed out".into()));
+    if result.is_err() && !live.lock().unwrap().still_qualifies(config) {
+        return None;
+    }
     Some((request.level, result))
 }
 
@@ -495,6 +582,12 @@ impl Rule {
             state.shutdown_error = None;
         }
         let mut decision = self.evaluate(&config.shutdown, &sample, now);
+        state.latest_decision = decision.clone();
+        // A failed poll during a before hook cannot retract a fresh
+        // confirmed request. A newer valid poll can, including calibration.
+        if !running || sample.power != Power::Unknown {
+            state.qualifying = (decision.action == Action::Shutdown).then_some((acquired, now));
+        }
         let request = Request {
             level: Urgency::from(sample.power),
             acquired,
@@ -524,6 +617,12 @@ impl Rule {
                     error.as_deref().unwrap_or("")
                 ),
             );
+        }
+        if state.observed.is_none() || sample.power != state.sample.power {
+            state.hooks.fire(dir, sample.power.into());
+        }
+        if decision.action == Action::Pending && state.decision.action != Action::Pending {
+            state.hooks.fire(dir, Event::Pending);
         }
         state.decision = decision;
         state.history.record(
