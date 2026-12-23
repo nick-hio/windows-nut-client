@@ -226,15 +226,11 @@ button svg,
   width: 18px;
   height: 18px;
 }
-.logo span {
-  display: grid;
-  place-items: center;
+.logo img {
   height: 38px;
   width: 38px;
   flex-shrink: 0;
-  color: var(--na);
-  background: linear-gradient(150deg, #50b8fc, var(--accent) 75%);
-  border-radius: 12px;
+  border-radius: 23%;
   box-shadow: 0 3px 6px #16326a21;
 }
 .square {
@@ -247,10 +243,6 @@ button svg,
   background: var(--soft);
   border-radius: 12px;
   box-shadow: none;
-}
-.logo svg {
-  fill: currentColor;
-  width: 23px;
 }
 nav button {
   background: transparent;
@@ -1376,7 +1368,7 @@ button:disabled {
     font-size: 16px;
     gap: 6px;
   }
-  .logo span {
+  .logo img {
     width: 30px;
     height: 30px;
   }
