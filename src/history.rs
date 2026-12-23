@@ -43,8 +43,17 @@ impl History {
             .archive
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("No history writer"))?;
+        let last = self
+            .latest
+            .as_ref()
+            .or(self.points.back())
+            .ok_or_else(|| anyhow::anyhow!("No UPS reading yet"))?;
         anyhow::ensure!(
-            !archive.dropped && archive.writer.try_send(Job::Flush(tx)).is_ok(),
+            !archive.dropped
+                && archive
+                    .writer
+                    .try_send(Job::Flush(archive.source.clone(), *last, tx))
+                    .is_ok(),
             "History queue unavailable"
         );
         Ok((self.sequence, rx))
@@ -187,7 +196,34 @@ struct Write {
 enum Job {
     Sample(String, Write),
     Prune,
-    Flush(mpsc::Sender<bool>),
+    Flush(String, Point, mpsc::Sender<bool>),
+}
+
+const BACKLOG: usize = 256;
+type Backlog = VecDeque<(String, Write)>;
+
+// Try draining the full buffer before discarding anything. During longer
+// outages keep the first post-update reading and the most recent readings.
+fn trim_backlog(queue: &mut Backlog, missing: &mut std::collections::HashSet<String>) {
+    if queue.len() > BACKLOG {
+        let (source, _) = queue.remove(1).unwrap();
+        if let Some((_, next)) = queue.iter_mut().skip(1).find(|(name, _)| *name == source) {
+            next.point.gap = true;
+        } else {
+            missing.insert(source);
+        }
+    }
+}
+
+fn persisted(db: &Connection, source: &str, expected: &Point) -> bool {
+    db.query_row(
+        "SELECT point FROM samples WHERE source=?1 AND at=?2",
+        params![source, expected.at],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|raw| serde_json::from_str::<Point>(&raw).ok())
+    .is_some_and(|saved| saved.at == expected.at && saved.power == expected.power)
 }
 
 #[derive(Clone)]
@@ -289,23 +325,22 @@ impl Archive {
                     let prune = matches!(job, Job::Prune);
                     let mut ack = None;
                     match job {
-                        Job::Flush(tx) => ack = Some(tx),
+                        Job::Flush(source, point, tx) => ack = Some((source, point, tx)),
                         Job::Prune => {}
                         Job::Sample(source, mut entry) => {
-                            // Keep the first post-update poll and every transition
-                            // during brief storage outages. Never block the poller.
-                            if pending.len() < 256 {
-                                entry.point.gap |= missing.remove(&source);
-                                pending.push_back((source, entry));
-                            } else {
-                                missing.insert(source);
-                            }
+                            entry.point.gap |= missing.remove(&source);
+                            pending.push_back((source, entry));
                         }
                     }
                     if connection.is_none() {
                         connection = open().ok();
                     }
                     let Some(db) = connection.as_ref() else {
+                        trim_backlog(&mut pending, &mut missing);
+                        health.store(false, Ordering::Relaxed);
+                        if let Some((_, _, tx)) = ack {
+                            let _ = tx.send(false);
+                        }
                         if !reported_failure {
                             crate::log::record(
                                 &dir,
@@ -376,12 +411,20 @@ impl Archive {
                                 crate::log::record(&dir, "History write failed");
                                 reported_failure = true;
                             }
+                            trim_backlog(&mut pending, &mut missing);
                             connection = None;
                             break;
                         }
                     }
-                    if let Some(tx) = ack {
-                        let _ = tx.send(pending.is_empty() && !pending_marker);
+                    if let Some((source, point, tx)) = ack {
+                        // Verify the exact source, timestamp and power state that
+                        // authorized this update, not just an empty queue.
+                        let confirmed = pending.is_empty()
+                            && !pending_marker
+                            && connection
+                                .as_ref()
+                                .is_some_and(|db| persisted(db, &source, &point));
+                        let _ = tx.send(confirmed);
                     }
                 }
             })?;
@@ -788,4 +831,60 @@ fn locked_database_does_not_delay_monitoring_or_record_an_outgoing_poll() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("History did not recover");
+}
+
+#[test]
+fn full_backlog_preserves_mains_recovery_before_acknowledging_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    let path = dir.path().join("test.yaml");
+    let db_path = path.with_added_extension("sqlite3");
+    std::fs::create_dir(&db_path).unwrap();
+    let archive = Archive::open(&path, &config).unwrap();
+    let mut history = archive.restore();
+    let now = chrono::Utc::now().timestamp_millis();
+    let ack = |h: &History| {
+        h.checkpoint()
+            .unwrap()
+            .1
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    for n in 0..BACKLOG {
+        history.record(
+            now - ((BACKLOG - n) * 1000) as i64,
+            &Sample {
+                power: Power::OnBattery,
+                ..Default::default()
+            },
+            1,
+        );
+        if n % 64 == 63 {
+            assert!(!ack(&history));
+        }
+    }
+    std::fs::remove_dir(&db_path).unwrap();
+    history.record(
+        now,
+        &Sample {
+            power: Power::Online,
+            ..Default::default()
+        },
+        1,
+    );
+    assert!(ack(&history));
+    let db = Connection::open(&db_path).unwrap();
+    let count: i64 = db
+        .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, BACKLOG as i64 + 1);
+    let last = history.snapshot().pop().unwrap();
+    assert!(persisted(&db, &archive.source, &last));
+    db.execute("DELETE FROM samples WHERE at=?1", [now])
+        .unwrap();
+    assert!(!ack(&history));
 }
