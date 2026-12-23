@@ -364,7 +364,7 @@ function setPage(next) {
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 }
 setPage("overview");
-async function openView(next) {
+async function openView(next, archiveEnd) {
   if (saving || modal) return;
   const current = session,
     request = ++editorRequest;
@@ -382,7 +382,7 @@ async function openView(next) {
     } else {
       setPage(next);
       fillPage(doc);
-      if (next === "archive") await loadArchive();
+      if (next === "archive") await loadArchive(archiveEnd);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
@@ -390,7 +390,7 @@ async function openView(next) {
 }
 $("historyNav").onclick = () => openView("archive");
 $("allEvents").onclick = async () => {
-  await openView("archive");
+  await openView("archive", $("allEvents").archiveEnd);
   if (page === "archive") {
     $("eventSection").focus();
     $("eventSection").scrollIntoView();

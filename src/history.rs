@@ -126,7 +126,7 @@ pub struct Archive {
     source: String,
     days: Arc<AtomicU32>,
     healthy: Arc<AtomicBool>,
-    dropped: bool,
+    dropped: Option<Option<i64>>,
 }
 
 fn source(config: &Config) -> String {
@@ -155,14 +155,16 @@ impl Archive {
             .name("history".into())
             .spawn(move || {
                 let mut prune_at = 0;
-                let mut missing = std::collections::HashSet::new();
+                let mut missing = std::collections::HashMap::new();
                 for (source, item) in rx {
                     if connection.is_none() {
                         connection = open().ok();
                     }
                     let Some(db) = connection.as_ref() else {
                         crate::log::record(&dir, "History unavailable. Retrying on the next poll.");
-                        missing.insert(source);
+                        if let Some(point) = item {
+                            missing.entry(source).or_insert(point.update);
+                        }
                         continue;
                     };
                     let now = chrono::Utc::now().timestamp_millis();
@@ -181,7 +183,10 @@ impl Archive {
                         prune_at = now + 3600000;
                     }
                     if let Some(mut point) = item {
-                        point.gap |= missing.remove(&source);
+                        if let Some(update) = missing.remove(&source) {
+                            point.gap = true;
+                            point.update = point.update.or(update);
+                        }
                         let saved = db
                             .execute(
                                 "INSERT OR REPLACE INTO samples VALUES (?1,?2,?3)",
@@ -190,7 +195,7 @@ impl Archive {
                             .is_ok();
                         health.store(saved, Ordering::Relaxed);
                         if !saved {
-                            missing.insert(source);
+                            missing.insert(source, point.update);
                             crate::log::record(&dir, "History write failed");
                             connection = None;
                         }
@@ -203,7 +208,7 @@ impl Archive {
             source: source(config),
             days,
             healthy,
-            dropped: false,
+            dropped: None,
         })
     }
 
@@ -211,13 +216,16 @@ impl Archive {
         self.healthy.load(Ordering::Relaxed)
     }
     fn send(&mut self, mut point: Point) {
-        point.gap |= std::mem::take(&mut self.dropped);
+        if let Some(update) = self.dropped.take() {
+            point.gap = true;
+            point.update = point.update.or(update);
+        }
         if self
             .writer
             .try_send((self.source.clone(), Some(point)))
             .is_err()
         {
-            self.dropped = true;
+            self.dropped = Some(point.update);
             self.healthy.store(false, Ordering::Relaxed);
             crate::log::record(self.path.parent().unwrap(), "History queue full");
         }
@@ -431,6 +439,7 @@ fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
     wait(true);
     let db = Connection::open(&db_path).unwrap();
     db.execute_batch("CREATE TRIGGER test_failure BEFORE INSERT ON samples BEGIN SELECT RAISE(FAIL, 'test'); END;").unwrap();
+    history.resume(Some(now - 1500));
     history.record(now - 1000, &Sample::default(), 5);
     wait(false);
     db.execute_batch("DROP TRIGGER test_failure;").unwrap();
@@ -439,4 +448,5 @@ fn retry_unavailable_storage_and_break_lines_after_failed_inserts() {
     let points = archive.recent().unwrap().snapshot();
     assert_eq!(points.len(), 2);
     assert!(points[1].gap);
+    assert_eq!(points[1].update, Some(now - 1500));
 }

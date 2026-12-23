@@ -45,7 +45,9 @@ impl State {
         Self {
             current: CURRENT,
             latest: None,
-            rollback: std::fs::read_to_string(path.with_added_extension("rollback")).ok(),
+            rollback: std::fs::read_to_string(path.with_added_extension("rollback"))
+                .ok()
+                .filter(|tag| newer(tag).ok().flatten().is_some()),
             supported: SUPPORTED,
             busy: false,
             restarting: false,
@@ -336,8 +338,8 @@ fn stage(
     file.write_all(&bytes)?;
     file.as_file().sync_all()?;
     let staged = file.into_temp_path();
-    let mut cmd = std::process::Command::new(&staged);
-    cmd.arg("--check").arg("--config").arg(path);
+    let args = <crate::Args as clap::Parser>::parse();
+    let mut cmd = validation_command(&staged, path, args.port);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
     let mut child = cmd.spawn()?;
@@ -359,6 +361,28 @@ fn stage(
     std::fs::copy(&exe, &backup)?;
     backup.persist(exe.with_file_name("wnc.previous.exe"))?;
     Ok((version, Some(staged)))
+}
+
+fn validation_command(exe: &Path, path: &Path, port: Option<u16>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--check").arg("--config").arg(path);
+    if let Some(port) = port {
+        cmd.arg("--port").arg(port.to_string());
+    }
+    cmd
+}
+
+#[test]
+fn staged_validation_preserves_port_override() {
+    for port in [Some(8081), Some(0), None] {
+        let cmd = validation_command(Path::new("staged.exe"), Path::new("test.yaml"), port);
+        let args = cmd.get_args().collect::<Vec<_>>();
+        assert_eq!(args.get(3).is_some(), port.is_some());
+        if let Some(n) = port {
+            assert_eq!(args[3], "--port");
+            assert_eq!(args[4].to_string_lossy(), n.to_string());
+        }
+    }
 }
 
 fn handoff(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<()> {
@@ -412,6 +436,8 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         .clone()
         .unwrap_or_else(|| exe.with_file_name("config.yaml"));
     let marker = path.with_added_extension("update");
+    let started = fs::read_to_string(&marker)
+        .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis().to_string());
     let rollback = path.with_added_extension("rollback");
     let dir = path.parent().unwrap();
     let lock = fs::File::open(path.with_added_extension("lock"))?;
@@ -436,7 +462,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
     let launch = || -> Result<bool> {
         let event = crate::ready::Ready::create()?;
         if args.service {
-            return restart_service(&event);
+            return restart_service(&event, &exe);
         }
         let mut child = match Command::new(&exe)
             .arg("--ready-event")
@@ -479,7 +505,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             }
             sleep(Duration::from_millis(100));
         }
-        let _ = crate::config::write(&marker, &chrono::Utc::now().timestamp_millis().to_string());
+        let _ = crate::config::write(&marker, &started);
         ensure!(launch()?, "Rollback failed");
     } else if replaced {
         let _ = fs::remove_file(rollback);
@@ -502,7 +528,7 @@ fn versions_and_integrity() {
     assert!(verify(b"abd", &asset).is_err());
 }
 #[cfg(windows)]
-fn restart_service(event: &crate::ready::Ready) -> Result<bool> {
+fn restart_service(event: &crate::ready::Ready, exe: &Path) -> Result<bool> {
     use windows_service::{
         service::{ServiceAccess, ServiceState},
         service_manager::{ServiceManager, ServiceManagerAccess},
@@ -527,16 +553,19 @@ fn restart_service(event: &crate::ready::Ready) -> Result<bool> {
         anyhow::bail!("Service is still running. Refusing to replace it.")
     };
     stopped()?;
+    let mut candidate = None;
     if service.start(&[&event.name]).is_ok() {
         for _ in 0..300 {
             if event.signalled() {
                 return Ok(true);
             }
-            if service
-                .query_status()
-                .is_ok_and(|s| s.current_state == ServiceState::Stopped)
-            {
-                return Ok(false);
+            if let Ok(status) = service.query_status() {
+                if status.current_state == ServiceState::Stopped {
+                    return Ok(false);
+                }
+                if candidate.is_none() {
+                    candidate = status.process_id.filter(|id| *id != 0);
+                }
             }
             pause();
         }
@@ -548,8 +577,90 @@ fn restart_service(event: &crate::ready::Ready) -> Result<bool> {
         .query_status()
         .is_ok_and(|s| s.current_state == ServiceState::Stopped)
     {
+        let pid = candidate.context("Could not verify the launched service")?;
+        // SCM may stop reporting the PID in StopPending. Secure the
+        // handle while the exact instance is still identifiable.
+        let process = verified_candidate(&service, pid, exe);
         let _ = service.stop();
-        stopped()?;
+        if stopped().is_err() {
+            stop_unresponsive_candidate(process?)?;
+            stopped()?;
+        }
     }
     Ok(false)
+}
+
+// A service may report Running but never finish its first poll, and ignore
+// Stop. Only terminate the same own-process image started by this helper.
+#[cfg(windows)]
+fn verified_candidate(
+    service: &windows_service::service::Service,
+    pid: u32,
+    exe: &Path,
+) -> Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
+    use windows_service::service::ServiceType;
+    use windows_sys::Win32::System::Threading::*;
+
+    // SAFETY: hold a kernel handle so PID reuse cannot redirect termination.
+    let process = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    ensure!(
+        !process.is_null(),
+        "Cannot open unresponsive service process"
+    );
+    // SAFETY: OpenProcess succeeded and we take ownership exactly once.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut path = vec![0u16; 32768];
+    let mut size = path.len() as u32;
+    // SAFETY: size is the writable capacity of path in UTF-16 code units.
+    ensure!(
+        unsafe {
+            QueryFullProcessImageNameW(
+                process.as_raw_handle(),
+                PROCESS_NAME_WIN32,
+                path.as_mut_ptr(),
+                &mut size,
+            )
+        } != 0,
+        "Cannot verify service executable"
+    );
+    let running = std::path::PathBuf::from(std::ffi::OsString::from_wide(&path[..size as usize]));
+    let status = service.query_status()?;
+    ensure!(
+        status.process_id == Some(pid)
+            && status.service_type == ServiceType::OWN_PROCESS
+            && running.canonicalize()? == exe.canonicalize()?,
+        "Service process changed during update"
+    );
+    Ok(process)
+}
+
+#[cfg(windows)]
+fn stop_unresponsive_candidate(process: std::os::windows::io::OwnedHandle) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*};
+    // SAFETY: handle is still owned and identifies the verified WNC candidate.
+    unsafe {
+        if WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 {
+            return Ok(());
+        }
+        ensure!(
+            TerminateProcess(process.as_raw_handle(), 1) != 0,
+            "Cannot stop unresponsive candidate"
+        );
+        ensure!(
+            WaitForSingleObject(process.as_raw_handle(), 5000) == WAIT_OBJECT_0,
+            "Service process is still terminating"
+        );
+    }
+    Ok(())
 }

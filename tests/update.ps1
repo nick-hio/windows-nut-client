@@ -21,7 +21,8 @@ foreach ($scenario in 'normal','exit','hung') {
         @('nut: {host: 127.0.0.1, port: 1, ups: test}', 'shutdown: {dry_run: true}') |
             Set-Content "$root/config.yaml" -Encoding ascii
         New-Item "$root/config.yaml.lock" -ItemType File | Out-Null
-        [IO.File]::WriteAllText("$root/config.yaml.update", [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+        $gapStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 5000
+        [IO.File]::WriteAllText("$root/config.yaml.update", [string]$gapStart)
         $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --no-window --port 0' -f $staged) -PassThru
         if (!$helper.WaitForExit(45000) -or $helper.ExitCode) { throw "Restart helper failed (scenario=$scenario)" }
         if (Test-Path "$root/config.yaml.update") { throw 'Missing restart acknowledgement' }
@@ -39,7 +40,7 @@ foreach ($scenario in 'normal','exit','hung') {
             if ($status.history.Count -and $status.history[0].update) { break }
             Start-Sleep -Milliseconds 100
         }
-        if (!$status.dry_run -or !$status.history[0].update) { throw 'Missing update gap in dry run' }
+        if (!$status.dry_run -or $status.history[0].update -ne $gapStart) { throw 'Missing update gap in dry run' }
     } finally {
         if ($helper -and !$helper.HasExited) { $helper.Kill(); $helper.WaitForExit() }
         Get-Process -Name wnc -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } |

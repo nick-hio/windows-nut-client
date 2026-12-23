@@ -42,19 +42,33 @@ try {
     if ($prefs.desktop) { throw 'Unexpected interactive controller for SYSTEM task' }
     if (!$status.dry_run -or $status.machines) { throw 'Unsafe defaults' }
     if ((Invoke-WebRequest $base -UseBasicParsing).Content -notmatch 'Windows NUT Client') { throw 'Missing dashboard' }
-    # Exercise the helper against the real SCM with a valid and an invalid candidate.
-    foreach ($rollback in $false,$true) {
+    # This candidate registers with SCM but never acknowledges the first
+    # poll. It declines STOP so the helper must recover the verified process.
+    $hung = Join-Path $dir 'unresponsive.exe'
+    Add-Type -TypeDefinition @'
+using System.ServiceProcess;
+public class Unresponsive : ServiceBase {
+    public Unresponsive() {
+        ServiceName = "WindowsNUTMonitor";
+        CanStop = false;
+        AutoLog = false;
+    }
+    public static void Main() { ServiceBase.Run(new Unresponsive()); }
+}
+'@ -ReferencedAssemblies 'System.ServiceProcess.dll','System.dll' -OutputAssembly $hung -OutputType ConsoleApplication
+    foreach ($scenario in 'normal','exit','hung') {
         Stop-Service WindowsNUTMonitor
         $previous = Join-Path $dir 'wnc.previous.exe'
         $exe = Join-Path $dir 'wnc.exe'
         Copy-Item -LiteralPath $exe -Destination $previous -Force
         $staged = Join-Path $dir 'staged.exe'
-        if ($rollback) { Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $staged }
+        if ($scenario -eq 'hung') { Copy-Item -LiteralPath $hung -Destination $staged }
+        elseif ($scenario -eq 'exit') { Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $staged }
         else { Copy-Item -LiteralPath $exe -Destination $staged }
         $marker = Join-Path $dir 'config.yaml.update'
         [IO.File]::WriteAllText($marker, [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
         $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --service' -f $staged) -PassThru
-        if (!$helper.WaitForExit(60000) -or $helper.ExitCode) { throw 'Service update helper failed' }
+        if (!$helper.WaitForExit(120000) -or $helper.ExitCode) { throw "Service update helper failed ($scenario)" }
         if ((Test-Path $marker) -or (Get-Service WindowsNUTMonitor).Status -ne 'Running') { throw 'Service failed to resume' }
         $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
         if (!$status.dry_run) { throw 'Update changed shutdown policy' }

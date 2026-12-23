@@ -9,7 +9,8 @@ function historyWindow(history, start, end, currentPower) {
     if (point.at > end) break;
     if (point.at >= start) points.push(point);
     if (point.gap) {
-      previous = undefined;
+      // Keep the last state to label a transition across downtime, but
+      // never infer how long an outage continued during the gap.
       outage = undefined;
     }
     const onBattery = ["on_battery", "low_battery"].includes(point.power);
@@ -102,9 +103,8 @@ function renderHistory(data) {
   for (const m of [15, 60, 360, 720, 1440]) $("range" + m).setAttribute("aria-pressed", m === minutes);
   const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
   const day = formatter({ dateStyle: "medium" }).format;
-  const clock = formatter(clockOptions).format;
   const multipleDays = events.length && day(events[0].at) !== day(events.at(-1).at);
-  $("plot").innerHTML = points.some((p) => p.battery != null || p.load != null)
+  $("plot").innerHTML = points.some((p) => p.battery != null || p.load != null || p.update != null)
     ? chart(points, intervals, start, end, $("plot").clientWidth, time)
     : '<p class="empty">No readings in this range</p>';
   const icon = (name) => `<svg aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`;
@@ -118,6 +118,7 @@ function renderHistory(data) {
     .join("");
   $("dates").textContent = events.length && !multipleDays ? day(events[0].at) : "";
   const daily = historyWindow(data.history, end - 86400000, end, data.state.power).events;
+  $("allEvents").archiveEnd = events[0] && end - events[0].at > 21600000 ? events[0].at : undefined;
   $("events").innerHTML = eventRows(events.slice(0, 100), daily.length, multipleDays);
 }
 

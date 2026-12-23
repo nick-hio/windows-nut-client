@@ -373,6 +373,9 @@ test("history marks confirmed intervals without inferring restoration from gaps 
     "on_battery","online","on_battery"].map((power,at) => ({power,at,gap:at === 8}));
   const { events, intervals, points } = window(samples, 2, 11, "on_battery");
   assert.equal(events.filter(e => e.restored).length, 1);
+  const afterGap = events.find(e => e.at === 8);
+  assert.equal(afterGap.power, "online");
+  assert.equal(afterGap.restored, false);
   assert.equal(events.find(e => e.restored).at, 3);
   assert.equal(points[0].at, 2);
   assert.equal(intervals[0].start, 1);
