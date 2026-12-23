@@ -458,3 +458,25 @@ test("disabling scheduled updates allows a cleared time and keeps the last valid
   await app.ui.prefsForm.onsubmit(submit);
   assert.deepEqual(app.writes[0].config.updates,{enabled:false,day:2,time:"17:32"});
 });
+
+test("a failed UPS selection keeps the label paired with the visible history", async () => {
+  const app = dashboard();
+  await app.login();
+  const data = { source: "A", sources: ["A", "B"], history: [{at:1, power:"online",battery:77,load:15}], start:0, end:1000 };
+  app.replies.push(config, data);
+  await app.ui.historyNav.onclick();
+  const { sourceFilter, readings } = app.ui;
+  assert.equal(sourceFilter.value, "A");
+  assert.match(readings.innerHTML, /77%/);
+  sourceFilter.value = "B";
+  const failed = sourceFilter.onchange();
+  assert.equal(sourceFilter.value, "A");
+  await failed;
+  assert.equal(sourceFilter.value, "A");
+  assert.match(readings.innerHTML, /77%/);
+  app.replies.push({...data, source:"B", history:[]});
+  sourceFilter.value = "B";
+  await sourceFilter.onchange();
+  assert.equal(sourceFilter.value, "B");
+  assert.equal(readings.innerHTML, "");
+});

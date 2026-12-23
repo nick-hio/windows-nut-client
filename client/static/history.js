@@ -149,7 +149,13 @@ async function loadArchive(end, source) {
     filter.replaceChildren();
     for (const name of new Set([data.source, ...data.sources])) filter.add(new Option(name, name));
     filter.value = data.source;
-    filter.onchange = () => loadArchive(null, filter.value);
+    filter.onchange = () => {
+      // Keep the label paired with the displayed readings until the
+      // replacement data arrives, including during failed requests.
+      const selected = filter.value;
+      filter.value = data.source;
+      return loadArchive(null, selected);
+    };
     for (const key of ["older", "newer", "latest"]) {
       $(key).disabled = key !== "latest" && data[key] == null;
       $(key).onclick = () => loadArchive(data[key], data.source);

@@ -34,9 +34,14 @@ pub struct History {
 }
 
 impl History {
+    pub fn stop_recording(&mut self) {
+        self.archive = None;
+    }
     pub fn record(&mut self, at: i64, sample: &Sample, poll_seconds: u64) {
         let previous = self.latest.as_ref().or(self.points.back());
-        let gap = previous.is_some_and(|p| at - p.at > (poll_seconds as i64 + 8) * 1000);
+        let gap = previous.map_or(self.archive.is_some(), |p| {
+            at - p.at > (poll_seconds as i64 + 8) * 1000
+        });
         let point = Point {
             at,
             power: sample.power,
@@ -83,7 +88,22 @@ impl History {
     }
 
     pub fn snapshot(&self) -> Vec<Point> {
-        let mut points: Vec<_> = self.points.iter().chain(&self.latest).copied().collect();
+        let mut points = Vec::new();
+        if let Some(prior) = self.archive.as_ref().and_then(|a| a.prior.get())
+            && let (Some(first), Some(last)) = (
+                self.points.front(),
+                self.latest.as_ref().or(self.points.back()),
+            )
+        {
+            // A retry may have read back some live samples. Only prepend
+            // readings from before this worker started.
+            let end = prior.partition_point(|p| p.at < first.at);
+            let start = prior[..end]
+                .partition_point(|p| p.at < last.at - DAY)
+                .saturating_sub(1);
+            points.extend_from_slice(&prior[start..end]);
+        }
+        points.extend(self.points.iter().chain(&self.latest).copied());
         // The writer may have recovered a locked marker after the cache
         // compressed the first reading. Include that exact point in Overview.
         if let Some(archive) = &self.archive
@@ -133,10 +153,17 @@ fn retains_transitions_and_latest_but_bounds_history() {
     assert_eq!(history.snapshot()[0].at, 0);
 }
 
+type Prior = Arc<OnceLock<Vec<Point>>>;
+struct Write {
+    point: Point,
+    prior: Option<Prior>,
+}
+
 #[derive(Clone)]
 pub struct Archive {
     path: PathBuf,
-    writer: SyncSender<(String, Option<Point>)>,
+    writer: SyncSender<(String, Option<Write>)>,
+    prior: Prior,
     source: String,
     days: Arc<AtomicU32>,
     healthy: Arc<AtomicBool>,
@@ -199,21 +226,24 @@ impl Archive {
         let open_path = path.clone();
         let open = move || -> rusqlite::Result<Connection> {
             let db = Connection::open(&open_path)?;
+            db.busy_timeout(std::time::Duration::from_millis(250))?;
             db.execute_batch("PRAGMA journal_mode=WAL;
               CREATE TABLE IF NOT EXISTS samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
               CREATE INDEX IF NOT EXISTS timeline ON samples(at);")?;
             Ok(db)
         };
-        let mut connection = open().ok();
-        let healthy = Arc::new(AtomicBool::new(connection.is_some()));
+        let healthy = Arc::new(AtomicBool::new(false));
         let health = healthy.clone();
-        let (writer, rx) = mpsc::sync_channel::<(String, Option<Point>)>(256);
+        let (writer, rx) = mpsc::sync_channel::<(String, Option<Write>)>(256);
         let days = Arc::new(AtomicU32::new(config.history_days));
         let retention = days.clone();
         let dir = path.parent().unwrap().to_owned();
         std::thread::Builder::new()
             .name("history".into())
             .spawn(move || {
+                // Neither opening SQLite nor loading the overview can hold up
+                // the first UPS poll or update readiness.
+                let mut connection = None;
                 let mut prune_at = 0;
                 let mut reported_marker = false;
                 let mut missing = std::collections::HashSet::new();
@@ -250,7 +280,13 @@ impl Archive {
                         }
                         prune_at = now + 3600000;
                     }
-                    if let Some(mut point) = item {
+                    if let Some(Write { mut point, prior }) = item {
+                        if let Some(cache) = prior
+                            && cache.get().is_none()
+                            && let Ok(points) = recent(db, &source, point.at.saturating_sub(1))
+                        {
+                            let _ = cache.set(points.snapshot());
+                        }
                         point.gap |= missing.remove(&source);
                         let saved = db
                             .execute(
@@ -295,6 +331,7 @@ impl Archive {
             days,
             healthy,
             dropped: false,
+            prior: Arc::default(),
             recovered,
         })
     }
@@ -306,7 +343,13 @@ impl Archive {
         point.gap |= std::mem::take(&mut self.dropped);
         if self
             .writer
-            .try_send((self.source.clone(), Some(point)))
+            .try_send((
+                self.source.clone(),
+                Some(Write {
+                    point,
+                    prior: self.prior.get().is_none().then(|| self.prior.clone()),
+                }),
+            ))
             .is_err()
         {
             self.dropped = true;
@@ -315,7 +358,10 @@ impl Archive {
         }
     }
     pub fn configure(&mut self, config: &Config) {
-        self.source = source(config);
+        if self.source != source(config) {
+            self.source = source(config);
+            self.prior = Arc::default();
+        }
         if self.days.swap(config.history_days, Ordering::Relaxed) != config.history_days {
             let _ = self.writer.try_send((String::new(), None));
         }
@@ -325,30 +371,21 @@ impl Archive {
     }
 
     pub fn restore(&self) -> History {
-        self.recent().unwrap_or_else(|e| {
-            crate::log::record(
-                self.path.parent().unwrap(),
-                format_args!("Cannot restore history: {e}"),
-            );
-            History {
-                archive: Some(self.clone()),
-                ..Default::default()
-            }
-        })
-    }
-
-    fn recent(&self) -> anyhow::Result<History> {
-        let db = self.reader()?;
-        let end = chrono::Utc::now().timestamp_millis();
-        let mut history = History {
+        History {
             archive: Some(self.clone()),
             ..Default::default()
-        };
-        for point in query(&db, &self.source, end - DAY, end)? {
-            history.push(point)
         }
-        Ok(history)
     }
+
+    #[cfg(test)]
+    fn recent(&self) -> anyhow::Result<History> {
+        recent(
+            &self.reader()?,
+            &self.source,
+            chrono::Utc::now().timestamp_millis(),
+        )
+    }
+
     pub fn page(&self, request: Page) -> anyhow::Result<serde_json::Value> {
         let db = self.reader()?;
         let sources = db
@@ -381,6 +418,14 @@ impl Archive {
         )
     }
 }
+fn recent(db: &Connection, name: &str, end: i64) -> anyhow::Result<History> {
+    let mut history = History::default();
+    for point in query(db, name, end - DAY, end)? {
+        history.push(point)
+    }
+    Ok(history)
+}
+
 fn query(db: &Connection, name: &str, start: i64, end: i64) -> anyhow::Result<Vec<Point>> {
     // One preceding sample distinguishes a continuing outage from a new event.
     let mut stmt=db.prepare("SELECT point FROM samples WHERE source=?1 AND at BETWEEN COALESCE((SELECT max(at) FROM samples WHERE source=?1 AND at<?2),?2) AND ?3 ORDER BY at")?;
@@ -415,7 +460,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     let marker = path.with_added_extension("update");
     std::fs::write(&marker, (now - 3000).to_string()).unwrap();
     let mut archive = Archive::open(&path, &config).unwrap();
-    let mut history = archive.recent().unwrap();
+    let mut history = archive.restore();
     let sample = Sample {
         power: Power::Online,
         ..Default::default()
@@ -423,8 +468,13 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     history.record(now - 2 * DAY, &sample, 5);
 
     history.record(now, &sample, 5);
+    let archive_ready = archive.healthy.clone();
     let count = |expected| {
         for _ in 0..100 {
+            if !archive_ready.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
             let n: i64 = Connection::open(path.with_added_extension("sqlite3"))
                 .unwrap()
                 .query_row("SELECT count(*) FROM samples", [], |r| r.get(0))
@@ -466,14 +516,13 @@ fn restore_failure_preserves_writer() {
     .unwrap();
     let archive = Archive::open(&path, &config).unwrap();
     let db = Connection::open(&archive.path).unwrap();
+    db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;").unwrap();
     db.execute(
         "INSERT INTO samples VALUES (?1,1,'invalid')",
         [&archive.source],
     )
     .unwrap();
-    let mut unavailable = archive.clone();
-    unavailable.path = dir.path().join("missing.sqlite3");
-    let mut history = unavailable.restore();
+    let mut history = archive.restore();
     history.record(chrono::Utc::now().timestamp_millis(), &Sample::default(), 5);
     for _ in 0..100 {
         if db
@@ -589,4 +638,53 @@ fn retry_locked_marker_across_sources_and_replay_only_once() {
         assert_eq!(points[0].update, Some(start));
         assert_eq!(points[0].at, now - 3000);
     }
+}
+
+#[test]
+fn locked_database_does_not_delay_monitoring_or_record_an_outgoing_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("locked.yaml");
+    let config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    let db = Connection::open(path.with_added_extension("sqlite3")).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+        .unwrap();
+    let start = std::time::Instant::now();
+    let archive = Archive::open(&path, &config).unwrap();
+    let mut history = archive.restore();
+    let now = chrono::Utc::now().timestamp_millis();
+    history.record(now, &Sample::default(), 1);
+    assert_eq!(history.snapshot().len(), 1);
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    drop(db);
+    history.record(now + 1000, &Sample::default(), 1);
+    history.stop_recording();
+    history.record(now + 2000, &Sample::default(), 1);
+    // A separate sender's later point is a barrier for the FIFO writer.
+    let mut next = archive.restore();
+    next.record(now + 3000, &Sample::default(), 1);
+    for _ in 0..150 {
+        if let Ok(rows) = archive.reader().and_then(|db| {
+            db.query_row(
+                "SELECT count(*) FROM samples WHERE at>=?1",
+                [now + 2000],
+                |row| row.get::<_, i64>(0),
+            )
+        }) && rows > 0
+        {
+            let db = archive.reader().unwrap();
+            let latest: i64 = db
+                .query_row("SELECT max(at) FROM samples", [], |row| row.get(0))
+                .unwrap();
+            if latest == now + 3000 {
+                assert_eq!(rows, 1);
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("History did not recover");
 }

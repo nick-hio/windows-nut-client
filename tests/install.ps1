@@ -50,7 +50,7 @@ using System.ServiceProcess;
 public class Unresponsive : ServiceBase {
     public Unresponsive() {
         ServiceName = "WindowsNUTMonitor";
-        CanStop = System.IO.File.Exists(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "hang-on-stop"));
+        CanStop = System.IO.File.Exists(System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "hang-on-stop"));
         AutoLog = false;
     }
     protected override void OnStop() {
@@ -58,7 +58,7 @@ public class Unresponsive : ServiceBase {
         System.Threading.Thread.Sleep(100000);
     }
     protected override void OnStart(string[] args) {
-        if (System.IO.File.Exists(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "stay-pending"))) {
+        if (System.IO.File.Exists(System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "stay-pending"))) {
             RequestAdditionalTime(100000);
             System.Threading.Thread.Sleep(100000);
         }

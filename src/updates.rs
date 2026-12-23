@@ -240,12 +240,15 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
                 "Configuration changed"
             );
             let live = server.live.clone();
-            let state = live.lock().unwrap();
+            let mut state = live.lock().unwrap();
             ensure!(
                 safe_to_restart(&state, &server.config),
                 "Update deferred. Try again on mains power."
             );
             handoff(&server.path, staged, &version)?;
+            // A last poll may already be waiting on this lock. It belongs
+            // to the outgoing process and cannot end the update gap.
+            state.history.stop_recording();
             server.updates.restarting = true;
             server.updates.restart.send_replace(true);
             Ok("Restarting…".into())
@@ -644,23 +647,35 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path, installing: bool) ->
             let process = match candidate {
                 Some(handle) => handle,
                 None => {
-                    let status = service.query_status()?;
-                    if status.current_state == ServiceState::Stopped {
+                    let found = retry_discovery(
+                        || {
+                            let status = service.query_status()?;
+                            if status.current_state == ServiceState::Stopped {
+                                return Ok(None);
+                            }
+                            if matches!(
+                                status.current_state,
+                                ServiceState::StartPending | ServiceState::StopPending
+                            ) && status.service_type
+                                == windows_service::service::ServiceType::OWN_PROCESS
+                            {
+                                pending_candidate(
+                                    exe,
+                                    before
+                                        .as_deref()
+                                        .context("Missing pre-launch process snapshot")?,
+                                )
+                                .map(Some)
+                            } else {
+                                verified_candidate(&service, exe).map(Some)
+                            }
+                        },
+                        pause,
+                    )?;
+                    let Some(handle) = found else {
                         return Ok(false);
-                    }
-                    if matches!(
-                        status.current_state,
-                        ServiceState::StartPending | ServiceState::StopPending
-                    ) && status.service_type
-                        == windows_service::service::ServiceType::OWN_PROCESS
-                    {
-                        pending_candidate(
-                            exe,
-                            &before.context("Missing pre-launch process snapshot")?,
-                        )?
-                    } else {
-                        verified_candidate(&service, exe)?
-                    }
+                    };
+                    handle
                 }
             };
             stop_unresponsive_candidate(process)?;
@@ -668,6 +683,44 @@ fn restart_service(event: &crate::ready::Ready, exe: &Path, installing: bool) ->
         }
     }
     Ok(false)
+}
+
+// Retry the complete identity check on transient SCM or snapshot errors.
+// Never relax process verification, even when recovery times out.
+#[cfg(any(test, windows))]
+fn retry_discovery<T>(mut discover: impl FnMut() -> Result<T>, pause: impl Fn()) -> Result<T> {
+    for _ in 0..50 {
+        if let Ok(found) = discover() {
+            return Ok(found);
+        }
+        pause();
+    }
+    discover()
+}
+
+#[test]
+fn process_discovery_retries_but_never_accepts_an_error() {
+    let mut calls = 0;
+    let found = retry_discovery(
+        || {
+            calls += 1;
+            ensure!(calls >= 3, "snapshot unavailable");
+            Ok(42)
+        },
+        || {},
+    )
+    .unwrap();
+    assert_eq!((found, calls), (42, 3));
+    let mut failed = 0;
+    let result: Result<()> = retry_discovery(
+        || {
+            failed += 1;
+            anyhow::bail!("ambiguous processes")
+        },
+        || {},
+    );
+    assert!(result.is_err());
+    assert_eq!(failed, 51);
 }
 
 // The SCM may have no valid PID during StartPending or StopPending.
