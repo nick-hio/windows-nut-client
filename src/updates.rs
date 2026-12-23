@@ -194,10 +194,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
     let schedule = server.config.updates.clone();
     let revision = server.revision();
     tokio::spawn(async move {
-        let stage_path = path.clone();
-        let result =
-            tokio::task::spawn_blocking(move || stage(&stage_path, install, rejected.as_deref()))
-                .await;
+        let result = tokio::task::spawn_blocking(move || stage(install, rejected.as_deref())).await;
         if automatic && matches!(&result, Ok(Ok((Some(_), Some(_))))) {
             // Keep the verified candidate while mains power is unavailable.
             // Bound retries so a weekly maintenance window cannot drift indefinitely.
@@ -240,7 +237,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
         }
         .await;
         let mut server = app.lock().await;
-        let complete = || -> Result<String> {
+        let result: Result<String> = async {
             let (version, helper) = prepared?;
             let Some(version) = version else {
                 server.updates.latest = None;
@@ -254,25 +251,24 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
                 !automatic || server.config.updates == schedule,
                 "Update schedule changed"
             );
-            ensure!(
-                revision == server.revision() && crate::config::read(&server.path)? == server.raw,
-                "Configuration changed"
-            );
+            ensure!(revision == server.revision(), "Configuration changed");
             let live = server.live.clone();
-            let mut state = live.lock().unwrap();
-            ensure!(
-                safe_to_restart(&state, &server.config),
-                "Update deferred. Try again on mains power."
-            );
-            helper.commit(&server.path)?;
-            // A last poll may already be waiting on this lock. It belongs
-            // to the outgoing process and cannot end the update gap.
-            state.history.stop_recording();
+            let config = server.config.clone();
+            let path = server.path.clone();
+            let raw = server.raw.clone();
+            let secrets = server.secrets.clone();
+            // Serialize configuration edits during the final check, but keep
+            // the runtime and independent UPS poller free of disk operations.
+            tokio::task::spawn_blocking(move || {
+                helper.commit(&path, &raw, &secrets, &live, &config)
+            })
+            .await??;
             server.updates.restarting = true;
             server.updates.restart.send_replace(true);
             Ok("Restarting…".into())
-        };
-        let message = complete().unwrap_or_else(|e| {
+        }
+        .await;
+        let message = result.unwrap_or_else(|e| {
             crate::log::record(server.path.parent().unwrap(), format_args!("Update: {e}"));
             format!("Update incomplete · {e}")
         });
@@ -311,7 +307,6 @@ fn verify(bytes: &[u8], asset: &Asset) -> Result<()> {
     Ok(())
 }
 fn stage(
-    path: &Path,
     install: bool,
     rejected: Option<&str>,
 ) -> Result<(Option<String>, Option<tempfile::TempPath>)> {
@@ -362,15 +357,22 @@ fn stage(
     file.write_all(&bytes)?;
     file.as_file().sync_all()?;
     let staged = file.into_temp_path();
-    let args = <crate::Args as clap::Parser>::parse();
     #[cfg(windows)]
-    if args.service {
+    if <crate::Args as clap::Parser>::parse().service {
         // Preflight recovery while the old monitor is still polling.
         let _ = service_handle()?;
         service_processes().context("Cannot verify service manager for rollback")?;
     }
-    let mut cmd = validation_command(&staged, path, args.port);
-    #[cfg(windows)]
+    // Copy the recovery executable while polling is still independent of installation.
+    let backup = tempfile::NamedTempFile::new_in(exe.parent().unwrap())?.into_temp_path();
+    std::fs::copy(&exe, &backup)?;
+    backup.persist(exe.with_file_name("wnc.previous.exe"))?;
+    Ok((version, Some(staged)))
+}
+
+#[cfg(windows)]
+fn validate_candidate(staged: &Path, path: &Path, port: Option<u16>) -> Result<()> {
+    let mut cmd = validation_command(staged, path, port);
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
     let mut child = cmd.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -389,13 +391,10 @@ fn stage(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    // Copy the recovery executable while polling is still independent of installation.
-    let backup = tempfile::NamedTempFile::new_in(exe.parent().unwrap())?.into_temp_path();
-    std::fs::copy(&exe, &backup)?;
-    backup.persist(exe.with_file_name("wnc.previous.exe"))?;
-    Ok((version, Some(staged)))
+    Ok(())
 }
 
+#[cfg(any(windows, test))]
 fn validation_command(exe: &Path, path: &Path, port: Option<u16>) -> std::process::Command {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--check").arg("--config").arg(path);
@@ -435,13 +434,57 @@ fn cannot_overwrite_an_uncommitted_gap() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "123");
 }
 
+fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Result<()> {
+    let dir = path.parent().context("Missing configuration directory")?;
+    ensure!(crate::config::read(path)? == raw, "Configuration changed");
+    let fresh = crate::config::Secrets::load(dir, false)?;
+    ensure!(
+        fresh == *secrets,
+        "Environment changed. Check .env and restart before installing."
+    );
+    crate::config::parse(raw, &fresh)?;
+    crate::auth::Auth::load(path)?;
+    crate::hooks::Hooks::load(dir)?;
+    Ok(())
+}
+
+#[test]
+fn changed_environment_cancels_the_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    let raw = include_str!("../config.example.yaml");
+    std::fs::write(&path, raw).unwrap();
+    let env = dir.path().join(".env");
+    let token = "a".repeat(64);
+    std::fs::write(&env, format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=127.0.0.1")).unwrap();
+    let secrets = crate::config::Secrets::load(dir.path(), false).unwrap();
+    verify_inputs(&path, raw, &secrets).unwrap();
+    std::fs::write(
+        &env,
+        format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=invalid\nEXTRA=changed"),
+    )
+    .unwrap();
+    assert!(verify_inputs(&path, raw, &secrets).is_err());
+}
+
 struct Prepared {
     child: std::process::Child,
     staged: tempfile::TempPath,
 }
 
 impl Prepared {
-    fn commit(mut self, path: &Path) -> Result<()> {
+    fn commit(
+        mut self,
+        path: &Path,
+        raw: &str,
+        secrets: &crate::config::Secrets,
+        live: &std::sync::Mutex<crate::Live>,
+        config: &crate::Config,
+    ) -> Result<()> {
+        ensure!(
+            safe_to_restart(&live.lock().unwrap(), config),
+            "Update deferred. Try again on mains power."
+        );
         ensure!(self.child.try_wait()?.is_none(), "Update helper stopped");
         let marker = path.with_added_extension("update");
         let start = chrono::Utc::now().timestamp_millis();
@@ -449,12 +492,24 @@ impl Prepared {
         let staged = self.staged.keep().inspect_err(|_| {
             let _ = std::fs::remove_file(&marker);
         })?;
-        let send = self
-            .child
-            .stdin
-            .take()
-            .context("Missing helper pipe")
-            .and_then(|mut pipe| Ok(pipe.write_all(&start.to_le_bytes())?));
+        let send: Result<()> = (|| {
+            // A weekly install can have waited for mains power for an hour.
+            // Re-read both .env locations and all startup files after staging.
+            verify_inputs(path, raw, secrets).context("Startup settings changed or unavailable. Check configuration, .env and hooks before updating.")?;
+            let mut pipe = self.child.stdin.take().context("Missing helper pipe")?;
+            let mut state = live.lock().unwrap();
+            ensure!(
+                safe_to_restart(&state, config),
+                "Update deferred. Try again on mains power."
+            );
+            ensure!(
+                !state.history.recorded_after(start),
+                "A newer reading arrived during handoff. Retry the update."
+            );
+            pipe.write_all(&start.to_le_bytes())?;
+            state.history.stop_recording();
+            Ok(())
+        })();
         if let Err(e) = send {
             let _ = std::fs::remove_file(&marker);
             let _ = std::fs::remove_file(staged);
@@ -504,6 +559,7 @@ fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Res
             "Update helper exited before handoff"
         );
         if ready.signalled() {
+            validate_candidate(&staged, path, args.port)?;
             return Ok(Prepared { child, staged });
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -645,11 +701,13 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         // Retry the status check before touching the installed image.
         Err(e)
             if args.service
-                && service_handle()
-                    .and_then(|s| Ok(s.query_status()?))
-                    .is_ok_and(|s| {
-                        s.current_state == windows_service::service::ServiceState::Stopped
-                    }) =>
+                && retry_discovery(
+                    || Ok(service_handle()?.query_status()?),
+                    || sleep(Duration::from_millis(100)),
+                )
+                .is_ok_and(|s| {
+                    s.current_state == windows_service::service::ServiceState::Stopped
+                }) =>
         {
             crate::log::update(dir, &format!("Service launch failed: {e}"));
             false

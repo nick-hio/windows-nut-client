@@ -34,6 +34,12 @@ pub struct History {
 }
 
 impl History {
+    pub fn recorded_after(&self, start: i64) -> bool {
+        self.latest
+            .as_ref()
+            .or(self.points.back())
+            .is_some_and(|p| p.at > start)
+    }
     pub fn stop_recording(&mut self) {
         self.archive = None;
     }
@@ -175,6 +181,10 @@ fn source(config: &Config) -> String {
     let n = &config.nut;
     format!("{} @ {}:{}", n.ups, n.host, n.port)
 }
+pub fn same_source(a: &Config, b: &Config) -> bool {
+    source(a) == source(b)
+}
+
 // Retry from the writer thread so filesystem contention cannot block UPS
 // polling. The timeline index makes the first post-update reading stable
 // across retries, source changes and a crash between commit and removal.
@@ -189,7 +199,8 @@ fn recover_update(
     };
     let start: i64 = raw.trim().parse()?;
     let (source, data): (String, String) = db.query_row(
-        "SELECT source,point FROM samples WHERE at>=?1 ORDER BY at,source LIMIT 1",
+        // The final outgoing reading can share the marker's millisecond.
+        "SELECT source,point FROM samples WHERE at>?1 ORDER BY at,source LIMIT 1",
         [start],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -283,9 +294,14 @@ impl Archive {
                                 .execute("DELETE FROM samples WHERE at < ?1", [cutoff])
                                 .is_err()
                         {
-                            crate::log::record(&dir, "History cleanup failed");
+                            crate::log::record(
+                                &dir,
+                                "History cleanup failed. Retrying on next poll.",
+                            );
+                            prune_at = 0;
+                        } else {
+                            prune_at = now + 3600000;
                         }
-                        prune_at = now + 3600000;
                     }
                     while let Some((source, Write { point, prior })) = pending.front() {
                         if days > 0 && point.at < cutoff {
@@ -468,6 +484,13 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
         &crate::config::Secrets::test(),
     )
     .unwrap();
+    let original = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    config.nut.authenticate = !config.nut.authenticate;
+    assert!(same_source(&original, &config));
     let now = chrono::Utc::now().timestamp_millis();
     let marker = path.with_added_extension("update");
     std::fs::write(&marker, (now - 3000).to_string()).unwrap();
@@ -478,8 +501,10 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
         ..Default::default()
     };
     history.record(now - 2 * DAY, &sample, 5);
-
+    history.record(now - 3000, &sample, 5);
+    assert!(!history.recorded_after(now - 3000));
     history.record(now, &sample, 5);
+    assert!(history.recorded_after(now - 3000));
     let archive_ready = archive.healthy.clone();
     let count = |expected| {
         for _ in 0..100 {
@@ -498,7 +523,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
         }
         panic!("Expected {expected} rows");
     };
-    count(2);
+    count(3);
     let page = archive
         .page(Page {
             end: None,
@@ -511,9 +536,10 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
         Some(now - 3000)
     );
     config.nut.ups = "different".into();
+    assert!(!same_source(&original, &config));
     config.history_days = 1;
     archive.configure(&config);
-    count(1);
+    count(2);
     assert!(archive.recent().unwrap().snapshot().is_empty());
 }
 

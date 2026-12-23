@@ -268,7 +268,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     } else {
         server.worker.abort();
         let _ = (&mut server.worker).await;
-        let history = if config.nut == server.config.nut {
+        let history = if history::same_source(&config, &server.config) {
             std::mem::take(&mut server.live.lock().unwrap().history)
         } else {
             server

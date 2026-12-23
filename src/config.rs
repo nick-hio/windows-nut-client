@@ -79,6 +79,7 @@ fn enabled() -> bool {
     true
 }
 
+#[derive(PartialEq)]
 pub struct Secrets(HashMap<String, String>);
 
 impl Secrets {
