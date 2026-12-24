@@ -89,7 +89,7 @@ fn unquote(raw: &str) -> Result<String> {
     bail!("Unclosed NUT quote")
 }
 
-pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
+async fn connect(nut: &Nut, secrets: &Secrets) -> Result<BufReader<TcpStream>> {
     let mut socket = BufReader::new(TcpStream::connect((nut.host.as_str(), nut.port)).await?);
     if nut.authenticate {
         for field in ["USERNAME", "PASSWORD"] {
@@ -101,22 +101,79 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
                 .get_mut()
                 .write_all(format!("{field} \"{value}\"\n").as_bytes())
                 .await?;
-            ensure!(line(&mut socket).await? == "OK", "NUT login failed");
+            ensure!(
+                line(&mut socket).await? == "OK",
+                "NUT authentication failed. Check credentials and the server allowlist."
+            );
         }
     }
-    let query = format!("LIST VAR {}", nut.ups);
+    Ok(socket)
+}
+
+async fn query(socket: &mut BufReader<TcpStream>, command: &str) -> Result<String> {
     socket
         .get_mut()
-        .write_all(format!("{query}\n").as_bytes())
+        .write_all(format!("{command}\n").as_bytes())
         .await?;
-    match line(&mut socket).await?.as_str() {
+    let reply = line(socket).await?;
+    match reply.as_str() {
+        "ERR ACCESS-DENIED" => {
+            bail!("NUT access denied. Check credentials, permissions and the NAS allowlist.")
+        }
+        "ERR UNKNOWN-UPS" => bail!("Unknown UPS name. Use Discover to check the server."),
         "ERR DATA-STALE" => bail!("NUT data is stale"),
-        "ERR ACCESS-DENIED" => bail!("NUT access denied"),
-        "ERR UNKNOWN-UPS" => bail!("Unknown UPS name"),
         "ERR DRIVER-NOT-CONNECTED" => bail!("NUT driver disconnected"),
-        response => ensure!(response == format!("BEGIN {query}"), "UPS unavailable"),
+        _ => Ok(reply),
     }
-    let end = format!("END {query}");
+}
+
+pub async fn discover(nut: &Nut, secrets: &Secrets) -> Result<BTreeMap<String, String>> {
+    let mut socket = connect(nut, secrets).await?;
+    ensure!(
+        query(&mut socket, "LIST UPS").await? == "BEGIN LIST UPS",
+        "Discovery unavailable. Enter the UPS name manually."
+    );
+    let mut devices = BTreeMap::new();
+    for _ in 0..1024 {
+        let response = line(&mut socket).await?;
+        if response == "END LIST UPS" {
+            return Ok(devices);
+        }
+        let Some((name, raw)) = response
+            .strip_prefix("UPS ")
+            .and_then(|s| s.split_once(' '))
+        else {
+            bail!("Invalid UPS list")
+        };
+        if crate::config::valid(name, 100, "_.-") {
+            devices.insert(name.to_owned(), unquote(raw)?.chars().take(256).collect());
+        }
+    }
+    bail!("Too many UPS devices")
+}
+
+pub async fn description(nut: &Nut, secrets: &Secrets, key: &str) -> Result<String> {
+    ensure!(
+        crate::config::valid(key, 256, "_.-"),
+        "Invalid variable name"
+    );
+    let mut socket = connect(nut, secrets).await?;
+    let field = format!("DESC {} {key}", nut.ups);
+    let response = query(&mut socket, &format!("GET {field}")).await?;
+    match response.strip_prefix(&format!("{field} ")) {
+        Some(value) => unquote(value),
+        None => bail!("Description unavailable"),
+    }
+}
+
+pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
+    let mut socket = connect(nut, secrets).await?;
+    let command = format!("LIST VAR {}", nut.ups);
+    ensure!(
+        query(&mut socket, &command).await? == format!("BEGIN {command}"),
+        "UPS unavailable"
+    );
+    let end = format!("END {command}");
     let prefix = format!("VAR {} ", nut.ups);
     let mut sample = Sample::default();
     let mut capacity = 256 * 1024usize;
@@ -224,6 +281,48 @@ mod tests {
                 .unwrap()
                 .contains("secret-id")
         );
+    }
+
+    #[tokio::test]
+    async fn discover_and_describe() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut nut =
+            crate::config::parse(include_str!("../config.example.yaml"), &Secrets::test())
+                .unwrap()
+                .nut;
+        nut.host = "127.0.0.1".into();
+        nut.port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for (command, reply) in [
+                (
+                    "LIST UPS",
+                    "BEGIN LIST UPS\nUPS tower \"Office UPS\"\nUPS ups \"Back room\"\nEND LIST UPS\n",
+                ),
+                (
+                    "GET DESC ups ups.load",
+                    "DESC ups ups.load \"Load percent\"\n",
+                ),
+            ] {
+                let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+                assert_eq!(line(&mut socket).await.unwrap(), command);
+                socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let secrets = Secrets::test();
+        assert_eq!(
+            discover(&nut, &secrets).await.unwrap()["tower"],
+            "Office UPS"
+        );
+        assert!(
+            description(&nut, &secrets, "ups.load\nFSD ups")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            description(&nut, &secrets, "ups.load").await.unwrap(),
+            "Load percent"
+        );
+        server.await.unwrap();
     }
 
     #[test]

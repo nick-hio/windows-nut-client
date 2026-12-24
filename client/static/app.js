@@ -420,13 +420,49 @@ function resetProbe() {
   $("result").className = "";
   $("result").textContent = "";
   $("test").disabled = false;
+  $("discover").disabled = false;
+  $("devices").hidden = true;
 }
 $("port").onblur = () => {
   if ($("port").value === "") $("port").value = "3493";
 };
+$("discover").onclick = async () => {
+  if (!$("host").reportValidity() || !$("port").reportValidity()) return;
+  resetProbe();
+  const request = probeRequest;
+  $("discover").disabled = true;
+  $("result").textContent = "Searching…";
+  try {
+    const body = draft("connection");
+    body.config.poll_seconds = edit.config.poll_seconds;
+    const devices = await api("discover", body);
+    if (request !== probeRequest) return;
+    const entries = Object.entries(devices);
+    const list = $("devices");
+    list.replaceChildren();
+    list.add(new Option("Select a UPS", ""));
+    for (const [name, description] of entries)
+      list.add(new Option(description ? name + " · " + description : name, name));
+    list.hidden = !entries.length;
+    $("result").textContent = entries.length ? "" : "No devices found. Enter the UPS name manually.";
+    if (entries.length) list.focus();
+  } catch (error) {
+    if (request === probeRequest) $("result").textContent = error.message;
+  } finally {
+    if (request === probeRequest) $("discover").disabled = false;
+  }
+};
+$("devices").onchange = () => {
+  if (!$("devices").value) return;
+  $("ups").value = $("devices").value;
+  dirty = true;
+  resetProbe();
+  $("ups").focus();
+};
 $("test").onclick = async () => {
   if (!$("connectionForm").reportValidity()) return;
-  const request = ++probeRequest;
+  resetProbe();
+  const request = probeRequest;
   $("test").disabled = true;
   $("result").className = "";
   $("result").textContent = "Testing…";
@@ -481,7 +517,8 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
     if (!saving) return save(kind);
   };
   if (kind === "connection" || kind === "prefs") {
-    $(kind + "Form").oninput = () => {
+    $(kind + "Form").oninput = (event) => {
+      if (event?.target === $("devices")) return;
       dirty = true;
       resetProbe();
     };
@@ -559,6 +596,7 @@ function facts(id, fields) {
 
 function showDevice(data) {
   const v = data.variables ?? {};
+  renderVariables(data);
   $("deviceSource").textContent = data.ups + " @ " + data.host;
   $("deviceState").textContent = data.nut_error || (data.state.sampled_at
     ? "Updated " + formatDate(data.state.sampled_at) : "No current UPS data");
@@ -591,3 +629,47 @@ function showDevice(data) {
     ["Apparent power", measurement("ups.power", "VA")],
   ]);
 }
+
+let descriptionRequest = 0, variableSource, variableRows;
+function renderVariables(data) {
+  const source = JSON.stringify([data.host, data.ups, data.port]);
+  if (source !== variableSource || !data.state.sampled_at) {
+    variableSource = source;
+    descriptionRequest++;
+    $("variableDescription").textContent = "";
+  }
+  const filter = $("variableFilter").value.trim().toLowerCase();
+  const entries = Object.entries(data.variables ?? {}).filter(([key, value]) =>
+    (key + " " + value).toLowerCase().includes(filter));
+  $("variableCount").textContent = entries.length + (data.variables_truncated ? " (partial)" : "");
+  const keys = JSON.stringify(entries.map(([key]) => key));
+  const table = $("variables");
+  if (keys !== variableRows) {
+    variableRows = keys;
+    table.replaceChildren();
+    for (const [key] of entries) {
+      const row = document.createElement("tr");
+      const name = document.createElement("td");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "pointer";
+      button.textContent = key;
+      button.title = "Read description";
+      button.onclick = async () => {
+        const request = ++descriptionRequest, current = session;
+        const target = $("variableDescription");
+        target.textContent = key + " · Loading…";
+        let message;
+        try { message = await api("description", key); }
+        catch (error) { message = error.message; }
+        if (request === descriptionRequest && current === session)
+          target.textContent = key + " · " + message;
+      };
+      name.append(button);
+      row.append(name, document.createElement("td"));
+      table.append(row);
+    }
+  }
+  entries.forEach(([, value], index) => { table.rows[index].cells[1].textContent = value; });
+}
+$("variableFilter").oninput = () => renderVariables(lastStatus);

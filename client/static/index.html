@@ -215,6 +215,19 @@
             <h2>Electrical readings</h2>
             <dl class="facts" id="electrical"></dl>
           </section>
+          <section class="sheet events">
+            <div class="row">
+              <h2>Variables <span id="variableCount"></span></h2>
+              <input id="variableFilter" type="search" aria-label="Filter variables" placeholder="Filter names or values" />
+            </div>
+            <div id="variableDescription" role="status"></div>
+            <div class="tableWrap">
+              <table>
+                <thead><tr><th>Name</th><th>Value</th></tr></thead>
+                <tbody id="variables"></tbody>
+              </table>
+            </div>
+          </section>
         </section>
         <section id="archive" hidden>
           <div class="row heading">
@@ -294,6 +307,10 @@
                 </span>
                 <input id="ups" type="text" maxlength="100" spellcheck="false" required />
               </label>
+              <div class="row discovery">
+                <button type="button" class="pointer" id="discover">Discover</button>
+                <select class="pointer" id="devices" aria-label="Discovered UPS devices" hidden></select>
+              </div>
               <label class="formrow">
                 <span class="row">
                   <svg aria-hidden="true"><use href="/icons.svg#refresh-cw" /></svg>

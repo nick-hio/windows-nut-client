@@ -140,7 +140,7 @@ impl Secrets {
     }
 }
 
-fn valid(value: &str, max: usize, extra: &str) -> bool {
+pub fn valid(value: &str, max: usize, extra: &str) -> bool {
     !value.is_empty()
         && value.len() <= max
         && value

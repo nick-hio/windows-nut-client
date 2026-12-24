@@ -511,3 +511,19 @@ test("password setup counts Unicode characters consistently", async () => {
   assert.equal(ui.dashboard.hidden, false);
   assert.equal(ui.error.textContent, "");
 });
+
+test("discovery uses the draft host and leaves manual entry available", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push(config, { tower: "Office" });
+  await app.ui.settings.onclick();
+  app.ui.host.value = "new.local";
+  app.ui.devices.focus = app.ui.ups.focus = () => {};
+  await app.ui.discover.onclick();
+  assert.equal(app.writes[0].config.nut.host, "new.local");
+  assert.equal(app.ui.devices.hidden, false);
+  app.ui.devices.value = "tower";
+  app.ui.devices.onchange();
+  assert.equal(app.ui.ups.value, "tower");
+  assert.equal(app.ui.ups.disabled, false);
+});

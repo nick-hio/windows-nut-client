@@ -133,7 +133,7 @@ impl Server {
         let nut = &self.config.nut;
         json!({
             "variables":sample.variables.as_ref(), "variables_truncated":sample.truncated,
-            "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host, "ups":nut.ups,
+            "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host,"port":nut.port, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
             "remaining_seconds":decision.remaining_seconds,"shutdown_error":shutdown_error
@@ -200,6 +200,44 @@ impl Edit {
         }
         Ok((raw, config))
     }
+}
+
+async fn probe<T: serde::Serialize>(operation: impl Future<Output = Result<T>>) -> Reply {
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), operation)
+        .await
+        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "NUT timed out".into()))?
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(json!(result)))
+}
+
+async fn discover(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(mut edit): Json<Edit>,
+) -> Reply {
+    let secrets = {
+        let server = app.lock().await;
+        server.authorize(&headers)?;
+        server.secrets.clone()
+    };
+    // Discovery needs only the proposed endpoint and authentication.
+    if let Some(config) = &mut edit.config {
+        config.nut.ups = "unused".into();
+    }
+    let (_, config) = edit.parse(&secrets)?;
+    probe(nut::discover(&config.nut, &secrets)).await
+}
+
+async fn description(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(key): Json<String>,
+) -> Reply {
+    let server = app.lock().await;
+    server.authorize(&headers)?;
+    let (config, secrets) = (server.config.clone(), server.secrets.clone());
+    drop(server);
+    probe(nut::description(&config.nut, &secrets, &key)).await
 }
 
 async fn test_connection(
@@ -387,6 +425,8 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
             "/lucide-LICENSE.txt",
             asset!("lucide-LICENSE.txt", "text/plain"),
         )
+        .route("/api/discover", axum::routing::put(discover))
+        .route("/api/description", axum::routing::put(description))
         .route("/api/test-connection", axum::routing::put(test_connection))
         .route("/api/power", get(power))
         .route(
