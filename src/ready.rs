@@ -35,9 +35,56 @@ impl Ready {
         let handle = owned(unsafe { CreateEventW(std::ptr::null(), 1, 0, wide(&name).as_ptr()) })?;
         Ok(Self { name, handle })
     }
+    #[cfg(not(feature = "test-recorder"))]
+    pub fn for_installer() -> Result<Self> {
+        use windows_sys::Win32::{
+            Foundation::LocalFree,
+            Security::{Authorization::*, SECURITY_ATTRIBUTES},
+        };
+        let mut descriptor = std::ptr::null_mut();
+        // The UAC prompt may use a different admin account. Only the owner
+        // needs full access. Administrators signal and check for acknowledgment.
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce)?;
+        let name = format!("Local\\WNC-Install-{:032x}", u128::from_le_bytes(nonce));
+        unsafe {
+            // SAFETY: the descriptor is allocated by Windows and remains live
+            // until CreateEventW has copied it into the new kernel object.
+            ensure!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    windows_sys::core::w!("D:(A;;GA;;;OW)(A;;0x100002;;;BA)"),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    std::ptr::null_mut()
+                ) != 0,
+                "Cannot secure installer event"
+            );
+            let attrs = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            // Auto-reset lets exactly one waiter claim the switch. The desktop
+            // approves it or the installer cancels it after a timeout.
+            let handle = owned(CreateEventW(&attrs, 0, 0, wide(&name).as_ptr()));
+            LocalFree(descriptor);
+            Ok(Self {
+                name,
+                handle: handle?,
+            })
+        }
+    }
     pub fn signalled(&self) -> bool {
         // SAFETY: self keeps the event alive for the nonblocking wait.
         unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+    pub fn activation(signal: &str) -> Result<Self> {
+        use windows_sys::Win32::System::Threading::SYNCHRONIZATION_SYNCHRONIZE;
+        let name = format!("{signal}-Activate");
+        // SAFETY: the name is NUL terminated. Only the installer signals it.
+        let handle =
+            owned(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&name).as_ptr()) })?;
+        Ok(Self { name, handle })
     }
     pub fn signal(name: &str) -> Result<()> {
         ensure!(
@@ -61,4 +108,27 @@ fn readiness_is_specific_to_one_launch() {
     assert!(!first.signalled());
     Ready::signal(&first.name).unwrap();
     assert!(first.signalled() && !other.signalled());
+}
+
+#[cfg(not(feature = "test-recorder"))]
+#[test]
+fn installer_timeout_and_desktop_approval_are_mutually_exclusive() {
+    let event = Ready::for_installer().unwrap();
+    assert!(!event.signalled());
+    // SAFETY: the name is NUL terminated and both handles stay live.
+    let installer =
+        owned(unsafe { OpenEventW(EVENT_MODIFY_STATE | 0x100000, 0, wide(&event.name).as_ptr()) })
+            .unwrap();
+    assert_ne!(unsafe { SetEvent(installer.as_raw_handle()) }, 0);
+    assert!(event.signalled());
+    assert_eq!(
+        unsafe { WaitForSingleObject(installer.as_raw_handle(), 0) },
+        windows_sys::Win32::Foundation::WAIT_TIMEOUT
+    );
+    assert_ne!(unsafe { SetEvent(installer.as_raw_handle()) }, 0);
+    assert_eq!(
+        unsafe { WaitForSingleObject(installer.as_raw_handle(), 0) },
+        WAIT_OBJECT_0
+    );
+    assert!(!event.signalled());
 }

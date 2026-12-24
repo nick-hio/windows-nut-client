@@ -28,8 +28,8 @@ impl Drop for Login {
 pub const REGISTERED: &str = "Registered";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-async fn session(n: &Nut, secrets: &Secrets, dir: &Path, live: &Mutex<Live>) -> Result<()> {
-    let mut login = timeout(TIMEOUT, async {
+async fn login(n: &Nut, secrets: &Secrets) -> Result<Login> {
+    timeout(TIMEOUT, async {
         let mut socket = nut::connect(n, secrets).await?;
         ensure!(
             nut::query(&mut socket, &format!("LOGIN {}", n.ups)).await? == "OK",
@@ -38,7 +38,15 @@ async fn session(n: &Nut, secrets: &Secrets, dir: &Path, live: &Mutex<Live>) -> 
         Ok::<_, anyhow::Error>(Login(socket))
     })
     .await
-    .map_err(|_| anyhow::anyhow!("Secondary login timed out"))??;
+    .map_err(|_| anyhow::anyhow!("Secondary login timed out"))?
+}
+
+pub async fn check(n: &Nut, secrets: &Secrets) -> Result<()> {
+    login(n, secrets).await.map(drop)
+}
+
+async fn session(n: &Nut, secrets: &Secrets, dir: &Path, live: &Mutex<Live>) -> Result<()> {
+    let mut login = login(n, secrets).await?;
     status(dir, live, REGISTERED);
     let count = format!("NUMLOGINS {}", n.ups);
     loop {

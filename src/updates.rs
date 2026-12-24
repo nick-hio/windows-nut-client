@@ -34,7 +34,7 @@ pub struct State {
     latest: Option<String>,
     rollback: Option<String>,
     supported: bool,
-    busy: bool,
+    pub busy: bool,
     pub restarting: bool,
     message: String,
     #[serde(skip)]
@@ -179,6 +179,16 @@ pub fn start(app: Shared) {
 
 fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
     state.current(config).power == Power::Online && state.decision(config).action == Action::Idle
+}
+
+// An unconfigured dry-run monitor can move to the service before the first
+// UPS connection. Never interrupt a known outage or a live power action.
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+pub(crate) fn safe_to_install(state: &crate::Live, config: &crate::Config) -> bool {
+    safe_to_restart(state, config)
+        || (config.shutdown.dry_run
+            && state.current(config).power == Power::Unknown
+            && state.decision(config).action == Action::Idle)
 }
 
 fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: bool) {
@@ -437,13 +447,13 @@ fn cannot_overwrite_an_uncommitted_gap() {
 fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Result<()> {
     let dir = path.parent().context("Missing configuration directory")?;
     ensure!(crate::config::read(path)? == raw, "Configuration changed");
-    let fresh = crate::config::Secrets::load(dir, false)?;
+    let fresh = crate::config::Secrets::load(dir)?;
     ensure!(
-        fresh == *secrets,
+        fresh.same_runtime_settings(secrets),
         "Environment changed. Check .env and restart before installing."
     );
     crate::config::parse(raw, &fresh)?;
-    crate::auth::Auth::load(path)?;
+    crate::auth::Auth::check(path)?;
     crate::hooks::Hooks::load(dir)?;
     Ok(())
 }
@@ -461,7 +471,9 @@ fn changed_environment_cancels_the_update() {
     let env = dir.path().join(".env");
     let token = "a".repeat(64);
     std::fs::write(&env, format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=127.0.0.1")).unwrap();
-    let secrets = crate::config::Secrets::load(dir.path(), false).unwrap();
+    let secrets = crate::config::Secrets::load(dir.path()).unwrap();
+    verify_inputs(&path, &raw, &secrets).unwrap();
+    std::fs::write(&env, "WNC_HOST=127.0.0.1").unwrap();
     verify_inputs(&path, &raw, &secrets).unwrap();
     std::fs::write(
         &env,
@@ -485,7 +497,27 @@ fn cancel_gap(marker: &Path) {
     }
 }
 
+// An interrupted service installation can leave a Manual service registered.
+// Neither a new desktop binary nor a rollback could start in that state.
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+fn check_restart_target(service: bool, installed: impl FnOnce() -> Result<bool>) -> Result<()> {
+    ensure!(
+        service || !installed()?,
+        "Update deferred. Resolve the WindowsNUTMonitor installation before restarting the desktop."
+    );
+    Ok(())
+}
+
+#[test]
+fn interrupted_install_blocks_desktop_updates_only() {
+    assert!(check_restart_target(false, || Ok(true)).is_err());
+    assert!(check_restart_target(false, || Ok(false)).is_ok());
+    assert!(check_restart_target(true, || panic!("service updating itself")).is_ok());
+}
+
 struct Prepared {
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    service: bool,
     child: std::process::Child,
     staged: tempfile::TempPath,
 }
@@ -512,6 +544,8 @@ impl Prepared {
             "Update deferred. Waiting for history to be saved."
         );
         ensure!(self.child.try_wait()?.is_none(), "Update helper stopped");
+        #[cfg(all(windows, not(feature = "test-recorder")))]
+        check_restart_target(self.service, || Ok(crate::service::installed()?))?;
         let marker = path.with_added_extension("update");
         let start = chrono::Utc::now().timestamp_millis();
         begin_gap(&marker, start)?;
@@ -586,7 +620,12 @@ fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Res
         );
         if ready.signalled() {
             validate_candidate(&staged, path, args.port)?;
-            return Ok(Prepared { child, staged });
+            return Ok(Prepared {
+                #[cfg(not(feature = "test-recorder"))]
+                service: args.service,
+                child,
+                staged,
+            });
         }
         std::thread::sleep(Duration::from_millis(50));
     }

@@ -60,7 +60,7 @@ foreach ($scenario in 'no-lock','cancel','normal','exit','hung') {
         }
         if ($i -eq 60) { throw 'No listener' }
         $base = $Matches[1]
-        $token = (Get-Content "$root/.env" -Raw).Trim().Split('=')[1]
+        $token = (Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}').token
         for ($i=0; $i -lt 60; $i++) {
             $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $token"}
             if ($status.history.Count -and $status.history[0].update) { break }

@@ -227,18 +227,26 @@ async function refresh() {
     token = undefined;
     lastStatus = undefined;
     if (modal) $(modal).close();
+    $("passwordDialog").close();
     $("dashboard").hidden = true;
-    $("login").hidden = false;
-    $("error").textContent = "Disconnected. Check the monitor and sign in again.";
+    if ($("logout").hidden) {
+      $("reconnect").hidden = false;
+    } else {
+      $("login").hidden = false;
+      $("error").textContent = "Disconnected. Check the monitor and sign in again.";
+    }
   }
 }
 $("login").onsubmit = async (event) => {
   event.preventDefault();
+  return signIn(false);
+};
+async function signIn(passwordless) {
   const current = ++session;
   try {
     const length = Array.from($("token").value).length;
     if (!$("codeRow").hidden && (length < 12 || length > 256)) throw Error("Use a password of 12–256 characters.");
-    const result = await api("login", {
+    const result = await api("login", passwordless ? {} : {
       password: $("token").value,
       code: $("codeRow").hidden ? undefined : $("code").value,
     });
@@ -246,7 +254,8 @@ $("login").onsubmit = async (event) => {
     token = result.token;
     $("code").value = "";
     $("token").value = "";
-    setupNeeded = false;
+    $("logout").hidden = passwordless;
+    $("passwordRow").hidden = !passwordless;
     loginMode(false);
     // A save from the disconnected session may commit during sign-in.
     // Do not reveal the dashboard until its status reflects that save.
@@ -258,41 +267,98 @@ $("login").onsubmit = async (event) => {
       if (current !== session) return;
     } while (request !== statusRequest);
     $("error").textContent = "";
-    $("login").hidden = true;
+    $("login").hidden = $("reconnect").hidden = true;
     $("token").value = "";
     $("dashboard").hidden = false;
     show(data, requestedAt);
     timer = setTimeout(refresh, 3000);
     if (modal) $(modal).showModal();
   } catch (error) {
-    if (current === session) $("error").textContent = error.message;
+    if (current === session) {
+      if (passwordless) {
+        $("reconnect").hidden = false;
+        return;
+      }
+      $("login").hidden = false;
+      $("error").textContent = error.message;
+    }
   }
-};
+}
 $("logout").onclick = async () => {
   try { await api("logout", {}); } finally { location.reload(); }
 };
 
-let setupNeeded = false;
 function loginMode(reset) {
-  const setting = reset || setupNeeded;
-  $("loginTitle").textContent = reset ? "Reset password" : setting ? "Create password" : "Sign in";
-  $("passwordLabel").textContent = setting ? "New password (12–256 characters)" : "Password";
-  $("token").autocomplete = setting ? "new-password" : "current-password";
-  $("token").minLength = setting ? 12 : 1;
-  $("codeRow").hidden = !setting;
-  $("code").required = setting;
-  $("codeLabel").textContent = reset ? "Recovery code" : "Setup token";
-  $("setupHint").hidden = reset;
-  $("resetHint").hidden = !reset;
+  $("loginTitle").textContent = reset ? "Reset password" : "Sign in";
+  $("passwordLabel").textContent = reset ? "New password (12–256 characters)" : "Password";
+  $("token").autocomplete = reset ? "new-password" : "current-password";
+  $("token").minLength = reset ? 12 : 1;
+  $("codeRow").hidden = !reset;
+  $("code").required = reset;
   $("forgot").textContent = reset ? "Back" : "Forgot password?";
   $("forgot").onclick = () => loginMode(!reset);
   $("error").textContent = "";
 }
-api("login").then((needed) => {
-  if (session) return;
-  setupNeeded = needed;
-  loginMode(false);
-}).catch(() => { $("error").textContent = "Cannot reach the monitor. Reload to try again."; });
+loginMode(false);
+async function connect() {
+  const current = session;
+  $("retry").disabled = true;
+  try {
+    const passwordless = await api("login");
+    if (current !== session) return;
+    if (passwordless) return await signIn(true);
+    $("reconnect").hidden = true;
+    $("login").hidden = false;
+  } catch {
+    if (current === session) $("reconnect").hidden = false;
+  } finally {
+    $("retry").disabled = false;
+  }
+}
+$("retry").onclick = connect;
+connect();
+
+$("setPassword").onclick = () => {
+  $("passwordError").textContent = "";
+  $("passwordDialog").showModal();
+};
+$("passwordCancel").onclick = () => $("passwordDialog").close();
+$("passwordDialog").onclose = () => {
+  $("newPassword").value = $("confirmPassword").value = "";
+};
+$("passwordForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const password = $("newPassword").value;
+  const length = Array.from(password).length;
+  if (length < 12 || length > 256) {
+    $("passwordError").textContent = "Use a password of 12–256 characters.";
+    return;
+  }
+  if (password !== $("confirmPassword").value) {
+    $("passwordError").textContent = "Passwords do not match.";
+    return;
+  }
+  const current = session;
+  $("passwordSave").disabled = $("passwordCancel").disabled = true;
+  $("passwordDialog").oncancel = (event) => event.preventDefault();
+  clearTimeout(timer);
+  statusRequest++;
+  try {
+    const result = await api("password", { password });
+    if (current !== session) return;
+    token = result.token;
+    $("passwordRow").hidden = true;
+    $("logout").hidden = false;
+    $("passwordDialog").close();
+    $("notice").textContent = "Dashboard password set";
+  } catch (error) {
+    $("passwordError").textContent = error.message;
+  } finally {
+    $("passwordSave").disabled = $("passwordCancel").disabled = false;
+    $("passwordDialog").oncancel = null;
+    if (current === session) await refresh();
+  }
+};
 
 for (const [i, day] of ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"].entries())
   $("weekday").add(new Option(day, i));

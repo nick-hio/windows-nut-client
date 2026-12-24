@@ -34,7 +34,6 @@ use config::{Config, Secrets};
 use monitor::Live;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::PathBuf,
@@ -49,6 +48,23 @@ struct Args {
     #[cfg(all(windows, not(feature = "test-recorder")))]
     #[arg(long, hide=true, exclusive=true, value_parser=["sleep","hibernate"])]
     suspend_helper: Option<String>,
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    #[arg(long, hide = true, requires_all = ["config", "ready_event", "config_hash"])]
+    install_service: Option<u32>,
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    #[arg(long, hide = true, requires = "install_service")]
+    config_hash: Option<String>,
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    #[arg(
+        long,
+        hide = true,
+        requires = "install_service",
+        conflicts_with = "port"
+    )]
+    preferred_port: Option<u16>,
+    #[cfg(windows)]
+    #[arg(long, hide = true, exclusive = true)]
+    seed_service: Option<PathBuf>,
     /// YAML file (default: config.yaml beside this executable)
     #[arg(long)]
     config: Option<PathBuf>,
@@ -73,6 +89,8 @@ struct Args {
     /// Validate settings and exit without monitoring or requesting shutdown
     #[arg(long)]
     check: bool,
+    #[arg(long, hide = true, requires = "check")]
+    check_service: bool,
     /// Required in the integration-only build. This binary cannot shut down Windows.
     #[cfg(feature = "test-recorder")]
     #[arg(long, required = true)]
@@ -116,7 +134,7 @@ impl Server {
         if headers
             .get(header::AUTHORIZATION)
             .and_then(|h| h.to_str().ok()?.strip_prefix("Bearer "))
-            .is_some_and(|v| self.auth.valid(v, self.secrets.get("WNC_ADMIN_TOKEN")))
+            .is_some_and(|v| self.auth.valid(v))
         {
             Ok(())
         } else {
@@ -125,10 +143,7 @@ impl Server {
     }
 
     fn revision(&self) -> String {
-        Sha256::digest(self.raw.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        config::digest(&self.raw)
     }
 
     fn status(&self, include_variables: bool) -> Value {
@@ -235,7 +250,7 @@ struct Edit {
 }
 
 impl Edit {
-    fn parse(&self, secrets: &Secrets) -> Result<(String, Config), ApiError> {
+    fn parse(&self, server: &Server) -> Result<(String, Config), ApiError> {
         let invalid = |msg| (StatusCode::UNPROCESSABLE_ENTITY, msg);
         let raw = match (&self.yaml, &self.config) {
             (Some(raw), _) => config::normalize(raw),
@@ -244,7 +259,17 @@ impl Edit {
             }
             _ => return Err(invalid("Provide a configuration".into())),
         };
-        let config = config::parse(&raw, secrets).map_err(|e| invalid(e.to_string()))?;
+        let config = config::parse(&raw, &server.secrets).map_err(|e| invalid(e.to_string()))?;
+        // Protect saves too, including an unauthenticated host change followed
+        // by a second request that enables authentication.
+        let saved = &server.config.nut;
+        if server.auth.pin_nut()
+            && server.secrets.has_nut_login()
+            && (!config.nut.host.eq_ignore_ascii_case(&saved.host) || config.nut.port != saved.port)
+        {
+            return Err((StatusCode::FORBIDDEN,
+                "To move stored NUT credentials, edit the local YAML and restart WNC, or complete password recovery.".into()));
+        }
         if config
             .shutdown
             .reason
@@ -270,16 +295,15 @@ async fn discover(
     headers: HeaderMap,
     Json(mut edit): Json<Edit>,
 ) -> Reply {
-    let secrets = {
-        let server = app.lock().await;
-        server.authorize(&headers)?;
-        server.secrets.clone()
-    };
     // Discovery needs only the proposed endpoint and authentication.
     if let Some(config) = &mut edit.config {
         config.nut.ups = "unused".into();
     }
-    let (_, config) = edit.parse(&secrets)?;
+    let (config, secrets) = {
+        let server = app.lock().await;
+        server.authorize(&headers)?;
+        (edit.parse(&server)?.1, server.secrets.clone())
+    };
     probe(nut::discover(&config.nut, &secrets)).await
 }
 
@@ -300,12 +324,11 @@ async fn test_connection(
     headers: HeaderMap,
     Json(edit): Json<Edit>,
 ) -> Reply {
-    let secrets = {
+    let (config, secrets) = {
         let server = app.lock().await;
         server.authorize(&headers)?;
-        server.secrets.clone()
+        (edit.parse(&server)?.1, server.secrets.clone())
     };
-    let (_, config) = edit.parse(&secrets)?;
     monitor::read(&config, &secrets)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
@@ -330,7 +353,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     if server.updates.restarting {
         return Err((StatusCode::CONFLICT, "Restarting for update".into()));
     }
-    let (raw, config) = edit.parse(&server.secrets)?;
+    let (raw, config) = edit.parse(&server)?;
     #[cfg(all(windows, not(feature = "test-recorder")))]
     if config.shutdown.action == config::PowerAction::Hibernate
         && !config.shutdown.dry_run
@@ -505,7 +528,8 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
             asset!("jetbrains-mono-OFL.txt", "text/plain"),
         )
         .route("/api/logout", axum::routing::put(auth::logout))
-        .route("/api/login", get(auth::setup).put(auth::login))
+        .route("/api/login", get(auth::passwordless).put(auth::login))
+        .route("/api/password", axum::routing::put(auth::create))
         .route("/api/diagnostics", get(diagnostics::read))
         .route("/api/history", get(archive))
         .route("/api/update", axum::routing::put(updates::request))
@@ -538,6 +562,17 @@ fn main() -> Result<()> {
     if let Some(mode) = &args.suspend_helper {
         return suspend::run(mode == "hibernate");
     }
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    if let Some(pid) = args.install_service {
+        return desktop::run_installer(&args, pid);
+    }
+    #[cfg(windows)]
+    if let Some(source) = &args.seed_service {
+        let secrets = Secrets::load(source)?;
+        let path = std::env::current_exe()?.with_file_name("config.yaml");
+        ensure_config(&path)?;
+        return auth::Auth::seed_service(&path, secrets.get("WNC_ADMIN_TOKEN"));
+    }
     #[cfg(windows)]
     if let Some(staged) = &args.finish_update {
         let result = updates::finish(&args, staged);
@@ -553,6 +588,13 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     if args.service {
         return service::start();
+    }
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    if !args.check && !args.reset_password && service::installed()? {
+        if !args.no_window && desktop::interactive() {
+            desktop::service_installed();
+        }
+        anyhow::bail!("WindowsNUTMonitor is installed. Use the service dashboard.");
     }
     run(args, std::future::pending())
 }
@@ -587,6 +629,27 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
     result
 }
 
+fn ensure_config(path: &std::path::Path) -> Result<()> {
+    if !path.try_exists()? {
+        fs::File::create_new(path).and_then(|mut f| {
+            std::io::Write::write_all(&mut f, include_bytes!("../config.example.yaml"))
+        })?;
+        log::record(path.parent().unwrap(), "Created dry-run configuration");
+    }
+    Ok(())
+}
+
+// Only these fixed messages are safe to show from the SYSTEM check.
+// Raw configuration and protocol errors can include credentials.
+#[derive(Debug)]
+struct Preflight(&'static str);
+
+impl std::fmt::Display for Preflight {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Result<()> {
     // The dashboard port no longer acts as an accidental single-instance guard.
     // Keep the lock separate because saves replace the YAML file atomically.
@@ -603,14 +666,11 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             .context("Cannot lock configuration. Is another monitor running?")?;
         Some(file)
     };
-    if !args.check && !path.try_exists()? {
-        fs::File::create_new(path).and_then(|mut f| {
-            std::io::Write::write_all(&mut f, include_bytes!("../config.example.yaml"))
-        })?;
-        log::record(dir, "Created dry-run configuration");
+    if !args.check {
+        ensure_config(path)?;
     }
     let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-    let secrets = Arc::new(Secrets::load(dir, !args.check)?);
+    let secrets = Arc::new(Secrets::load(dir)?);
     let mut config = config::parse(&raw, &secrets)?;
     if config
         .shutdown
@@ -626,19 +686,14 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         config.shutdown.reason = None;
     }
     let config = Arc::new(config);
-    let host = match secrets.get("WNC_HOST") {
+    let mut host: std::net::IpAddr = match secrets.get("WNC_HOST") {
         "" => "127.0.0.1",
         ip => ip,
     }
     .parse()
-    .context("Invalid WNC_HOST")?;
-    let configured = secrets.get("WNC_PORT");
-    let fallback = args.port.is_none() && !configured.is_empty();
-    let port = if fallback {
-        configured.parse().context("Invalid WNC_PORT")?
-    } else {
-        args.port.unwrap_or(8080)
-    };
+    .context(Preflight("Invalid WNC_HOST"))?;
+    let port = DashboardPort::new(args.port, secrets.get("WNC_PORT"))
+        .context(Preflight("Invalid WNC_PORT"))?;
     let hooks = match hooks::Hooks::load(dir) {
         Ok(hooks) => hooks,
         Err(err) if args.check => return Err(err),
@@ -650,8 +705,61 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             hooks::Hooks::default()
         }
     };
-    let auth = auth::Auth::load(path)?;
+    #[cfg(windows)]
+    let installing = args.service
+        && args
+            .ready_event
+            .as_deref()
+            .is_some_and(|s| s.starts_with(service::INSTALL_EVENT));
+    #[cfg(windows)]
+    let updating = !installing && args.ready_event.is_some();
+    #[cfg(not(windows))]
+    let updating = false;
+    let auth = if args.check {
+        auth::Auth::check(path).context(Preflight("Cannot read dashboard credentials. Check the source and use --reset-password if needed."))?
+    } else {
+        auth::Auth::load(path, secrets.get("WNC_ADMIN_TOKEN"), updating)
+    };
+    if auth.local_only() && !host.is_loopback() {
+        if !args.check {
+            log::record(
+                dir,
+                "Using loopback until a dashboard password is set. Restart to apply WNC_HOST.",
+            );
+        }
+        host = std::net::Ipv4Addr::LOCALHOST.into();
+    }
     if args.check {
+        // Manual installs can probe a strict port now. During an in-app
+        // switch the original desktop still owns the listener.
+        if args.service && !args.check_service && !matches!(port, DashboardPort::Preferred(_)) {
+            TcpListener::bind((host, port.initial())).await
+                .context(Preflight("Cannot bind the configured dashboard address. Check WNC_HOST or select another -Port."))?;
+        }
+        // Ordinary --check stays offline. Validate live monitoring with the
+        // service account's settings before the desktop gives up control.
+        if args.check_service && !config.shutdown.dry_run {
+            let sample = monitor::read(&config, &secrets)
+                .await
+                .map_err(anyhow::Error::msg)
+                .context(Preflight(
+                    "Cannot read the UPS as SYSTEM. Check the NUT connection and credentials.",
+                ))?;
+            anyhow::ensure!(
+                sample.power == nut::Power::Online,
+                Preflight("UPS is not on mains power.")
+            );
+            if config.nut.secondary {
+                secondary::check(&config.nut, &secrets)
+                    .await
+                    .context(Preflight(
+                        "NUT secondary registration failed. Check monitor permissions.",
+                    ))?;
+            }
+        }
+        if path.with_added_extension("auth.sqlite3").exists() {
+            auth.warn_if_open();
+        }
         println!("Configuration valid");
         return Ok(());
     }
@@ -683,8 +791,21 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         let monitor = server.clone();
         tokio::spawn(async move {
             for _ in 0..300 {
-                let polled = monitor.lock().await.live.lock().unwrap().has_polled();
-                if polled && ready::Ready::signal(&name).is_ok() {
+                let ready = {
+                    let server = monitor.lock().await;
+                    let live = server.live.lock().unwrap();
+                    if installing {
+                        !server.auth.locked() && live.service_ready(&server.config)
+                    } else {
+                        live.has_polled()
+                    }
+                };
+                if ready && ready::Ready::signal(&name).is_ok() {
+                    if updating {
+                        let mut server = monitor.lock().await;
+                        let path = server.path.clone();
+                        server.auth.finish_migration(&path);
+                    }
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -695,14 +816,14 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let app = router(server.clone(), host);
     let listening = async {
         tokio::select! {
-            result=listen(host,port,fallback,dir,app)=>result,
+            result=listen(host,port,dir,app)=>result,
             _=restarting.changed()=>Ok(())
         }
     };
     log::record(dir, "Monitoring started");
     #[cfg(all(windows, not(feature = "test-recorder")))]
     if !args.no_window && !args.service && desktop::interactive() {
-        let exit = desktop::launch(dir, &server);
+        let exit = desktop::launch(dir, &server, port);
         tokio::select! {
             Ok(()) = exit => return Ok(()),
             result = listening => return result,
@@ -711,19 +832,71 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     listening.await
 }
 
+// A fallback chosen for this launch must never become a service setting.
+#[derive(Clone, Copy)]
+enum DashboardPort {
+    Default,
+    Fixed(u16),
+    Preferred(u16),
+}
+
+impl DashboardPort {
+    fn initial(self) -> u16 {
+        match self {
+            Self::Default => 8080,
+            Self::Fixed(n) | Self::Preferred(n) => n,
+        }
+    }
+
+    fn new(explicit: Option<u16>, configured: &str) -> Result<Self> {
+        Ok(match explicit {
+            Some(port) => Self::Fixed(port),
+            None if configured.is_empty() => Self::Default,
+            None => Self::Preferred(configured.parse().context("Invalid WNC_PORT")?),
+        })
+    }
+
+    #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+    fn installer_args(self) -> String {
+        match self {
+            Self::Default => String::new(),
+            Self::Fixed(port) => format!("--port {port}"),
+            Self::Preferred(port) => format!("--preferred-port {port}"),
+        }
+    }
+}
+
+#[test]
+fn service_preserves_port_policy() {
+    for (explicit, configured, expected) in [
+        (None, "", ""),
+        (None, "8081", "--preferred-port 8081"),
+        (None, "0", "--preferred-port 0"),
+        (Some(0), "8081", "--port 0"),
+        (Some(8082), "invalid", "--port 8082"),
+    ] {
+        assert_eq!(
+            DashboardPort::new(explicit, configured)
+                .unwrap()
+                .installer_args(),
+            expected
+        );
+    }
+}
+
 async fn listen(
     host: std::net::IpAddr,
-    mut port: u16,
-    fallback: bool,
+    requested: DashboardPort,
     dir: &std::path::Path,
     app: Router,
 ) -> Result<()> {
+    let mut port = requested.initial();
     let mut reported = false;
     let listener = loop {
         match TcpListener::bind((host, port)).await {
             Ok(listener) => break listener,
             Err(err)
-                if fallback
+                if matches!(requested, DashboardPort::Preferred(_))
                     && port != 0
                     && matches!(
                         err.kind(),

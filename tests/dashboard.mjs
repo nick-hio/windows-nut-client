@@ -12,7 +12,7 @@ const config = {
   status: { ...dry, dry_run: false, action: "idle", state: { power: "unknown" } },
 };
 
-function dashboard() {
+function dashboard(passwordless = false) {
   const ui = {};
   for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
@@ -52,7 +52,7 @@ function dashboard() {
     setInterval(fn) { tick = fn; },
     clearInterval() { tick = undefined; },
     async fetch(path, options) {
-      if (path === "/api/login") return { ok: true, json: () => options.body ? {token:"test"} : false };
+      if (path === "/api/login") return { ok: true, json: () => options.body ? {token:"test"} : passwordless };
       if (options.body) writes.push(JSON.parse(options.body));
       else reads.push(path);
       const data = await replies.shift();
@@ -505,7 +505,49 @@ test("History date navigation follows the selected zone through daylight saving 
   }
 });
 
-test("password setup counts Unicode characters consistently", async () => {
+test("passwordless startup opens the dashboard and allows one password setup", async () => {
+  const { ui, replies, writes } = dashboard(true);
+  replies.push(dry);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.login.hidden, true);
+  assert.equal(ui.dashboard.hidden, false);
+  assert.equal(ui.logout.hidden, true);
+  replies.push(config);
+  await ui.preferences.onclick();
+  assert.equal(ui.passwordRow.hidden, false);
+  ui.setPassword.onclick();
+  ui.newPassword.value = "a-new-password";
+  await ui.passwordForm.onsubmit(submit);
+  assert.match(ui.passwordError.textContent, /match/);
+  assert.equal(writes.length, 0);
+  ui.confirmPassword.value = ui.newPassword.value;
+  replies.push({token: "replacement"}, dry);
+  await ui.passwordForm.onsubmit(submit);
+  assert.deepEqual(writes, [{password: "a-new-password"}]);
+  assert.equal(ui.passwordDialog.open, false);
+  assert.equal(ui.passwordRow.hidden, true);
+  assert.equal(ui.logout.hidden, false);
+});
+
+test("passwordless reconnect preserves pending changes without a sign-in form", async () => {
+  const app = dashboard(true);
+  app.replies.push(dry);
+  await new Promise(resolve => setImmediate(resolve));
+  app.replies.push(config);
+  await app.ui.settings.onclick();
+  app.ui.ups.value = "pending";
+  app.ui.connectionForm.oninput();
+  await app.poll();
+  assert.equal(app.ui.reconnect.hidden, false);
+  assert.equal(app.ui.login.hidden, true);
+  app.replies.push(dry);
+  await app.ui.retry.onclick();
+  assert.equal(app.ui.reconnect.hidden, true);
+  assert.equal(app.ui.dashboard.hidden, false);
+  assert.equal(app.ui.ups.value, "pending");
+});
+
+test("password recovery counts Unicode characters consistently", async () => {
   const {ui,replies} = dashboard();
   await new Promise(resolve => setImmediate(resolve));
   ui.forgot.onclick();

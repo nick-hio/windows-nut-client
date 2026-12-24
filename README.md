@@ -8,7 +8,7 @@ Monitor a UPS through a Network UPS Tools (NUT) server. Each Windows PC can use 
 
 Download **windows-nut-client-x64.zip** from the [latest release](https://github.com/nick-hio/windows-nut-client/releases/latest). For changes still on `dev`, [build that branch from source](#development).
 
-Extract the package to a private, writable folder. Protect the executable, settings and admin token. Anyone who can change the files or read the token can control shutdown.
+Extract the package to a private, writable folder. Protect the executable, settings and credentials. Anyone with dashboard access can control shutdown.
 
 Choose **one** way to run the monitor on each PC.
 
@@ -16,7 +16,13 @@ Choose **one** way to run the monitor on each PC.
 
 Use the Windows service to monitor the UPS before sign-in and after sign-out. It can start and keep running on battery. It has no desktop window or tray icon.
 
-Open Windows PowerShell as administrator in the extracted folder. Run the installer below. To change the dashboard port, append `-Port 8081`.
+To switch from the desktop app, save your changes and connect to mains power. Select **Run unattended** in the Windows controller and approve the administrator prompt. Live monitoring requires a fresh online UPS reading and no pending power action at the start and end of the switch. WNC starts the service in standby. The service checks settings and live UPS access as SYSTEM before the desktop monitor closes. Polling transfers only after the desktop exits. The service then confirms fresh readings and any required secondary registration. Open the dashboard on the reported port. While the service is installed, WNC blocks a second desktop monitor, even when the service is stopped. If installation fails, check [service status](#windows-service).
+
+WNC copies the saved YAML, dashboard password state, dashboard port setting, and NUT credentials and host from your `.env` files. Personal environment variables do not follow you to the service. Put required NUT credentials in `.env` before switching. The service retries the preferred `WNC_PORT` at each start and selects a free port if it is busy. An explicit `--port` stays fixed. Port `0` asks Windows to pick a free port. Check `monitor.log` for the address. History and hooks stay in the original folder. Review any hooks before installing them as SYSTEM.
+
+For manual migration, exit the desktop app. Run the command below as administrator with `-FromConfig ".\config.yaml"` appended to keep your settings and dashboard access. This preserves `WNC_PORT` from the source `.env` unless you specify `-Port`.
+
+For a fresh installation, open Windows PowerShell as administrator in the extracted folder. Run the command below. WNC takes the initial password from the installer environment or the `.env` beside the source executable. To change the dashboard port, append `-Port 8081`.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1
@@ -36,12 +42,12 @@ Closing a browser tab leaves the monitor running. Signing out of Windows stops a
 
 ## Connect to your UPS
 
-On first launch, the monitor creates `config.yaml` beside the running executable. It generates a random admin token in `.env` unless you supplied a token. For the Windows service, open `%ProgramFiles%\WindowsNUTClient\.env` as administrator.
+On first launch, the monitor creates `config.yaml` beside the running executable. The dashboard opens without a password by default. **Any local user can manage the monitor until you set a password.** On a shared PC, set a password in a private desktop installation before switching to the service. Avoid system-wide password variables because other users can read them.
 
-If NUT requires a login, add `NUT_USERNAME` and `NUT_PASSWORD` to `.env` and restart the monitor. Use a trusted network or tunnel. NUT credentials travel in plain text.
+If NUT requires a login, save the server address and port before adding `NUT_USERNAME` and `NUT_PASSWORD` to `.env`. Restart the monitor. Without a dashboard password, WNC limits stored credentials to that address and port. Setting a password from an open session keeps this restriction, including for credentials added later. To change the destination, edit the local YAML and restart. Alternatively, set a dashboard password if needed, then use [password recovery](#change-or-recover-a-password) to verify local access. Use a trusted network or tunnel. NUT credentials travel in plain text.
 
 1. Open the [local dashboard](http://127.0.0.1:8080/). Use your chosen port if you changed it.
-2. Paste the value after `WNC_ADMIN_TOKEN=` into **Setup token**. Create a password of 12 to 256 characters. Select **Open dashboard**.
+2. If prompted, sign in with your existing password or the initial `WNC_ADMIN_TOKEN` value. To add a password later, select **Preferences → Access → Set password**. Use 12 to 256 characters.
 3. Open **Configuration**. Enter the **NUT server** address.
 4. Check the port (default `3493`) and poll interval (default 5 seconds). Turn on **Authentication** if required.
 5. Select **Discover** and choose a UPS, or type the **UPS name**. Discovery uses the connection fields on screen. It does not scan the network.
@@ -60,11 +66,15 @@ Filter **Variables** by name or value. Select a name to request its description.
 
 Open **Diagnostics** to see current errors, NUT server and protocol versions when available, and the latest 250 entries from the last 64 KiB of `monitor.log`. Select **Refresh** to update the log, versions and export snapshot. Logs and variables may identify your system. **Export redacted JSON** downloads only version, time, status, numeric readings, counts and monitoring flags. It excludes raw logs, server replies, device names, addresses and credentials.
 
-### Recover a lost password
+### Change or recover a password
 
-Select **Forgot password?**. In PowerShell on the monitor PC, run `.\wnc.exe --reset-password` in its installation directory. Use an elevated terminal for the service. Include the original `--config` path if applicable. Paste the single-use code within ten minutes and create a new password. This revokes all sessions without interrupting polling.
+Sign out and select **Forgot password?**. In PowerShell on the monitor PC, run `.\wnc.exe --reset-password` in its installation directory. Use an elevated terminal for the service. Include the original `--config` path if applicable. Paste the single-use code within ten minutes and create a new password. This revokes all sessions without interrupting polling.
 
-The setup token can administer the API until you set a password. After setup, WNC stores an Argon2id password hash beside the YAML. Sessions expire after 12 hours or a restart.
+WNC remembers the first startup even if you leave the password unset. Changing, adding or removing `WNC_ADMIN_TOKEN` later has no effect. Once initialized, you can remove the initial value from your environment and `.env`. It cannot be used as a bearer token. Sessions expire after 12 hours or a restart.
+
+Back up `config.yaml.auth.sqlite3` with your settings. WNC encrypts the salted Argon2id verifier with Windows DPAPI on this PC. Restrict file permissions because other users on this PC can decrypt the verifier if they can read the file. The backup only works on the same Windows installation.
+
+Upgrades import an existing `.password` file before considering any old setup token. If you never set a password, the old token in `.env` becomes your initial password. If an older version sets or changes a password after a downgrade, the two records can conflict. WNC locks dashboard access on conflicting or unreadable credentials and keeps monitoring. Use the recovery steps above to set a new password. If the conflict blocks an older version’s updater, stop the monitor, replace `wnc.exe` manually and recover access in the new version.
 
 ## Set shutdown rules
 
@@ -120,7 +130,7 @@ Changing the NUT connection, secondary registration, poll interval or shutdown r
 
 ## Read UPS power from another app
 
-By default, any local process can read `GET http://127.0.0.1:8080/api/power` without a token. It returns the cached sample without polling NUT. Dashboard status and settings require authentication.
+By default, any local process can read `GET http://127.0.0.1:8080/api/power` without a token. It returns the cached sample without polling NUT. Dashboard status and settings require a session. Without a password, local clients can obtain one automatically.
 
 The default listener is loopback only. Changing [WNC_HOST](CONFIGURATION.md#environment) also exposes this endpoint on the selected interface.
 
@@ -185,14 +195,16 @@ Run this example from the executable folder. Create the configuration folder fir
 ### Troubleshooting
 
 - **Dashboard unavailable at startup** — Monitoring and shutdown continue. Without `WNC_PORT`, the monitor retries every three seconds. With `WNC_PORT`, check `monitor.log` for the fallback port. Verify the port owner before entering credentials. The power API also needs this port.
-- **Dashboard disconnected** — Sign in again in the same tab to resume edits. Reloading discards unsaved changes.
+- **Dashboard disconnected** — Select **Reconnect** or sign in again in the same tab to resume edits. Reloading discards unsaved changes.
 - **Startup or shutdown errors** — Check `monitor.log` beside the YAML file. At 1 MiB, it rotates to `monitor.log.old`. A stalled disk can cause missed entries.
 
 ### Windows service
 
 Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Restart-Service WindowsNUTMonitor` as administrator. To remove the service, stop it and run `sc.exe delete WindowsNUTMonitor`. Keep the installation directory until you have a private backup.
 
-**Migrating a scheduled task** · While on mains power, stop the old task, back up its entire directory privately and unregister it. Move the old directory aside. Run the installer, stop the service, restore your YAML and `.env` into the protected directory and run `.\wnc.exe --check`. Start the service and verify fresh readings. Never run both monitors together.
+**Interrupted installation** · Check the service status first. After takeover, the service stays on automatic startup even if the readiness check times out. Check `monitor.log` for the dashboard address and UPS connection errors. If installation left a manual service waiting for approval, stop it and remove it as described above. If no service remains, reopen the desktop app to resume monitoring. Move any incomplete installation folder to a private backup before retrying.
+
+**Migrating a scheduled task** · While on mains power, stop the old task, back up its entire directory privately and unregister it. Move the old directory aside. Run the installer with `-FromConfig "C:\path\to\backup\config.yaml"` to import the saved YAML, NUT credentials and matching `.auth.sqlite3` or legacy `.password` before startup. If neither password file exists, first open the backup with `.\wnc.exe --config "C:\path\to\backup\config.yaml"` and select **Run unattended**. Verify fresh readings. Never run both monitors together.
 
 ### In-app updates
 

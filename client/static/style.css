@@ -408,6 +408,7 @@ input {
   border: 0;
   justify-content: start;
 }
+#setPassword,
 .drop {
   margin-left: auto;
 }
@@ -583,6 +584,17 @@ nav button svg {
   padding: 23px;
   align-self: start;
   background: #fff;
+}
+#result:empty {
+  /* Keep the live region available before the first test completes. */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+#result:not(:empty) {
+  flex-basis: 100%;
 }
 .connection .actions {
   border-top: 1px solid var(--border);
@@ -1037,6 +1049,7 @@ dialog .actions {
   font-size: 15px;
   padding: 0 10px;
 }
+#reconnect,
 #login {
   width: min(410px, 94vw);
   margin: 15vh auto;
@@ -1045,11 +1058,17 @@ dialog .actions {
 #login .logo {
   margin-left: 0;
 }
+#passwordDialog {
+  width: min(440px, 94vw);
+}
+#passwordForm label,
 #login label {
   display: block;
   margin: 20px 0;
 }
+#passwordForm input,
 #login input,
+#reconnect button,
 #login button {
   width: 100%;
   margin-top: 8px;

@@ -2,6 +2,7 @@
 //! thread. A missing shell (including session zero) must never stop polling.
 use crate::tray::Tray;
 use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
     ptr::{null, null_mut},
     sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
@@ -25,7 +26,19 @@ const TITLE: *const u16 = w!("Windows NUT Client");
 const TRAY: u32 = WM_APP + 1;
 const OPEN: usize = 100;
 const EXIT: usize = 101;
+const UNATTENDED: usize = 102;
+struct Installation {
+    event: crate::ready::Ready,
+    child: OwnedHandle,
+    config_hash: String,
+}
+thread_local! {
+    static INSTALL: std::cell::RefCell<Option<Installation>> = const { std::cell::RefCell::new(None) };
+}
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
+// Keep the requested port separate so a temporary OS assignment never
+// becomes the service's fixed port at the next boot.
+static PORT: std::sync::OnceLock<crate::DashboardPort> = std::sync::OnceLock::new();
 static ADDRESS: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
 static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -38,6 +51,20 @@ pub fn interactive() -> bool {
 fn owns_console() -> bool {
     let mut process = 0;
     unsafe { GetConsoleProcessList(&mut process, 1) == 1 }
+}
+
+pub fn service_installed() {
+    // SAFETY: both message strings are static and NUL terminated.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "WindowsNUTMonitor is installed. Check Windows Services and monitor.log for status and port. If installation left a stopped Manual service, follow the interrupted installation steps in the README."
+            ),
+            TITLE,
+            MB_ICONINFORMATION,
+        );
+    }
 }
 
 pub fn startup_failure() {
@@ -80,7 +107,12 @@ static SERVER: std::sync::OnceLock<std::sync::Weak<tokio::sync::Mutex<crate::Ser
     std::sync::OnceLock::new();
 thread_local! { static LAST: std::cell::Cell<Option<Tray>> = const { std::cell::Cell::new(None) }; }
 
-pub fn launch(dir: &Path, server: &crate::Shared) -> oneshot::Receiver<()> {
+pub fn launch(
+    dir: &Path,
+    server: &crate::Shared,
+    port: crate::DashboardPort,
+) -> oneshot::Receiver<()> {
+    let _ = PORT.set(port);
     let _ = SERVER.set(std::sync::Arc::downgrade(server));
     let (exit, receiver) = oneshot::channel();
     let directory = dir.to_owned();
@@ -131,7 +163,7 @@ fn run() -> bool {
         let mut rect = windows_sys::Win32::Foundation::RECT {
             left: 0,
             top: 0,
-            right: 300,
+            right: 456,
             bottom: 84,
         };
         AdjustWindowRect(&mut rect, style, 0);
@@ -154,7 +186,8 @@ fn run() -> bool {
         }
         for (command, label, left, width, style) in [
             (OPEN, w!("&Open dashboard"), 20, 166, BS_DEFPUSHBUTTON),
-            (EXIT, w!("E&xit"), 198, 82, BS_PUSHBUTTON),
+            (UNATTENDED, w!("Run &unattended…"), 198, 144, BS_PUSHBUTTON),
+            (EXIT, w!("E&xit"), 354, 82, BS_PUSHBUTTON),
         ] {
             let button = CreateWindowExW(
                 0,
@@ -211,6 +244,166 @@ fn run() -> bool {
             }
         }
     }
+}
+
+// Only the native controller can request elevation. Keep monitoring until
+// the elevated installer has secured the destination and registered the service.
+fn install(window: HWND) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::os::windows::ffi::OsStrExt;
+    ensure!(
+        INSTALL.with_borrow(Option::is_none),
+        "Installation already in progress."
+    );
+    let binary: Vec<_> = std::env::current_exe()?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let port = PORT.get().context("Monitor unavailable.")?;
+    let server = SERVER
+        .get()
+        .and_then(|weak| weak.upgrade())
+        .context("Monitor unavailable.")?;
+    let event = crate::ready::Ready::for_installer()?;
+    let (config, config_hash) = {
+        let mut server = server.try_lock().context("Monitor busy. Try again.")?;
+        ensure!(!server.updates.busy, "Wait for the update to finish.");
+        ensure!(
+            !server.path.with_added_extension("password").try_exists()?,
+            "Legacy password file found. Check folder permissions and restart WNC. For conflicting passwords use --reset-password."
+        );
+        let hash = crate::config::installation_hash(&server.path, &server.raw)?;
+        ensure!(
+            crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config),
+            "Wait for a fresh online UPS reading and no pending power action."
+        );
+        // Manual and scheduled updates use the same reservation. Release
+        // it on cancelled elevation or when the installer exits early.
+        server.updates.busy = true;
+        (server.path.clone(), hash)
+    };
+    let args = format!(
+        r#"--install-service {} --config "{}" --config-hash {config_hash} {} --ready-event {}"#,
+        std::process::id(),
+        config.display(),
+        port.installer_args(),
+        event.name
+    );
+    let args: Vec<_> = args.encode_utf16().chain([0]).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        hwnd: window,
+        lpVerb: w!("runas"),
+        lpFile: binary.as_ptr(),
+        lpParameters: args.as_ptr(),
+        nShow: SW_HIDE,
+        ..Default::default()
+    };
+    // SAFETY: both strings are NUL-terminated and live throughout the call.
+    // SEE_MASK_NOCLOSEPROCESS transfers the child handle to us.
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
+            server.blocking_lock().updates.busy = false;
+            anyhow::bail!("Installation cancelled or unavailable. Desktop monitoring continues.");
+        }
+        INSTALL.set(Some(Installation {
+            event,
+            config_hash,
+            child: OwnedHandle::from_raw_handle(info.hProcess),
+        }));
+    }
+    Ok(())
+}
+
+fn installer_ready() -> bool {
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+    INSTALL.with_borrow_mut(|pending| {
+        let Some(install) = pending else { return false };
+        let Some(server) = SERVER.get().and_then(|weak| weak.upgrade()) else {
+            return false;
+        };
+        let Ok(mut server) = server.try_lock() else {
+            return false;
+        };
+        // SAFETY: the handle remains owned during this nonblocking wait.
+        if unsafe { WaitForSingleObject(install.child.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+            server.updates.busy = false;
+            *pending = None;
+        } else if crate::config::installation_hash(&server.path, &server.raw)
+            .is_ok_and(|hash| hash == install.config_hash)
+            && crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config)
+        {
+            // A transient stale reading can recover before the timeout.
+            // Consume the auto-reset event only after the final checks.
+            return install.event.signalled();
+        }
+        false
+    })
+}
+
+// Run the installer compiled into this release. The in-app updater replaces
+// only the executable. No script or command text comes from the caller.
+pub fn run_installer(args: &crate::Args, pid: u32) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut system = [0; 32768];
+    // SAFETY: the system directory buffer is writable for its full length.
+    let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+    ensure!(
+        len > 0 && len < system.len(),
+        "Cannot locate Windows PowerShell."
+    );
+    let shell = std::path::PathBuf::from(std::ffi::OsString::from_wide(&system[..len]))
+        .join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let command = "$ports = @{}; \
+        if ($env:WNC_INSTALL_PORT) { $ports.Port = $env:WNC_INSTALL_PORT }; \
+        if ($env:WNC_PREFERRED_PORT) { $ports.PreferredPort = $env:WNC_PREFERRED_PORT }; \
+        & ([scriptblock]::Create($env:WNC_INSTALL_SCRIPT)) @ports \
+        -Binary $env:WNC_BINARY -FromConfig $env:WNC_CONFIG \
+        -ConfigHash $env:WNC_CONFIG_HASH -DesktopProcess $env:WNC_DESKTOP \
+        -ReadyEvent $env:WNC_EVENT -ShowResult:($env:WNC_SHOW -eq 'true')";
+    let status = std::process::Command::new(shell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", command])
+        .env_remove("PSModulePath")
+        .env(
+            "WNC_INSTALL_SCRIPT",
+            include_str!("../windows/InstallMonitor.ps1"),
+        )
+        .env("WNC_BINARY", std::env::current_exe()?)
+        .env("WNC_CONFIG", args.config.as_ref().unwrap())
+        .env("WNC_CONFIG_HASH", args.config_hash.as_ref().unwrap())
+        .env(
+            "WNC_INSTALL_PORT",
+            args.port.map(|p| p.to_string()).unwrap_or_default(),
+        )
+        .env(
+            "WNC_PREFERRED_PORT",
+            args.preferred_port
+                .map(|p| p.to_string())
+                .unwrap_or_default(),
+        )
+        .env("WNC_DESKTOP", pid.to_string())
+        .env("WNC_EVENT", args.ready_event.as_ref().unwrap())
+        .env("WNC_SHOW", (!args.no_window).to_string())
+        .status()
+        .inspect_err(|_| {
+            if !args.no_window {
+                // SAFETY: both strings are static and NUL terminated.
+                unsafe {
+                    MessageBoxW(
+                        null_mut(),
+                        w!("Cannot start Windows PowerShell. Desktop monitoring continues."),
+                        TITLE,
+                        MB_ICONERROR,
+                    );
+                }
+            }
+        })?;
+    ensure!(status.success(), "Service installation failed");
+    Ok(())
 }
 
 fn refresh(window: HWND) {
@@ -312,7 +505,51 @@ unsafe extern "system" fn window_proc(
     // No pointers from message parameters are dereferenced.
     unsafe {
         match message {
-            WM_TIMER if wp == 1 => refresh(window),
+            WM_TIMER if wp == 1 => {
+                // A modal dialog also dispatches timer messages. Let the
+                // user finish with it before closing the owner window.
+                if GetWindowLongW(window, GWL_STYLE) as u32 & WS_DISABLED == 0 && installer_ready()
+                {
+                    DestroyWindow(window);
+                } else {
+                    refresh(window);
+                }
+            }
+            WM_COMMAND if wp == UNATTENDED => {
+                let open = SERVER
+                    .get()
+                    .and_then(|weak| weak.upgrade())
+                    .is_none_or(|server| server.try_lock().map_or(true, |s| s.auth.passwordless()));
+                let warning = if open {
+                    "\n\nWithout a dashboard password, any local user can control shutdown."
+                } else {
+                    ""
+                };
+                let message: Vec<_> = format!("Install WNC as an automatic SYSTEM service before sign-in?\n\nThis closes the desktop monitor and copies saved settings and dashboard access. History and hooks stay here. Use mains power during the switch.{warning}")
+                    .encode_utf16().chain([0]).collect();
+                if MessageBoxW(
+                    window,
+                    message.as_ptr(),
+                    TITLE,
+                    MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+                ) == IDYES
+                    && let Err(error) = install(window)
+                {
+                    let message: Vec<_> = error.to_string().encode_utf16().chain([0]).collect();
+                    MessageBoxW(window, message.as_ptr(), TITLE, MB_ICONWARNING);
+                }
+            }
+            WM_CLOSE | WM_COMMAND
+                if (message == WM_CLOSE || wp == EXIT) && INSTALL.with_borrow(Option::is_some) =>
+            {
+                // Only the timer may approve the handoff after rechecking power.
+                MessageBoxW(
+                    window,
+                    w!("Wait for service installation to finish."),
+                    TITLE,
+                    MB_ICONINFORMATION,
+                );
+            }
             WM_CLOSE if KEEP_RUNNING.load(Relaxed) => {
                 // Never hide the only way out if Explorer is unavailable.
                 if notify(window, NIM_MODIFY) || notify(window, NIM_ADD) {

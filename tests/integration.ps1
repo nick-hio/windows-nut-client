@@ -4,7 +4,10 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 $fixture = $client = $null
 $admin = [guid]::NewGuid().ToString('N')
-$auth = @{Authorization="Bearer $admin"}
+function Sign-In([string]$Password) {
+    $session = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body (@{password=$Password} | ConvertTo-Json)
+    return @{Authorization="Bearer $($session.token)"}
+}
 function Set-Sample([string]$Mode) {
     [IO.File]::WriteAllText("$root/next", $Mode)
     # The Python fixture briefly opens mode without Windows delete sharing.
@@ -97,15 +100,33 @@ try {
     $fixture = Start-Process $python -ArgumentList 'nut_fixture.py' -WorkingDirectory $root -PassThru -NoNewWindow
     for ($i=0; $i -lt 100 -and !(Test-Path "$root/port"); $i++) { Start-Sleep -Milliseconds 100 }
     $nutPort = Get-Content "$root/port"
+    # A live handoff must prove access with the service's settings. A
+    # normal offline validation cannot distinguish stale NUT credentials.
+    @("nut: {host: 127.0.0.1, port: $nutPort, ups: test, authenticate: true, secondary: true}",'shutdown: {dry_run: false}') |
+        Set-Content "$root/config.yaml" -Encoding ascii
+    @('NUT_USERNAME=monitor','NUT_PASSWORD=stale') | Set-Content "$root/.env" -Encoding ascii
+    & $exe --record-shutdown --check --check-service 2>$null
+    if (!$LASTEXITCODE) { throw 'Stale service credentials accepted' }
+    @('NUT_USERNAME=monitor','NUT_PASSWORD=fixture') | Set-Content "$root/.env" -Encoding ascii
+    & $exe --record-shutdown --check --check-service
+    if ($LASTEXITCODE) { throw 'Live service preflight failed' }
+    Set-Sample OB
+    & $exe --record-shutdown --check --check-service 2>$null
+    if (!$LASTEXITCODE) { throw 'Service switch accepted battery power' }
+    Set-Sample OL
+    Remove-Item -Force "$root/.env"
     (Get-Content "$PSScriptRoot/integration.yaml" -Raw).Replace('ups: test',"ups: test, port: $nutPort") |
         Set-Content "$root/config.yaml" -Encoding utf8NoBOM -NoNewline
     & $exe --record-shutdown --check 2>$null
-    if ($LASTEXITCODE -eq 0 -or (Test-Path "$root/.env")) { throw 'Check should fail without credentials and leave no file' }
+    if ($LASTEXITCODE -or (Test-Path "$root/.env") -or (Test-Path "$root/config.yaml.auth.sqlite3")) { throw 'Check initialized credentials' }
     "WNC_ADMIN_TOKEN=$admin" |
         Set-Content "$root/.env" -Encoding utf8BOM
     & $exe --record-shutdown --check
     if ($LASTEXITCODE) { throw 'Validation failed' }
     Start-Client -Busy
+    Expect-Http status 401 @{Authorization="Bearer $admin"}
+    $auth = Sign-In $admin
+    Expect-Http password 409 $auth @{password='unauthorized-replacement'}
     $second = Start-Process -FilePath $exe -ArgumentList "--record-shutdown --port 0" -NoNewWindow -PassThru
     if (!$second.WaitForExit(5000)) { $second.Kill(); throw 'Duplicate monitor started' }
     if (!$second.ExitCode) { throw 'Duplicate monitor returned success' }
@@ -261,12 +282,15 @@ try {
     Expect-Http config 200 $auth @{revision=$saved.revision; yaml=$doc.yaml}
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
+    $env:WNC_ADMIN_TOKEN = 'changed'
     Start-Client
+    Expect-Http status 401 $auth
+    $auth = Sign-In $admin
     Wait-State online idle
     $history = Invoke-RestMethod "$base/api/history" -Headers $auth
     if ($history.history.power -notcontains 'low_battery') { throw 'Lost SQLite history on restart' }
     Expect-Http history 401
-    # The setup token survives restart. Neither action from the first
+    # Neither action from the first
     # countdown in the old process may control the new first countdown.
     Set-Sample OB
     Wait-State on_battery pending
@@ -276,11 +300,9 @@ try {
     Expect-Http countdown 200 $auth @{id=$currentId; choice='extend'}
     Set-Sample OL
     Wait-State online idle
-    $first = @{password='integration-first-password';code=$admin}
-    $session = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body ($first | ConvertTo-Json)
-    Expect-Http status 401 $auth
-    $signedIn = @{Authorization="Bearer $($session.token)"}
-    Expect-Http status 200 $signedIn
+    Expect-Http login 401 @{} @{password='integration-first-password';code=$admin}
+    Start-Sleep -Milliseconds 1100
+    $signedIn = Sign-In $admin
     $reset = & $exe --record-shutdown --reset-password
     $credentials = @{password='integration-replacement-password';code=$reset}
     Expect-Http login 200 @{} $credentials
@@ -290,6 +312,83 @@ try {
     $client.WaitForExit()
     Start-Client
     Expect-Http login 200 @{} @{password=$credentials.password}
+    Expect-Http login 401 @{} @{password=$admin}
+
+    # A new configuration without credentials should open immediately and
+    # remain passwordless even if a token appears before the next launch.
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    $openDir = Join-Path $root 'passwordless'
+    New-Item -ItemType Directory -Path $openDir | Out-Null
+    Copy-Item -LiteralPath $exe -Destination $openDir
+    $exe = Join-Path $openDir (Split-Path $exe -Leaf)
+    Remove-Item Env:WNC_ADMIN_TOKEN
+    Start-Client
+    if (!(Invoke-RestMethod "$base/api/login") -or (Test-Path "$openDir/.env")) { throw 'Expected passwordless startup' }
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    $env:WNC_ADMIN_TOKEN = 'late-seed'
+    @('NUT_USERNAME=monitor','NUT_PASSWORD=fixture') | Set-Content "$openDir/.env" -Encoding ascii
+    Start-Client
+    $open = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}'
+    $guest = @{Authorization="Bearer $($open.token)"}
+    Expect-Http status 200 $guest
+    $settings = Invoke-RestMethod "$base/api/config" -Headers $guest
+    # Hostname case does not change the destination of stored credentials.
+    $settings.config.nut.host = $settings.config.nut.host.ToUpperInvariant()
+    Expect-Http config 200 $guest @{revision=$settings.revision;config=$settings.config}
+    $settings = Invoke-RestMethod "$base/api/config" -Headers $guest
+    $proposal = @{revision=$settings.revision;config=$settings.config}
+    $proposal.config.nut.host = '127.0.0.1'
+    $proposal.config.nut.port = [int]$nutPort
+    $proposal.config.nut.authenticate = $true
+    Expect-Http discover 403 $guest $proposal
+    Expect-Http test-connection 403 $guest $proposal
+    Expect-Http config 403 $guest $proposal
+    $proposal.config.nut.authenticate = $false
+    Expect-Http config 403 $guest $proposal
+    # Credentials added after a password was set by an open session must
+    # also stay on the trusted endpoint.
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    Remove-Item -Force "$openDir/.env"
+    Start-Client
+    $open = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}'
+    $guest = @{Authorization="Bearer $($open.token)"}
+    $setup = @{password='chosen-in-preferences'}
+    Expect-Http password 401 @{} $setup
+    Expect-Http password 200 $guest $setup
+    Expect-Http status 401 $guest
+    Expect-Http login 401 @{} @{}
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    @('NUT_USERNAME=monitor','NUT_PASSWORD=fixture') | Set-Content "$openDir/.env" -Encoding ascii
+    Start-Client
+    $owner = Sign-In $setup.password
+    Expect-Http config 403 $owner $proposal
+
+    # An unreadable credential store must not stop polling or open access.
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    [IO.File]::WriteAllText("$openDir/config.yaml.auth.sqlite3", 'damaged')
+    Start-Client
+    Expect-Http power 200
+    Expect-Http login 401 @{} @{}
+    Expect-Http status 401
+    # Simulate a legacy file that the monitor cannot delete on either OS.
+    $legacy = "$openDir/config.yaml.password"
+    New-Item -ItemType Directory -Path $legacy | Out-Null
+    $code = & $exe --record-shutdown --reset-password
+    Expect-Http login 500 @{} @{code=$code;password='cannot-complete-reset'}
+    Expect-Http login 401 @{} @{password='cannot-complete-reset'}
+    Remove-Item -LiteralPath $legacy -Force
+    $code = & $exe --record-shutdown --reset-password
+    Expect-Http login 200 @{} @{code=$code;password='recovered-password'}
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    Start-Client
+    $owner = Sign-In 'recovered-password'
+    Expect-Http config 200 $owner $proposal
 } finally {
     $env:WNC_ADMIN_TOKEN = $inheritedToken
     $listener.Stop()

@@ -12,7 +12,11 @@
     <script defer src="/app.js"></script>
   </head>
   <body>
-    <form class="sheet" id="login">
+    <div class="sheet" id="reconnect" hidden>
+      <h1>Disconnected</h1>
+      <button class="pointer primary" id="retry" type="button">Reconnect</button>
+    </div>
+    <form class="sheet" id="login" hidden>
       <div class="logo">
         <img src="/icon.svg" alt="" />
         Windows NUT Client
@@ -20,11 +24,10 @@
       <h1 id="loginTitle">Sign in</h1>
       <div id="codeRow" hidden>
         <label>
-          <span id="codeLabel"></span>
+          Recovery code
           <input type="password" id="code" autocomplete="one-time-code" />
         </label>
-        <p id="setupHint">Use <code>WNC_ADMIN_TOKEN</code> from the monitor’s <code>.env</code> file.</p>
-        <p id="resetHint">Run <code>.\wnc.exe --reset-password</code> on the monitor PC. The code expires in 10 minutes.</p>
+        <p>Run <code>.\wnc.exe --reset-password</code> on the monitor PC. The code expires in 10 minutes.</p>
       </div>
       <label>
         <span id="passwordLabel">Password</span>
@@ -372,8 +375,8 @@
                 <span><b>Register as secondary</b><span class="hint">Requires authentication. Inactive in dry run.</span></span>
                 <input type="checkbox" role="switch" class="switch pointer" id="secondary" />
               </label>
-              <div role="status" id="result"></div>
               <footer class="actions">
+                <div role="status" id="result"></div>
                 <button class="pointer test" type="button" id="test">
                   <svg aria-hidden="true"><use href="/icons.svg#plug-zap" /></svg>
                   Test connection
@@ -408,6 +411,13 @@
           <form class="prefs" id="prefsForm">
             <h2>Access</h2>
             <div class="settings sheet">
+              <div class="formrow" id="passwordRow" hidden>
+                <span class="square">
+                  <svg aria-hidden="true"><use href="/icons.svg#lock-keyhole" /></svg>
+                </span>
+                <b>Dashboard password</b>
+                <button class="pointer" type="button" id="setPassword">Set password</button>
+              </div>
               <label class="formrow pointer" id="power_api_enabledRow">
                 <span class="square">
                   <svg aria-hidden="true"><use href="/icons.svg#cable" /></svg>
@@ -475,6 +485,22 @@
         </section>
       </main>
     </div>
+    <dialog id="passwordDialog" aria-labelledby="passwordTitle">
+      <form id="passwordForm">
+        <div class="row dialoghead"><h2 id="passwordTitle">Set dashboard password</h2></div>
+        <label>New password (12–256 characters)
+          <input required type="password" id="newPassword" autocomplete="new-password" />
+        </label>
+        <label>Confirm password
+          <input required type="password" id="confirmPassword" autocomplete="new-password" />
+        </label>
+        <div role="alert" id="passwordError"></div>
+        <footer class="actions">
+          <button type="button" class="pointer" id="passwordCancel">Cancel</button>
+          <button type="submit" class="pointer primary" id="passwordSave">Set password</button>
+        </footer>
+      </form>
+    </dialog>
     <dialog id="editor" aria-labelledby="editorTitle">
       <form id="editorForm">
         <div class="row dialoghead">

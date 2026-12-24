@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, env, fs, io::Write, path::Path};
 use tempfile::NamedTempFile;
 
@@ -98,7 +99,7 @@ fn enabled() -> bool {
 pub struct Secrets(HashMap<String, String>);
 
 impl Secrets {
-    pub fn load(dir: &Path, initialize: bool) -> Result<Self> {
+    pub fn load(dir: &Path) -> Result<Self> {
         let file = dir.join(".env");
         let mut values = HashMap::new();
         let executable_env = env::current_exe()?.with_file_name(".env");
@@ -126,19 +127,18 @@ impl Secrets {
             )
             .then(|| (key, v.to_string_lossy().into_owned()))
         }));
-        if initialize && values.get("WNC_ADMIN_TOKEN").is_none_or(String::is_empty) {
-            let mut bytes = [0; 32];
-            getrandom::fill(&mut bytes)?;
-            let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            let mut out = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&file)?;
-            writeln!(out, "\nWNC_ADMIN_TOKEN={token}")?;
-            values.insert("WNC_ADMIN_TOKEN".into(), token);
-            crate::log::record(dir, "Created setup token");
-        }
         Ok(Self(values))
+    }
+
+    pub fn has_nut_login(&self) -> bool {
+        !self.get("NUT_USERNAME").is_empty() && !self.get("NUT_PASSWORD").is_empty()
+    }
+
+    pub fn same_runtime_settings(&self, other: &Self) -> bool {
+        self.0
+            .keys()
+            .chain(other.0.keys())
+            .all(|key| key == "WNC_ADMIN_TOKEN" || self.0.get(key) == other.0.get(key))
     }
 
     pub fn get(&self, key: &str) -> &str {
@@ -221,16 +221,30 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
             .is_none_or(|s| (config.poll_seconds * 2..=604800).contains(&s)),
         "contact_loss_seconds must be null or between twice poll_seconds and 604800"
     );
-    let token = secrets.get("WNC_ADMIN_TOKEN");
-    ensure!(
-        token.len() >= 32 && token.bytes().all(|b| b.is_ascii_alphanumeric()),
-        "Set WNC_ADMIN_TOKEN to at least 32 alphanumeric characters"
-    );
     Ok(config)
 }
 
 pub fn read(path: &Path) -> Result<String> {
     Ok(normalize(&fs::read_to_string(path)?))
+}
+
+pub fn digest(raw: &str) -> String {
+    Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+// Compare the parsed source including its comments, then bind the installer
+// to the actual bytes on disk (which may include a BOM or Windows newlines).
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+pub fn installation_hash(path: &Path, active: &str) -> Result<String> {
+    let saved = fs::read_to_string(path)?;
+    ensure!(
+        normalize(&saved) == active,
+        "Settings changed on disk. Restart WNC before switching to the service."
+    );
+    Ok(digest(&saved))
 }
 
 pub fn normalize(raw: &str) -> String {
@@ -250,6 +264,18 @@ pub fn write(path: &Path, raw: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installation_requires_the_active_settings_and_hashes_exact_file_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let saved = "\u{feff}shutdown: {dry_run: true}\r\n";
+        fs::write(&path, saved).unwrap();
+        let active = read(&path).unwrap();
+        assert_eq!(installation_hash(&path, &active).unwrap(), digest(saved));
+        fs::write(&path, "shutdown: {dry_run: false}\r\n").unwrap();
+        assert!(installation_hash(&path, &active).is_err());
+    }
 
     #[test]
     fn validate_yaml_and_credentials() {
@@ -302,6 +328,6 @@ mod tests {
             assert!(parse(&minimal.replace("{}", &format!("{{{bad}}}")), &secrets).is_err());
         }
         secrets.0.remove("WNC_ADMIN_TOKEN");
-        assert!(parse(example, &secrets).is_err());
+        assert!(parse(example, &secrets).is_ok());
     }
 }

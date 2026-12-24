@@ -13,16 +13,120 @@ try {
 } finally {
     $probe.Stop()
 }
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1 -Port $port
-if ($LASTEXITCODE) { throw "Boot installer failed with exit code $LASTEXITCODE" }
+if ((Get-Service WindowsNUTMonitor -ErrorAction SilentlyContinue) -or (Test-Path "$env:ProgramFiles/WindowsNUTClient")) {
+    throw 'Failed manual port check left a partial installation'
+}
+# Exercise the same handoff as the desktop without a UAC or dialog prompt.
+$binary = (Resolve-Path '.\target\release\wnc.exe').Path
+$config = Join-Path $env:RUNNER_TEMP 'desktop settings.yaml'
+$seed = [guid]::NewGuid().ToString('N')
+# A fresh manual install can seed from the source folder without retaining
+# the plaintext .env or changing credentials on a later invocation.
+$seedDir = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+$sourceDir = Join-Path $seedDir 'source'
+$null = New-Item -ItemType Directory -Path $sourceDir -Force
+try {
+    Copy-Item -LiteralPath $binary -Destination "$seedDir/wnc.exe"
+    "WNC_ADMIN_TOKEN=$seed" | Set-Content "$sourceDir/.env" -Encoding ascii
+    & "$seedDir/wnc.exe" --seed-service $sourceDir
+    if ($LASTEXITCODE -or (Test-Path "$seedDir/.env") -or !(Test-Path "$seedDir/config.yaml")) { throw 'Service seeding failed' }
+    $initial = (Get-FileHash "$seedDir/config.yaml.auth.sqlite3").Hash
+    'WNC_ADMIN_TOKEN=later' | Set-Content "$sourceDir/.env" -Encoding ascii
+    & "$seedDir/wnc.exe" --seed-service $sourceDir
+    if ($LASTEXITCODE -or (Get-FileHash "$seedDir/config.yaml.auth.sqlite3").Hash -ne $initial) { throw 'Service password changed' }
+} finally {
+    Remove-Item -LiteralPath $seedDir -Recurse -Force
+}
+# Keep a process handle so Windows PowerShell 5.1 can read the exit code
+# even after a fast preflight failure.
+function Start-WncProcess([string]$Arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new($binary, $Arguments)
+    $start.UseShellExecute = $false
+    [Diagnostics.Process]::Start($start)
+}
+$eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
+$event = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::AutoReset, $eventName)
+$desktop = $null
+try {
+    @('nut: {host: 127.0.0.1, port: 1, ups: migrated}', 'shutdown: {dry_run: true}') | Set-Content -LiteralPath $config -Encoding ascii
+    $env:WNC_ADMIN_TOKEN = $seed
+    $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
+    Remove-Item Env:WNC_ADMIN_TOKEN
+    for ($i=0; $i -lt 100 -and !(Test-Path "$config.auth.sqlite3"); $i++) { Start-Sleep -Milliseconds 100 }
+    $hash = (Get-FileHash -LiteralPath $config).Hash
+    $arguments = '--install-service {0} --config "{1}" --port {2} --ready-event {3} --no-window --config-hash {4}' -f $desktop.Id,$config,$port,$eventName,$hash
+    Add-Content -LiteralPath $config -Value '# changed after approval' -Encoding ascii
+    $rejected = Start-WncProcess $arguments
+    if (!$rejected.WaitForExit(60000) -or $rejected.ExitCode -ne 1) { throw "Unexpected preflight result $($rejected.ExitCode)" }
+    if ($event.WaitOne(0) -or $desktop.HasExited) { throw 'Rejected configuration interrupted the desktop' }
+    # Match the hash but supply invalid YAML. The actual SYSTEM service must
+    # reject the snapshot before the installer can request desktop approval.
+    $original = [IO.File]::ReadAllBytes($config)
+    Add-Content -LiteralPath $config -Value 'invalid: [' -Encoding ascii
+    $rejected = Start-WncProcess ($arguments.Replace($hash, (Get-FileHash -LiteralPath $config).Hash))
+    if (!$rejected.WaitForExit(60000) -or $rejected.ExitCode -ne 1) { throw 'Service accepted invalid settings' }
+    if ($event.WaitOne(0) -or $desktop.HasExited -or (Get-Service WindowsNUTMonitor -ErrorAction SilentlyContinue)) { throw 'Failed SYSTEM validation left an incomplete handoff' }
+    [IO.File]::WriteAllBytes($config, $original)
+    $arguments = $arguments.Replace($hash, (Get-FileHash -LiteralPath $config).Hash)
+    $installer = Start-WncProcess $arguments
+    if (!$event.WaitOne(60000)) { throw 'Service installer did not request desktop exit' }
+    # Restore the signal consumed by the test to simulate an unapproved exit.
+    [void]$event.Set()
+    $standby = Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'"
+    if ($standby.StartMode -ne 'Manual' -or $standby.State -ne 'Running') { throw 'Expected a manual service waiting for approval' }
+    if (Test-Path "$env:ProgramFiles/WindowsNUTClient/config.yaml.lock") { throw 'Service entered monitor before approval' }
+    $desktop.Kill()
+    $desktop.WaitForExit()
+    if (!$installer.WaitForExit(60000) -or $installer.ExitCode -ne 1) { throw 'Desktop crash accepted as approval' }
+    if ($event.WaitOne(0)) { throw 'Installer left a live approval request' }
+    $oldId = $desktop.Id
+    $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
+    $arguments = $arguments.Replace("--install-service $oldId ", "--install-service $($desktop.Id) ")
+    $arguments = $arguments.Replace("--port $port ", "--preferred-port $port ")
+    $installer = Start-WncProcess $arguments
+    # The controller approves by consuming the request before exiting.
+    if (!$event.WaitOne(60000)) { throw 'Installer did not retry the handoff' }
+    foreach ($file in $config,"$config.auth.sqlite3") {
+        try {
+            [IO.File]::OpenWrite($file).Dispose()
+            throw 'Settings still writable during handoff'
+        } catch [IO.IOException] {}
+    }
+    $desktop.Kill()
+    $desktop.WaitForExit()
+    if (!$installer.WaitForExit(60000) -or $installer.ExitCode -ne 0) { throw 'Service handoff failed' }
+} finally {
+    $event.Dispose()
+    if ($desktop -and !$desktop.HasExited) { $desktop.Kill(); $desktop.WaitForExit() }
+}
 $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 try {
     $service = Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'"
     if ($service.State -ne 'Running' -or $service.StartMode -ne 'Auto' -or $service.StartName -ne 'LocalSystem') { throw 'Unexpected service state' }
+    if ($service.PathName -match '--port' -or (Get-Content -LiteralPath "$dir/.env") -notcontains "WNC_PORT=$port") { throw 'Port preference was lost or pinned' }
+    $duplicate = Start-WncProcess ('--no-window --config "{0}" --port 0' -f $config)
+    if (!$duplicate.WaitForExit(5000)) { $duplicate.Kill(); throw 'Desktop started alongside the service' }
+    if ($duplicate.ExitCode -ne 1) { throw 'Desktop did not reject a second monitor' }
+    & $binary --check --config $config
+    if ($LASTEXITCODE) { throw 'Service blocked offline validation' }
     $key = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WindowsNUTMonitor'
     if (!$key.FailureActionsOnNonCrashFailures) { throw 'No startup failure recovery' }
+    # A busy preferred port should fall back for this launch only.
+    Stop-Service WindowsNUTMonitor
+    $busy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+    try {
+        $busy.Start()
+        Start-Service WindowsNUTMonitor
+        $instance = Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'"
+        for ($i=0; $i -lt 20; $i++) {
+            $fallback = Get-NetTCPConnection -OwningProcess $instance.ProcessId -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($fallback) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (!$fallback -or $fallback.LocalPort -eq $port) { throw 'Service did not select a free port' }
+    } finally { $busy.Stop() }
     Restart-Service WindowsNUTMonitor
-    $tokenFile = Join-Path $dir '.env'
+    $tokenFile = Join-Path $dir 'config.yaml.auth.sqlite3'
     for ($i=0; $i -lt 30 -and !(Test-Path $tokenFile); $i++) { Start-Sleep 1 }
     foreach ($path in $dir,$tokenFile,(Join-Path $dir 'wnc.exe')) {
         $acl = Get-Acl -LiteralPath $path
@@ -33,13 +137,15 @@ try {
             }
         }
     }
-    $admin = (Get-Content -LiteralPath $tokenFile -Raw).Trim().Split('=')[1]
-    if ($admin.Length -ne 64) { throw 'Missing generated token' }
     $base = "http://127.0.0.1:$port"
     Start-Sleep 2
+    function New-Session {
+        (Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body (@{password=$seed} | ConvertTo-Json) -UseBasicParsing).token
+    }
+    $admin = New-Session
     $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
     $prefs = Invoke-RestMethod "$base/api/config" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
-    if ($prefs.desktop) { throw 'Unexpected interactive controller for SYSTEM task' }
+    if ($prefs.desktop -or $prefs.config.nut.ups -ne 'migrated') { throw 'Unexpected controller or lost settings' }
     if (!$status.dry_run -or $status.machines) { throw 'Unsafe defaults' }
     if ((Invoke-WebRequest $base -UseBasicParsing).Content -notmatch 'Windows NUT Client') { throw 'Missing dashboard' }
     # This candidate registers with SCM but never acknowledges the first
@@ -87,6 +193,7 @@ public class Unresponsive : ServiceBase {
         if (!$helper.WaitForExit(120000) -or $helper.ExitCode) { throw "Service update helper failed ($scenario)" }
         for ($i=0; $i -lt 100 -and (Test-Path $marker); $i++) { Start-Sleep -Milliseconds 100 }
         if ((Test-Path $marker) -or (Get-Service WindowsNUTMonitor).Status -ne 'Running') { throw 'Service failed to resume' }
+        $admin = New-Session
         $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
         if (!$status.dry_run) { throw 'Update changed shutdown policy' }
         if ($status.history.update -notcontains $gapStart) { throw 'Update gap timestamp lost' }
