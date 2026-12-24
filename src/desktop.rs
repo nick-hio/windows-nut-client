@@ -30,6 +30,7 @@ const UNATTENDED: usize = 102;
 struct Installation {
     event: crate::ready::Ready,
     child: OwnedHandle,
+    config_hash: String,
     cancelled: bool,
 }
 thread_local! {
@@ -244,9 +245,10 @@ fn install(window: HWND) -> anyhow::Result<()> {
         .and_then(|weak| weak.upgrade())
         .context("Monitor unavailable.")?;
     let event = crate::ready::Ready::for_installer()?;
-    let config = {
+    let (config, config_hash) = {
         let mut server = server.try_lock().context("Monitor busy. Try again.")?;
         ensure!(!server.updates.busy, "Wait for the update to finish.");
+        let hash = crate::config::installation_hash(&server.path, &server.raw)?;
         ensure!(
             crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config),
             "Wait for a fresh online UPS reading and no pending power action."
@@ -254,10 +256,10 @@ fn install(window: HWND) -> anyhow::Result<()> {
         // Manual and scheduled updates use the same reservation. Release
         // it on cancelled elevation or when the installer exits early.
         server.updates.busy = true;
-        server.path.clone()
+        (server.path.clone(), hash)
     };
     let args = format!(
-        r#"--install-service {} --config "{}" --port {} --ready-event {}"#,
+        r#"--install-service {} --config "{}" --config-hash {config_hash} --port {} --ready-event {}"#,
         std::process::id(),
         config.display(),
         address.port(),
@@ -283,6 +285,7 @@ fn install(window: HWND) -> anyhow::Result<()> {
         }
         INSTALL.set(Some(Installation {
             event,
+            config_hash,
             child: OwnedHandle::from_raw_handle(info.hProcess),
             cancelled: false,
         }));
@@ -305,13 +308,15 @@ fn installer_ready() -> bool {
             server.updates.busy = false;
             *pending = None;
         } else if !install.cancelled && install.event.signalled() {
-            if crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config) {
+            if crate::config::installation_hash(&server.path, &server.raw)
+                .is_ok_and(|hash| hash == install.config_hash)
+                && crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config) {
                 return true;
             }
             install.cancelled = true;
             crate::log::record(
                 server.path.parent().unwrap(),
-                "Service switch cancelled. Waiting for mains power and an idle shutdown policy.",
+                "Service switch cancelled. Check for changed settings, mains power and pending power actions.",
             );
         }
         false
@@ -335,10 +340,11 @@ pub fn run_installer(args: &crate::Args, pid: u32) -> anyhow::Result<()> {
         .join(r"WindowsPowerShell\v1.0\powershell.exe");
     let status = std::process::Command::new(shell)
         .args(["-NoProfile", "-NonInteractive", "-Command",
-            "& ([scriptblock]::Create($env:WNC_INSTALL_SCRIPT)) -Binary $env:WNC_BINARY -FromConfig $env:WNC_CONFIG -Port $env:WNC_INSTALL_PORT -DesktopProcess $env:WNC_DESKTOP -ReadyEvent $env:WNC_EVENT -ShowResult:($env:WNC_SHOW -eq 'true')"])
+            "& ([scriptblock]::Create($env:WNC_INSTALL_SCRIPT)) -Binary $env:WNC_BINARY -FromConfig $env:WNC_CONFIG -ConfigHash $env:WNC_CONFIG_HASH -Port $env:WNC_INSTALL_PORT -DesktopProcess $env:WNC_DESKTOP -ReadyEvent $env:WNC_EVENT -ShowResult:($env:WNC_SHOW -eq 'true')"])
         .env("WNC_INSTALL_SCRIPT", include_str!("../windows/InstallMonitor.ps1"))
         .env("WNC_BINARY", std::env::current_exe()?)
         .env("WNC_CONFIG", args.config.as_ref().unwrap())
+        .env("WNC_CONFIG_HASH", args.config_hash.as_ref().unwrap())
         .env("WNC_INSTALL_PORT", args.port.unwrap().to_string())
         .env("WNC_DESKTOP", pid.to_string())
         .env("WNC_EVENT", args.ready_event.as_ref().unwrap())

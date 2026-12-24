@@ -50,14 +50,18 @@ pub struct Auth {
 }
 
 impl Auth {
+    pub fn warn_if_open(&self) {
+        if self.passwordless() {
+            eprintln!("No dashboard password. Any local user can control shutdown.");
+        }
+    }
+
     #[cfg(windows)]
     pub fn seed_service(path: &Path, seed: &str) -> Result<()> {
-        if !seed.is_empty() {
-            storage::initialize(path, seed, false)?;
-        }
+        storage::initialize(path, seed, false)?.warn_if_open();
         Ok(())
     }
-    pub fn check(path: &Path) -> Result<()> {
+    pub fn check(path: &Path) -> Result<Self> {
         storage::check(path)
     }
     pub fn load(path: &Path, seed: &str, updating: bool) -> Self {
@@ -66,7 +70,7 @@ impl Auth {
             Err(_) => {
                 crate::log::record(
                     path.parent().unwrap(),
-                    "Cannot read dashboard credentials. Monitoring continues. Use --reset-password to restore access.",
+                    "Cannot read dashboard credentials. Monitoring continues. Restart WNC to retry, then use --reset-password if needed.",
                 );
                 Self {
                     locked: true,
@@ -83,7 +87,7 @@ impl Auth {
             self.locked = true;
             crate::log::record(
                 path.parent().unwrap(),
-                "Cannot save dashboard credentials. Access locked. Use --reset-password.",
+                "Cannot save dashboard credentials. Access locked. Restart WNC to retry, then use --reset-password if needed.",
             );
         }
     }

@@ -34,7 +34,6 @@ use config::{Config, Secrets};
 use monitor::Live;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::PathBuf,
@@ -50,8 +49,11 @@ struct Args {
     #[arg(long, hide=true, exclusive=true, value_parser=["sleep","hibernate"])]
     suspend_helper: Option<String>,
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    #[arg(long, hide = true, requires_all = ["config", "port", "ready_event"])]
+    #[arg(long, hide = true, requires_all = ["config", "port", "ready_event", "config_hash"])]
     install_service: Option<u32>,
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    #[arg(long, hide = true, requires = "install_service")]
+    config_hash: Option<String>,
     #[cfg(windows)]
     #[arg(long, hide = true, exclusive = true)]
     seed_service: Option<PathBuf>,
@@ -131,10 +133,7 @@ impl Server {
     }
 
     fn revision(&self) -> String {
-        Sha256::digest(self.raw.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        config::digest(&self.raw)
     }
 
     fn status(&self, include_variables: bool) -> Value {
@@ -678,7 +677,10 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         }
     };
     if args.check {
-        auth::Auth::check(path)?;
+        let auth = auth::Auth::check(path)?;
+        if path.with_added_extension("auth.sqlite3").exists() {
+            auth.warn_if_open();
+        }
         println!("Configuration valid");
         return Ok(());
     }

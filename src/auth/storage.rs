@@ -66,9 +66,8 @@ fn validate(hash: String) -> Result<String> {
     Ok(hash)
 }
 
-pub fn check(path: &Path) -> Result<()> {
-    read(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    Ok(())
+pub fn check(path: &Path) -> Result<Auth> {
+    read(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
 fn read(path: &Path, flags: OpenFlags) -> Result<Auth> {

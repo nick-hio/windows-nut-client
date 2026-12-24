@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, env, fs, io::Write, path::Path};
 use tempfile::NamedTempFile;
 
@@ -227,6 +228,25 @@ pub fn read(path: &Path) -> Result<String> {
     Ok(normalize(&fs::read_to_string(path)?))
 }
 
+pub fn digest(raw: &str) -> String {
+    Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+// Compare the parsed source including its comments, then bind the installer
+// to the actual bytes on disk (which may include a BOM or Windows newlines).
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+pub fn installation_hash(path: &Path, active: &str) -> Result<String> {
+    let saved = fs::read_to_string(path)?;
+    ensure!(
+        normalize(&saved) == active,
+        "Settings changed on disk. Restart WNC before switching to the service."
+    );
+    Ok(digest(&saved))
+}
+
 pub fn normalize(raw: &str) -> String {
     raw.trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
@@ -244,6 +264,18 @@ pub fn write(path: &Path, raw: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installation_requires_the_active_settings_and_hashes_exact_file_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let saved = "\u{feff}shutdown: {dry_run: true}\r\n";
+        fs::write(&path, saved).unwrap();
+        let active = read(&path).unwrap();
+        assert_eq!(installation_hash(&path, &active).unwrap(), digest(saved));
+        fs::write(&path, "shutdown: {dry_run: false}\r\n").unwrap();
+        assert!(installation_hash(&path, &active).is_err());
+    }
 
     #[test]
     fn validate_yaml_and_credentials() {

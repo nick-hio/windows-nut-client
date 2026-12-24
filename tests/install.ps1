@@ -43,9 +43,15 @@ try {
     $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
     Remove-Item Env:WNC_ADMIN_TOKEN
     for ($i=0; $i -lt 100 -and !(Test-Path "$config.auth.sqlite3"); $i++) { Start-Sleep -Milliseconds 100 }
-    $arguments = '--install-service {0} --config "{1}" --port {2} --ready-event {3} --no-window' -f $desktop.Id,$config,$port,$eventName
+    $hash = (Get-FileHash -LiteralPath $config).Hash
+    $arguments = '--install-service {0} --config "{1}" --port {2} --ready-event {3} --no-window --config-hash {4}' -f $desktop.Id,$config,$port,$eventName,$hash
+    Add-Content -LiteralPath $config -Value '# changed after approval' -Encoding ascii
+    $rejected = Start-Process $binary -ArgumentList $arguments -PassThru -NoNewWindow
+    if (!$rejected.WaitForExit(60000) -or !$rejected.ExitCode -or $event.WaitOne(0) -or $desktop.HasExited) { throw 'Unapproved configuration accepted' }
+    $arguments = $arguments.Replace($hash, (Get-FileHash -LiteralPath $config).Hash)
     $installer = Start-Process $binary -ArgumentList $arguments -PassThru -NoNewWindow
     if (!$event.WaitOne(60000)) { throw 'Service installer did not request desktop exit' }
+    if ((Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'").StartMode -ne 'Manual') { throw 'Service enabled before desktop approval' }
     $desktop.Kill()
     $desktop.WaitForExit()
     if (!$installer.WaitForExit(60000) -or $installer.ExitCode) { throw 'Service handoff failed' }

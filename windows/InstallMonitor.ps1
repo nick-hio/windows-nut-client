@@ -4,6 +4,7 @@ param(
     [string]$Binary,
     [ValidateRange(0, 65535)][int]$Port = 8080,
     [string]$FromConfig,
+    [string]$ConfigHash,
     [int]$DesktopProcess,
     [string]$ReadyEvent,
     [switch]$ShowResult
@@ -12,7 +13,12 @@ $ErrorActionPreference = 'Stop'
 trap {
     if ($ShowResult) {
         Add-Type -AssemblyName System.Windows.Forms
-        [void][Windows.Forms.MessageBox]::Show("Installation failed. Check that monitoring is running. If the desktop closed, reopen WNC.`n`n$($_.Exception.Message)", 'Windows NUT Client')
+        $advice = if ($desktop -and $desktop.HasExited) {
+            'Desktop monitoring has stopped. Verify the service is stopped, then reopen WNC.'
+        } else {
+            'Check that desktop monitoring is running.'
+        }
+        [void][Windows.Forms.MessageBox]::Show("Installation failed. $advice`n`n$($_.Exception.Message)", 'Windows NUT Client')
     }
     break
 }
@@ -28,7 +34,11 @@ if ($FromConfig) { $FromConfig = (Resolve-Path -LiteralPath $FromConfig).Provide
 
 function Copy-MonitorSettings {
     # Never install desktop hooks as SYSTEM, or carry over the password seed.
-    Copy-Item -LiteralPath $FromConfig -Destination (Join-Path $dir 'config.yaml') -Force
+    $yaml = Join-Path $dir 'config.yaml'
+    Copy-Item -LiteralPath $FromConfig -Destination $yaml -Force
+    if ($ReadyEvent -and (Get-FileHash -LiteralPath $yaml -Algorithm SHA256).Hash -ne $ConfigHash) {
+        throw 'Settings changed during installation. Verify the configuration and try again.'
+    }
     $suffix = if (!$ReadyEvent -and !(Test-Path -LiteralPath "$FromConfig.auth.sqlite3")) { 'password' } else { 'auth.sqlite3' }
     Copy-Item -LiteralPath "$FromConfig.$suffix" -Destination (Join-Path $dir "config.yaml.$suffix") -Force
     $folders = @((Split-Path -Parent $Binary), (Split-Path -Parent $FromConfig)) | Select-Object -Unique
@@ -95,7 +105,8 @@ try {
     } else {
         $serviceArgs = "--service --port $Port"
     }
-    $service = New-Service -Name $name -BinaryPathName ('"{0}" {1}' -f $exe,$serviceArgs) -StartupType Automatic
+    # A reboot mid-handoff must never activate the preliminary snapshot.
+    $service = New-Service -Name $name -BinaryPathName ('"{0}" {1}' -f $exe,$serviceArgs) -StartupType Manual
     & "$env:SystemRoot\System32\sc.exe" failure $name reset= 86400 actions= restart/5000/restart/15000/restart/60000
     if ($LASTEXITCODE) { throw 'Cannot configure service recovery' }
     & "$env:SystemRoot\System32\sc.exe" failureflag $name 1
@@ -103,9 +114,9 @@ try {
     if ($ReadyEvent) {
         if (!$ready.Set() -or !$desktop.WaitForExit(15000)) {
             [void]$ready.Reset()
-            throw 'Desktop monitor stayed open. Check UPS power and try again.'
+            throw 'Desktop monitor stayed open. Check UPS power and saved settings, then try again.'
         }
-        # Capture changes saved while UAC or service registration was pending.
+        # Capture password changes and verify the approved YAML once more.
         $lock = [IO.File]::Open("$FromConfig.lock", 'OpenOrCreate', 'ReadWrite', 'None')
         try { Copy-MonitorSettings } finally { $lock.Dispose() }
     }
@@ -118,8 +129,8 @@ try {
         if (!$instance.ProcessId) { continue }
         $socket = Get-NetTCPConnection -OwningProcess $instance.ProcessId -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($socket) {
+            Set-Service -Name $name -StartupType Automatic
             $message = "Started $name on $($socket.LocalAddress) port $($socket.LocalPort)."
-            if (!$ShowResult) { Write-Host 'Without a dashboard password, any local user can control shutdown.' }
             Write-Host $message
             if ($ShowResult) {
                 Add-Type -AssemblyName System.Windows.Forms
