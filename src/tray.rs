@@ -72,7 +72,7 @@ impl Tray {
             .then_some("Countdown started. Open the dashboard for details.")
     }
 
-    // Bottom-up BGRA icon. A dim segment shows unused capacity. Gray with a
+    // Top-down BGRA icon. A dim segment shows unused capacity. Gray with a
     // white cross indicates loss of telemetry, distinct from an empty battery.
     pub fn pixels(self) -> [u32; 1024] {
         let mut pixels = [0; 1024];
@@ -89,7 +89,7 @@ impl Tray {
                 if !body && !(11..21).contains(&x) {
                     continue;
                 }
-                pixels[y * 32 + x] = if (8..24).contains(&x) && (4..25).contains(&y) {
+                pixels[(31 - y) * 32 + x] = if (8..24).contains(&x) && (4..25).contains(&y) {
                     if self.power == Power::Unknown
                         && (x.abs_diff(y) < 2 || (31 - x).abs_diff(y) < 2)
                     {
@@ -126,6 +126,14 @@ fn tray_transitions() {
     let message = combined.alert(Some(online)).unwrap();
     assert!(message.contains("battery") && message.contains("Countdown"));
     assert!(combined.alert(Some(combined)).is_none());
+    // CreateIcon takes rows from the top. Check the terminal and the
+    // direction in which a half-full battery fills.
+    let pixels = online.pixels();
+    assert_ne!(pixels[32 + 12], 0);
+    assert_eq!(pixels[32 + 6], 0);
+    assert_ne!(pixels[30 * 32 + 6], 0);
+    assert_eq!(pixels[24 * 32 + 12], pixels[32 + 12]);
+    assert_ne!(pixels[8 * 32 + 12], pixels[32 + 12]);
     assert_ne!(online.pixels(), outage.pixels());
     sample.battery_percent = Some(25.);
     let falling = Tray::new(&sample, false);

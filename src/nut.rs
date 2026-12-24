@@ -110,12 +110,16 @@ pub(super) async fn connect(nut: &Nut, secrets: &Secrets) -> Result<BufReader<Tc
     Ok(socket)
 }
 
-pub(super) async fn query(socket: &mut BufReader<TcpStream>, command: &str) -> Result<String> {
+pub(super) async fn exchange(socket: &mut BufReader<TcpStream>, command: &str) -> Result<String> {
     socket
         .get_mut()
         .write_all(format!("{command}\n").as_bytes())
         .await?;
-    let reply = line(socket).await?;
+    line(socket).await
+}
+
+pub(super) async fn query(socket: &mut BufReader<TcpStream>, command: &str) -> Result<String> {
+    let reply = exchange(socket, command).await?;
     match reply.as_str() {
         "ERR ACCESS-DENIED" => {
             bail!("NUT access denied. Check credentials, permissions and the NAS allowlist.")

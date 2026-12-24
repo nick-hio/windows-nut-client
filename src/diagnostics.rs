@@ -35,13 +35,32 @@ fn tail(dir: &Path, secrets: &Secrets) -> std::io::Result<Vec<String>> {
         .take(250)
         .map(|line| {
             let mut safe = line.to_owned();
-            for key in ["WNC_ADMIN_TOKEN", "NUT_PASSWORD", "NUT_USERNAME"] {
+            for key in ["WNC_ADMIN_TOKEN", "NUT_PASSWORD"] {
                 let value = secrets.get(key);
                 if !value.is_empty() {
                     safe = safe.replace(value, "•••");
                 }
             }
-            safe
+            let user = secrets.get("NUT_USERNAME");
+            if user.is_empty() || !safe.contains(user) {
+                return safe;
+            }
+            // Match whole names, including names with spaces. A user named
+            // "monitor" must not obscure words such as "monitoring".
+            let mut out = String::new();
+            let mut from = 0;
+            for (start, _) in safe.match_indices(user) {
+                let end = start + user.len();
+                if !safe[..start].ends_with(char::is_alphanumeric)
+                    && !safe[end..].starts_with(char::is_alphanumeric)
+                {
+                    out.push_str(&safe[from..start]);
+                    out.push_str("•••");
+                    from = end;
+                }
+            }
+            out.push_str(&safe[from..]);
+            out
         })
         .collect())
 }
@@ -99,7 +118,7 @@ fn bounded_log_and_allowlisted_report() {
     std::fs::write(
         dir.path().join("monitor.log"),
         format!(
-            "{}\nmonitor {} {}\n",
+            "{}\nmonitor {} {} monitoring (monitor)\n",
             "line\n".repeat(300),
             secrets.get("NUT_PASSWORD"),
             secrets.get("WNC_ADMIN_TOKEN")
@@ -108,7 +127,7 @@ fn bounded_log_and_allowlisted_report() {
     .unwrap();
     let lines = tail(dir.path(), &secrets).unwrap();
     assert_eq!(lines.len(), 250);
-    assert_eq!(lines[0], "••• ••• •••");
+    assert_eq!(lines[0], "••• ••• ••• monitoring (•••)");
     let config = crate::config::parse(include_str!("../config.example.yaml"), &secrets).unwrap();
     let mut live = Live::default();
     live.error = Some("sensitive message".into());

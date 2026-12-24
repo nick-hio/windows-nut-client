@@ -45,9 +45,20 @@ async fn session(n: &Nut, secrets: &Secrets, dir: &Path, live: &Mutex<Live>) -> 
             _ = login.0.fill_buf() => anyhow::bail!("Secondary connection closed"),
             _ = sleep(Duration::from_secs(15)) => {}
         }
-        let reply = timeout(TIMEOUT, nut::query(&mut login.0, &format!("GET {count}")))
-            .await
-            .map_err(|_| anyhow::anyhow!("Secondary heartbeat timed out"))??;
+        let reply = timeout(
+            TIMEOUT,
+            nut::exchange(&mut login.0, &format!("GET {count}")),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("Secondary heartbeat timed out"))??;
+        // upsd can reject NUMLOGINS while the driver is offline. Its
+        // response still proves this authenticated connection is alive.
+        if matches!(
+            reply.as_str(),
+            "ERR DATA-STALE" | "ERR DRIVER-NOT-CONNECTED"
+        ) {
+            continue;
+        }
         ensure!(
             reply
                 .strip_prefix(&format!("{count} "))
@@ -133,11 +144,18 @@ async fn reconnect_and_release() {
             let mut command = String::new();
             socket.read_line(&mut command).await.unwrap();
             assert_eq!(command, "GET NUMLOGINS ups\n");
-            socket
-                .get_mut()
-                .write_all(b"NUMLOGINS ups 2\n")
-                .await
-                .unwrap();
+            let reply = if attempt == 1 {
+                "ERR DRIVER-NOT-CONNECTED\n"
+            } else {
+                "NUMLOGINS ups 2\n"
+            };
+            socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            // The next heartbeat proves the first reply was consumed.
+            // Closing with unread bytes can reset TCP on Windows, hiding
+            // LOGOUT from the test peer even though the login was released.
+            command.clear();
+            socket.read_line(&mut command).await.unwrap();
+            assert_eq!(command, "GET NUMLOGINS ups\n");
             tx.send_replace(true);
             command.clear();
             socket.read_line(&mut command).await.unwrap();
