@@ -121,6 +121,9 @@ pub(super) async fn exchange(socket: &mut BufReader<TcpStream>, command: &str) -
 pub(super) async fn query(socket: &mut BufReader<TcpStream>, command: &str) -> Result<String> {
     let reply = exchange(socket, command).await?;
     match reply.as_str() {
+        "ERR ACCESS-DENIED" if command.starts_with("LOGIN ") => {
+            bail!("Secondary login refused. Check credentials and upsmon secondary permissions.")
+        }
         "ERR ACCESS-DENIED" => {
             bail!("NUT access denied. Check credentials, permissions and the NAS allowlist.")
         }
@@ -303,6 +306,31 @@ mod tests {
                 .unwrap()
                 .contains("secret-id")
         );
+    }
+
+    #[tokio::test]
+    async fn login_denial_identifies_secondary_permissions() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = BufReader::new(
+            TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap(),
+        );
+        let (mut server, _) = listener.accept().await.unwrap();
+        server
+            .write_all(b"ERR ACCESS-DENIED\nERR ACCESS-DENIED\n")
+            .await
+            .unwrap();
+        let login = query(&mut client, "LOGIN ups")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(login.contains("upsmon secondary"));
+        let list = query(&mut client, "LIST UPS")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!list.contains("upsmon secondary"));
     }
 
     #[tokio::test]

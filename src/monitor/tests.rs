@@ -2539,3 +2539,59 @@ async fn accepted_shutdown_cannot_shorten_the_delay_after_suspend() {
     }
     assert_eq!(attempts, [60, 65, 75, 240]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn emergency_after_a_gap_does_not_transfer_an_extension() {
+    use Power::*;
+    let dir = tempfile::tempdir().unwrap();
+    for (gap, urgent) in [(OnBattery, LowBattery), (Unknown, ForcedShutdown)] {
+        for (charge, deadline) in [(90., 70), (10., 120)] {
+            let mut config = example();
+            config.shutdown.dry_run = false;
+            let live = Mutex::new(Live::default());
+            let mut rule = Rule::default();
+            let mut attempts = Vec::new();
+            for t in (0..=deadline).step_by(5) {
+                let (power, battery_percent, runtime_seconds) = match t {
+                    0 => (OnBattery, Some(10.), None),
+                    5 => (gap, None, None),
+                    10 => (urgent, Some(charge), Some(90.)),
+                    _ => (OnBattery, Some(charge), Some(90.)),
+                };
+                let reading = Ok(Sample {
+                    power,
+                    battery_percent,
+                    runtime_seconds,
+                    ..Default::default()
+                });
+                rule.apply(
+                    &config,
+                    dir.path(),
+                    &live,
+                    reading,
+                    SystemTime::now(),
+                    || async {
+                        attempts.push(t);
+                        Err("rejected".into())
+                    },
+                )
+                .await;
+                if t == 0 {
+                    let mut state = live.lock().unwrap();
+                    let id = state.controls(&config).unwrap().id;
+                    assert!(state.choose(&config, id, Choice::Extend));
+                }
+                if t == 15 {
+                    let state = live.lock().unwrap();
+                    assert_eq!(
+                        state.decision.remaining_seconds,
+                        Some((deadline - t) as f64)
+                    );
+                    assert_eq!(state.controls(&config).unwrap().extended, deadline == 120);
+                }
+                tokio::time::advance(Duration::from_secs(5)).await;
+            }
+            assert_eq!(attempts, [10, deadline]);
+        }
+    }
+}

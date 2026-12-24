@@ -912,16 +912,9 @@ impl Rule {
         {
             tx.send_if_modified(std::mem::take);
         }
-        // A missing reading cannot authorize an expedited action later.
-        // Keep only an extension while the same threshold timer survives.
-        if sample.power == Power::Unknown || decision.action == Action::AwaitingMetric {
-            if let Some(control) = &mut self.control {
-                control.shortcut = Shortcut::None;
-                control.id = Control::new(control.start).id;
-            }
-        } else if self.thresholds.continuous_since.is_none() {
-            // An emergency bypasses the delay but a rejected emergency
-            // does not revoke a still-qualifying ordinary retry.
+        // A gap ends the shared countdown and invalidates both controls.
+        // Only the individual threshold timers can resume their extensions.
+        if self.thresholds.continuous_since.is_none() {
             self.control = None;
         }
         state.control = self.control;
