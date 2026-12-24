@@ -72,7 +72,9 @@ Sign out and select **Forgot password?**. In PowerShell on the monitor PC, run `
 
 WNC remembers the first startup even if you leave the password unset. Changing, adding or removing `WNC_ADMIN_TOKEN` later has no effect. Once initialized, you can remove the initial value from your environment and `.env`. It cannot be used as a bearer token. Sessions expire after 12 hours or a restart.
 
-Back up `config.yaml.auth.sqlite3` with your settings. WNC encrypts the salted Argon2id verifier with Windows DPAPI on this PC. Restrict file permissions because other users on this PC can decrypt the verifier if they can read the file. The backup only works on the same Windows installation. If WNC cannot read the verifier, monitoring continues with dashboard access locked. Use the recovery steps above to set a new password. Upgrades import an existing `.password` file before considering any old setup token. If you never set a password, the old token in `.env` becomes your initial password. If an older version created a password after you initialized WNC without one, use recovery to resolve the conflict.
+Back up `config.yaml.auth.sqlite3` with your settings. WNC encrypts the salted Argon2id verifier with Windows DPAPI on this PC. Restrict file permissions because other users on this PC can decrypt the verifier if they can read the file. The backup only works on the same Windows installation.
+
+Upgrades import an existing `.password` file before considering any old setup token. If you never set a password, the old token in `.env` becomes your initial password. If an older version sets or changes a password after a downgrade, the two records can conflict. WNC locks dashboard access on conflicting or unreadable credentials and keeps monitoring. Use the recovery steps above to set a new password.
 
 ## Set shutdown rules
 

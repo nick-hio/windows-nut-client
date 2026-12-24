@@ -72,14 +72,14 @@ pub fn check(path: &Path) -> Result<Auth> {
 
 fn read(path: &Path, flags: OpenFlags) -> Result<Auth> {
     let file = path.with_added_extension("auth.sqlite3");
+    let legacy = path.with_added_extension("password");
+    let legacy_hash = legacy
+        .try_exists()?
+        .then(|| validate(fs::read_to_string(legacy)?))
+        .transpose()?;
     if !file.try_exists()? {
-        let legacy = path.with_added_extension("password");
-        let hash = legacy
-            .try_exists()?
-            .then(|| validate(fs::read_to_string(legacy)?))
-            .transpose()?;
         return Ok(Auth {
-            hash,
+            hash: legacy_hash,
             ..Auth::default()
         });
     }
@@ -91,14 +91,15 @@ fn read(path: &Path, flags: OpenFlags) -> Result<Auth> {
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    // A manual downgrade may have created a password after initialization.
-    ensure!(
-        blob.is_some() || !path.with_added_extension("password").try_exists()?,
-        "Conflicting dashboard credentials. Use --reset-password."
-    );
     let hash = blob
         .map(|data| validate(String::from_utf8(protect(&data, false)?)?))
         .transpose()?;
+    // An older binary may have set or reset the password during a downgrade.
+    // Only an identical verifier is safe to treat as a migration leftover.
+    ensure!(
+        legacy_hash.is_none() || legacy_hash == hash,
+        "Conflicting dashboard credentials. Use --reset-password."
+    );
     Ok(Auth {
         hash,
         pinned,
@@ -208,6 +209,23 @@ mod tests {
         assert!(check(&path).is_err());
         publish(&path, prepare(&path, Some(&hash), false).unwrap(), true).unwrap();
         assert_eq!(load(&path, "", false).unwrap(), Some(hash));
+    }
+
+    #[test]
+    fn legacy_reset_must_not_reactivate_the_previous_database_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let legacy = path.with_added_extension("password");
+        let original = load(&path, "previous password", false).unwrap().unwrap();
+        // A leftover identical verifier is harmless after a migration.
+        fs::write(&legacy, &original).unwrap();
+        assert_eq!(load(&path, "", false).unwrap(), Some(original));
+        let changed = crate::auth::hash_password("reset by older version").unwrap();
+        fs::write(&legacy, &changed).unwrap();
+        assert!(check(&path).is_err());
+        let auth = Auth::load(&path, "ignored seed", false);
+        assert!(auth.locked && auth.hash.is_none() && !auth.passwordless());
+        assert_eq!(fs::read_to_string(legacy).unwrap(), changed);
     }
 
     #[test]

@@ -64,7 +64,7 @@ function Copy-MonitorSettings {
     }
     $suffix = if (!$ReadyEvent -and !(Test-Path -LiteralPath "$FromConfig.auth.sqlite3")) { 'password' } else { 'auth.sqlite3' }
     if ($suffix -eq 'auth.sqlite3' -and (Test-Path -LiteralPath "$FromConfig.password")) {
-        throw 'Both legacy and current password files exist. Resolve dashboard access before switching.'
+        throw 'Both legacy and current password files exist. Use --reset-password and complete recovery before switching.'
     }
     Copy-Item -LiteralPath "$FromConfig.$suffix" -Destination (Join-Path $dir "config.yaml.$suffix") -Force
     [IO.File]::WriteAllLines((Join-Path $dir '.env'), [string[]]@($lines))
@@ -143,9 +143,14 @@ try {
     $signal = 'Global\WNC-Ready-Install-' + [guid]::NewGuid().ToString('N')
     $monitor = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $signal)
     if ($ReadyEvent) {
-        if (!$ready.Set() -or !$desktop.WaitForExit(60000)) {
-            [void]$ready.Reset()
-            throw 'Desktop monitor stayed open. Check UPS power and saved settings, then try again.'
+        if (!$ready.Set()) { throw 'Cannot request desktop approval.' }
+        if (!$desktop.WaitForExit(60000)) {
+            if ($ready.WaitOne(0)) {
+                [void]$ready.Reset()
+                throw 'Desktop monitor stayed open. Check UPS power and saved settings, then try again.'
+            }
+            # Approval arrived at the timeout boundary. Allow shutdown to finish.
+            if (!$desktop.WaitForExit(10000)) { throw 'Desktop approved the switch but did not exit. Verify monitoring before retrying.' }
         }
         # Only the desktop's final power and settings check clears the event.
         if ($ready.WaitOne(0)) { throw 'Desktop exited without approving the service switch.' }
@@ -153,7 +158,11 @@ try {
     $service.Start([string[]]@($signal))
     $started = $true
     $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
-    Set-Service -Name $name -StartupType Automatic
+    try {
+        Set-Service -Name $name -StartupType Automatic
+    } catch {
+        throw "Service started but automatic startup failed. Set $name to Automatic in Windows Services."
+    }
     if (!$monitor.WaitOne(30000)) {
         throw 'Service readiness unconfirmed. Check monitor.log, UPS readings, secondary registration and the service environment.'
     }
