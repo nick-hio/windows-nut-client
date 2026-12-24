@@ -23,10 +23,30 @@ $exe = Join-Path $dir 'wnc.exe'
 if ((Get-Service -Name $name -ErrorAction SilentlyContinue) -or (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) { throw "$name already exists" }
 if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "Missing executable: $Binary" }
 
-if ($FromConfig) {
-    foreach ($source in $FromConfig,"$FromConfig.auth.sqlite3") {
-        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing monitor file: $source" }
+function Copy-MonitorSettings {
+    # Never install desktop hooks as SYSTEM, or carry over the password seed.
+    Copy-Item -LiteralPath $FromConfig -Destination (Join-Path $dir 'config.yaml') -Force
+    $suffix = if (!$ReadyEvent -and !(Test-Path -LiteralPath "$FromConfig.auth.sqlite3")) { 'password' } else { 'auth.sqlite3' }
+    Copy-Item -LiteralPath "$FromConfig.$suffix" -Destination (Join-Path $dir "config.yaml.$suffix") -Force
+    $folders = @((Split-Path -Parent $Binary), (Split-Path -Parent $FromConfig)) | Select-Object -Unique
+    $lines = foreach ($folder in $folders) {
+        $file = Join-Path $folder '.env'
+        if (Test-Path -LiteralPath $file) {
+            [IO.File]::ReadAllLines($file) | Where-Object { $_ -match '^\s*(WNC_HOST|NUT_USERNAME|NUT_PASSWORD)\s*=' }
+        }
     }
+    [IO.File]::WriteAllLines((Join-Path $dir '.env'), [string[]]@($lines))
+    # Validate without personal environment overrides, as the service will run.
+    $check = [Diagnostics.ProcessStartInfo]::new($exe, '--check')
+    $check.UseShellExecute = $false
+    foreach ($key in 'NUT_USERNAME','NUT_PASSWORD','WNC_ADMIN_TOKEN','WNC_HOST','WNC_PORT') {
+        $check.EnvironmentVariables.Remove($key)
+        $value = [Environment]::GetEnvironmentVariable($key, 'Machine')
+        if ($value) { $check.EnvironmentVariables[$key] = $value }
+    }
+    $process = [Diagnostics.Process]::Start($check)
+    $process.WaitForExit()
+    if ($process.ExitCode) { throw 'Cannot load service settings. Check NUT credentials in .env.' }
 }
 if ($ReadyEvent) {
     $desktop = Get-Process -Id $DesktopProcess
@@ -55,6 +75,7 @@ try {
     & "$env:SystemRoot\System32\icacls.exe" $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
     if ($LASTEXITCODE) { throw 'Cannot protect monitor directory' }
     Copy-Item -LiteralPath $Binary -Destination $exe
+    if ($FromConfig) { Copy-MonitorSettings }
     if (!$PSBoundParameters.ContainsKey('Port')) {
         $serviceArgs = '--service'
     } else {
@@ -67,25 +88,9 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot configure recovery on service errors' }
     if ($ReadyEvent) {
         if (!$ready.Set() -or !$desktop.WaitForExit(15000)) { throw 'Desktop monitor did not exit' }
-    }
-    if ($FromConfig) {
-        # The desktop has released its lock. Never install user-writable hooks
-        # as SYSTEM or copy the initial dashboard password from .env.
+        # Capture changes saved while UAC or service registration was pending.
         $lock = [IO.File]::Open("$FromConfig.lock", 'OpenOrCreate', 'ReadWrite', 'None')
-        try {
-            Copy-Item -LiteralPath $FromConfig -Destination (Join-Path $dir 'config.yaml')
-            Copy-Item -LiteralPath "$FromConfig.auth.sqlite3" -Destination (Join-Path $dir 'config.yaml.auth.sqlite3')
-            $files = @((Split-Path -Parent $Binary), (Split-Path -Parent $FromConfig)) | Select-Object -Unique
-            $lines = foreach ($folder in $files) {
-                $file = Join-Path $folder '.env'
-                if (Test-Path -LiteralPath $file) {
-                    [IO.File]::ReadAllLines($file) | Where-Object { $_ -match '^\s*(WNC_HOST|NUT_USERNAME|NUT_PASSWORD)\s*=' }
-                }
-            }
-            if ($lines) { [IO.File]::WriteAllLines((Join-Path $dir '.env'), [string[]]$lines) }
-        } finally { $lock.Dispose() }
-        & $exe --check
-        if ($LASTEXITCODE) { throw 'Cannot load service settings. Check NUT credentials in .env.' }
+        try { Copy-MonitorSettings } finally { $lock.Dispose() }
     }
     Start-Service -Name $name
     # Inspect the service PID. Never send a credential to a port under test.
@@ -96,7 +101,7 @@ try {
         if (!$instance.ProcessId) { continue }
         $socket = Get-NetTCPConnection -OwningProcess $instance.ProcessId -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($socket) {
-            $message = "Started $name on $($socket.LocalAddress) port $($socket.LocalPort)."
+            $message = "Started $name on $($socket.LocalAddress) port $($socket.LocalPort).`nWithout a dashboard password, any local user can control shutdown."
             Write-Host $message
             if ($ShowResult) {
                 Add-Type -AssemblyName System.Windows.Forms

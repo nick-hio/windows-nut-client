@@ -1044,6 +1044,7 @@ dialog .actions {
   font-size: 15px;
   padding: 0 10px;
 }
+#reconnect,
 #login {
   width: min(410px, 94vw);
   margin: 15vh auto;
@@ -1062,6 +1063,7 @@ dialog .actions {
 }
 #passwordForm input,
 #login input,
+#reconnect button,
 #login button {
   width: 100%;
   margin-top: 8px;

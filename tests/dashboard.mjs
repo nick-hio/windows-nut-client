@@ -529,6 +529,24 @@ test("passwordless startup opens the dashboard and allows one password setup", a
   assert.equal(ui.logout.hidden, false);
 });
 
+test("passwordless reconnect preserves pending changes without a sign-in form", async () => {
+  const app = dashboard(true);
+  app.replies.push(dry);
+  await new Promise(resolve => setImmediate(resolve));
+  app.replies.push(config);
+  await app.ui.settings.onclick();
+  app.ui.ups.value = "pending";
+  app.ui.connectionForm.oninput();
+  await app.poll();
+  assert.equal(app.ui.reconnect.hidden, false);
+  assert.equal(app.ui.login.hidden, true);
+  app.replies.push(dry);
+  await app.ui.retry.onclick();
+  assert.equal(app.ui.reconnect.hidden, true);
+  assert.equal(app.ui.dashboard.hidden, false);
+  assert.equal(app.ui.ups.value, "pending");
+});
+
 test("password recovery counts Unicode characters consistently", async () => {
   const {ui,replies} = dashboard();
   await new Promise(resolve => setImmediate(resolve));

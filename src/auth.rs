@@ -42,22 +42,49 @@ pub fn reset(path: &Path) -> Result<()> {
 #[derive(Default)]
 pub struct Auth {
     hash: Option<String>,
+    locked: bool,
     sessions: VecDeque<(String, Instant)>,
     next: Option<Instant>,
 }
 
 impl Auth {
     pub fn check(path: &Path) -> Result<()> {
-        storage::read(path)?;
-        Ok(())
+        storage::check(path)
     }
-    pub fn load(path: &Path, seed: &str) -> Result<Self> {
-        Ok(Self {
-            hash: storage::initialize(path, seed)?,
-            ..Self::default()
-        })
+    pub fn load(path: &Path, seed: &str, updating: bool) -> Self {
+        match storage::initialize(path, seed, updating) {
+            Ok(hash) => Self {
+                hash,
+                ..Self::default()
+            },
+            Err(_) => {
+                crate::log::record(
+                    path.parent().unwrap(),
+                    "Cannot read dashboard credentials. Monitoring continues. Use --reset-password to restore access.",
+                );
+                Self {
+                    locked: true,
+                    ..Self::default()
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    pub fn finish_migration(&self, path: &Path) {
+        if let Some(hash) = &self.hash
+            && !path.with_added_extension("auth.sqlite3").exists()
+            && storage::save(path, hash).is_err()
+        {
+            crate::log::record(
+                path.parent().unwrap(),
+                "Password migration deferred until restart",
+            );
+        }
     }
     pub fn passwordless(&self) -> bool {
+        !self.locked && self.hash.is_none()
+    }
+    pub fn local_only(&self) -> bool {
         self.hash.is_none()
     }
     pub fn valid(&self, value: &str) -> bool {
@@ -121,10 +148,10 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
     let old = server.auth.hash.clone();
     if let Some(headers) = &setup {
         server.authorize(headers)?;
-        if old.is_some() || input.code.is_some() {
+        if !server.auth.passwordless() || input.code.is_some() {
             return Err(invalid());
         }
-    } else if old.is_none() && input.code.is_none() && input.password.is_none() {
+    } else if server.auth.passwordless() && input.code.is_none() && input.password.is_none() {
         return issue(&mut server.auth);
     }
     let password = input.password.ok_or_else(invalid)?;
@@ -184,6 +211,7 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         }
         storage::save(&server.path, &hash).map_err(failure)?;
         server.auth.hash = Some(hash);
+        server.auth.locked = false;
         server.auth.sessions.clear();
     }
     server.auth.next = None;

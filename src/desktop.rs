@@ -2,6 +2,7 @@
 //! thread. A missing shell (including session zero) must never stop polling.
 use crate::tray::Tray;
 use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
     ptr::{null, null_mut},
     sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
@@ -27,7 +28,7 @@ const OPEN: usize = 100;
 const EXIT: usize = 101;
 const UNATTENDED: usize = 102;
 thread_local! {
-    static INSTALL: std::cell::RefCell<Option<crate::ready::Ready>> = const { std::cell::RefCell::new(None) };
+    static INSTALL: std::cell::RefCell<Option<(crate::ready::Ready, OwnedHandle)>> = const { std::cell::RefCell::new(None) };
 }
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 static ADDRESS: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
@@ -222,15 +223,16 @@ fn run() -> bool {
 // the elevated installer has secured the destination and registered the service.
 fn install(window: HWND) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
-    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-
-    let binary = std::env::current_exe()?;
-    let script = binary.with_file_name("windows").join("InstallMonitor.ps1");
+    use std::os::windows::ffi::OsStrExt;
     ensure!(
-        std::fs::read_to_string(&script).is_ok_and(|s| s.replace("\r\n", "\n")
-            == include_str!("../windows/InstallMonitor.ps1").replace("\r\n", "\n")),
-        "Extract the matching WNC release, including windows\\InstallMonitor.ps1."
+        INSTALL.with_borrow(Option::is_none),
+        "Installation already in progress."
     );
+    let binary: Vec<_> = std::env::current_exe()?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
     let address = ADDRESS.get().context("Wait for the dashboard to start.")?;
     let server = SERVER
         .get()
@@ -241,46 +243,81 @@ fn install(window: HWND) -> anyhow::Result<()> {
         ensure!(!server.updates.busy, "Wait for the update to finish.");
         server.path.clone()
     };
-    let event = crate::ready::Ready::create()?;
+    let event = crate::ready::Ready::for_installer()?;
     let args = format!(
-        r#"-NoProfile -ExecutionPolicy Bypass -File "{}" -Binary "{}" -FromConfig "{}" -Port {} -DesktopProcess {} -ReadyEvent {} -ShowResult"#,
-        script.display(),
-        binary.display(),
+        r#"--install-service {} --config "{}" --port {} --ready-event {}"#,
+        std::process::id(),
         config.display(),
         address.port(),
-        std::process::id(),
         event.name
     );
     let args: Vec<_> = args.encode_utf16().chain([0]).collect();
-    let mut system = [0; 32768];
-    // SAFETY: the system directory buffer is writable, and both command
-    // strings stay NUL-terminated and live throughout ShellExecuteW.
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        hwnd: window,
+        lpVerb: w!("runas"),
+        lpFile: binary.as_ptr(),
+        lpParameters: args.as_ptr(),
+        nShow: SW_HIDE,
+        ..Default::default()
+    };
+    // SAFETY: both strings are NUL-terminated and live throughout the call.
+    // SEE_MASK_NOCLOSEPROCESS transfers the child handle to us.
     unsafe {
-        let len = GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) as usize;
         ensure!(
-            len > 0 && len < system.len(),
-            "Cannot locate Windows PowerShell."
-        );
-        let shell: Vec<_> = system[..len]
-            .iter()
-            .copied()
-            .chain(r"\WindowsPowerShell\v1.0\powershell.exe".encode_utf16())
-            .chain([0])
-            .collect();
-        ensure!(
-            ShellExecuteW(
-                window,
-                w!("runas"),
-                shell.as_ptr(),
-                args.as_ptr(),
-                null(),
-                SW_SHOWNORMAL
-            ) as usize
-                > 32,
+            ShellExecuteExW(&mut info) != 0 && !info.hProcess.is_null(),
             "Installation cancelled or unavailable. Desktop monitoring continues."
         );
+        INSTALL.set(Some((event, OwnedHandle::from_raw_handle(info.hProcess))));
     }
-    INSTALL.set(Some(event));
+    Ok(())
+}
+
+fn installer_ready() -> bool {
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+    INSTALL.with_borrow_mut(|pending| {
+        let Some((event, child)) = pending else {
+            return false;
+        };
+        if event.signalled() {
+            return true;
+        }
+        // SAFETY: the handle remains owned during this nonblocking wait.
+        if unsafe { WaitForSingleObject(child.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+            *pending = None;
+        }
+        false
+    })
+}
+
+// Run the installer compiled into this release. The in-app updater replaces
+// only the executable. No script or command text comes from the caller.
+pub fn run_installer(args: &crate::Args, pid: u32) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut system = [0; 32768];
+    // SAFETY: the system directory buffer is writable for its full length.
+    let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+    ensure!(
+        len > 0 && len < system.len(),
+        "Cannot locate Windows PowerShell."
+    );
+    let shell = std::path::PathBuf::from(std::ffi::OsString::from_wide(&system[..len]))
+        .join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let status = std::process::Command::new(shell)
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "& ([scriptblock]::Create($env:WNC_INSTALL_SCRIPT)) -Binary $env:WNC_BINARY -FromConfig $env:WNC_CONFIG -Port $env:WNC_INSTALL_PORT -DesktopProcess $env:WNC_DESKTOP -ReadyEvent $env:WNC_EVENT -ShowResult:($env:WNC_SHOW -eq 'true')"])
+        .env("WNC_INSTALL_SCRIPT", include_str!("../windows/InstallMonitor.ps1"))
+        .env("WNC_BINARY", std::env::current_exe()?)
+        .env("WNC_CONFIG", args.config.as_ref().unwrap())
+        .env("WNC_INSTALL_PORT", args.port.unwrap().to_string())
+        .env("WNC_DESKTOP", pid.to_string())
+        .env("WNC_EVENT", args.ready_event.as_ref().unwrap())
+        .env("WNC_SHOW", (!args.no_window).to_string())
+        .status()?;
+    ensure!(status.success(), "Service installation failed");
     Ok(())
 }
 
@@ -384,9 +421,7 @@ unsafe extern "system" fn window_proc(
     unsafe {
         match message {
             WM_TIMER if wp == 1 => {
-                if INSTALL
-                    .with_borrow(|event| event.as_ref().is_some_and(crate::ready::Ready::signalled))
-                {
+                if installer_ready() {
                     DestroyWindow(window);
                 } else {
                     refresh(window);

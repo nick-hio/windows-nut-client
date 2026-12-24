@@ -35,6 +35,43 @@ impl Ready {
         let handle = owned(unsafe { CreateEventW(std::ptr::null(), 1, 0, wide(&name).as_ptr()) })?;
         Ok(Self { name, handle })
     }
+    #[cfg(not(feature = "test-recorder"))]
+    pub fn for_installer() -> Result<Self> {
+        use windows_sys::Win32::{
+            Foundation::LocalFree,
+            Security::{Authorization::*, SECURITY_ATTRIBUTES},
+        };
+        let mut descriptor = std::ptr::null_mut();
+        // The UAC prompt may use a different admin account. Only the owner
+        // needs full access. Administrators only need EVENT_MODIFY_STATE.
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce)?;
+        let name = format!("Local\\WNC-Install-{:032x}", u128::from_le_bytes(nonce));
+        unsafe {
+            // SAFETY: the descriptor is allocated by Windows and remains live
+            // until CreateEventW has copied it into the new kernel object.
+            ensure!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    windows_sys::core::w!("D:(A;;GA;;;OW)(A;;0x2;;;BA)"),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    std::ptr::null_mut()
+                ) != 0,
+                "Cannot secure installer event"
+            );
+            let attrs = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let handle = owned(CreateEventW(&attrs, 1, 0, wide(&name).as_ptr()));
+            LocalFree(descriptor);
+            Ok(Self {
+                name,
+                handle: handle?,
+            })
+        }
+    }
     pub fn signalled(&self) -> bool {
         // SAFETY: self keeps the event alive for the nonblocking wait.
         unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
@@ -61,4 +98,16 @@ fn readiness_is_specific_to_one_launch() {
     assert!(!first.signalled());
     Ready::signal(&first.name).unwrap();
     assert!(first.signalled() && !other.signalled());
+}
+
+#[cfg(not(feature = "test-recorder"))]
+#[test]
+fn installer_can_signal_with_only_modify_access() {
+    let event = Ready::for_installer().unwrap();
+    assert!(!event.signalled());
+    // SAFETY: the name is NUL terminated and both handles stay live.
+    let installer =
+        owned(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide(&event.name).as_ptr()) }).unwrap();
+    assert_ne!(unsafe { SetEvent(installer.as_raw_handle()) }, 0);
+    assert!(event.signalled());
 }

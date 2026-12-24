@@ -229,10 +229,12 @@ async function refresh() {
     if (modal) $(modal).close();
     $("passwordDialog").close();
     $("dashboard").hidden = true;
-    $("login").hidden = false;
-    $("error").textContent = $("logout").hidden
-      ? "Disconnected. Reload to reconnect."
-      : "Disconnected. Check the monitor and sign in again.";
+    if ($("logout").hidden) {
+      $("reconnect").hidden = false;
+    } else {
+      $("login").hidden = false;
+      $("error").textContent = "Disconnected. Check the monitor and sign in again.";
+    }
   }
 }
 $("login").onsubmit = async (event) => {
@@ -265,7 +267,7 @@ async function signIn(passwordless) {
       if (current !== session) return;
     } while (request !== statusRequest);
     $("error").textContent = "";
-    $("login").hidden = true;
+    $("login").hidden = $("reconnect").hidden = true;
     $("token").value = "";
     $("dashboard").hidden = false;
     show(data, requestedAt);
@@ -273,6 +275,10 @@ async function signIn(passwordless) {
     if (modal) $(modal).showModal();
   } catch (error) {
     if (current === session) {
+      if (passwordless) {
+        $("reconnect").hidden = false;
+        return;
+      }
       $("login").hidden = false;
       $("error").textContent = error.message;
     }
@@ -294,14 +300,23 @@ function loginMode(reset) {
   $("error").textContent = "";
 }
 loginMode(false);
-api("login").then((passwordless) => {
-  if (session) return;
-  if (passwordless) return signIn(true);
-  $("login").hidden = false;
-}).catch(() => {
-  $("login").hidden = false;
-  $("error").textContent = "Cannot reach the monitor. Reload to try again.";
-});
+async function connect() {
+  const current = session;
+  $("retry").disabled = true;
+  try {
+    const passwordless = await api("login");
+    if (current !== session) return;
+    if (passwordless) return await signIn(true);
+    $("reconnect").hidden = true;
+    $("login").hidden = false;
+  } catch {
+    if (current === session) $("reconnect").hidden = false;
+  } finally {
+    $("retry").disabled = false;
+  }
+}
+$("retry").onclick = connect;
+connect();
 
 $("setPassword").onclick = () => {
   $("passwordError").textContent = "";

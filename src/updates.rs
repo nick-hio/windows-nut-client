@@ -439,7 +439,7 @@ fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Re
     ensure!(crate::config::read(path)? == raw, "Configuration changed");
     let fresh = crate::config::Secrets::load(dir)?;
     ensure!(
-        fresh == *secrets,
+        fresh.same_runtime_settings(secrets),
         "Environment changed. Check .env and restart before installing."
     );
     crate::config::parse(raw, &fresh)?;
@@ -462,6 +462,8 @@ fn changed_environment_cancels_the_update() {
     let token = "a".repeat(64);
     std::fs::write(&env, format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=127.0.0.1")).unwrap();
     let secrets = crate::config::Secrets::load(dir.path()).unwrap();
+    verify_inputs(&path, &raw, &secrets).unwrap();
+    std::fs::write(&env, "WNC_HOST=127.0.0.1").unwrap();
     verify_inputs(&path, &raw, &secrets).unwrap();
     std::fs::write(
         &env,

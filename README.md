@@ -16,7 +16,7 @@ Choose **one** way to run the monitor on each PC.
 
 Use the Windows service to monitor the UPS before sign-in and after sign-out. It can start and keep running on battery. It has no desktop window or tray icon.
 
-To switch from the desktop app, save your changes and connect to mains power. Select **Run unattended** in the Windows controller and approve the administrator prompt. Keep the matching `windows` folder beside `wnc.exe`. The desktop monitor closes during the switch. Reload the dashboard and verify fresh readings. Leave the desktop copy closed.
+To switch from the desktop app, save your changes and connect to mains power. Select **Run unattended** in the Windows controller and approve the administrator prompt. The desktop monitor closes during the switch. Reload the dashboard and verify fresh readings. Leave the desktop copy closed.
 
 WNC copies the saved YAML, dashboard password state, active port, and NUT credentials and host from your `.env` files. Personal environment variables do not follow you to the service. Put required NUT credentials in `.env` before switching. History and hooks stay in the original folder. Review any hooks before installing them as SYSTEM.
 
@@ -40,7 +40,7 @@ Closing a browser tab leaves the monitor running. Signing out of Windows stops a
 
 ## Connect to your UPS
 
-On first launch, the monitor creates `config.yaml` beside the running executable. The dashboard opens without a password by default. **Any local user can manage the monitor until you set a password.** On a shared PC, supply `WNC_ADMIN_TOKEN` before the first launch. For the Windows service, use a system variable or migrate a password from the desktop app.
+On first launch, the monitor creates `config.yaml` beside the running executable. The dashboard opens without a password by default. **Any local user can manage the monitor until you set a password.** On a shared PC, set a password in a private desktop installation before switching to the service. Avoid system-wide password variables because other users can read them.
 
 If NUT requires a login, add `NUT_USERNAME` and `NUT_PASSWORD` to `.env` and restart the monitor. Use a trusted network or tunnel. NUT credentials travel in plain text.
 
@@ -70,7 +70,7 @@ Sign out and select **Forgot password?**. In PowerShell on the monitor PC, run `
 
 WNC remembers the first startup even if you leave the password unset. Changing, adding or removing `WNC_ADMIN_TOKEN` later has no effect. Once initialized, you can remove the initial value from your environment and `.env`. It cannot be used as a bearer token. Sessions expire after 12 hours or a restart.
 
-Back up `config.yaml.auth.sqlite3` with your settings. WNC encrypts the salted Argon2id verifier with Windows DPAPI on this PC. Keep the file private. The service and desktop can use the same verifier on this machine. Upgrades import an existing `.password` file before considering any old setup token. If you never set a password, the old token in `.env` becomes your initial password.
+Back up `config.yaml.auth.sqlite3` with your settings. WNC encrypts the salted Argon2id verifier with Windows DPAPI on this PC. Keep the file private. The backup only works on the same Windows installation. If WNC cannot read the verifier, monitoring continues with dashboard access locked. Use the recovery steps above to set a new password. Upgrades import an existing `.password` file before considering any old setup token. If you never set a password, the old token in `.env` becomes your initial password.
 
 ## Set shutdown rules
 
@@ -191,14 +191,14 @@ Run this example from the executable folder. Create the configuration folder fir
 ### Troubleshooting
 
 - **Dashboard unavailable at startup** — Monitoring and shutdown continue. Without `WNC_PORT`, the monitor retries every three seconds. With `WNC_PORT`, check `monitor.log` for the fallback port. Verify the port owner before entering credentials. The power API also needs this port.
-- **Dashboard disconnected** — Sign in again in the same tab to resume edits. Reloading discards unsaved changes.
+- **Dashboard disconnected** — Select **Reconnect** or sign in again in the same tab to resume edits. Reloading discards unsaved changes.
 - **Startup or shutdown errors** — Check `monitor.log` beside the YAML file. At 1 MiB, it rotates to `monitor.log.old`. A stalled disk can cause missed entries.
 
 ### Windows service
 
 Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Restart-Service WindowsNUTMonitor` as administrator. To remove the service, stop it and run `sc.exe delete WindowsNUTMonitor`. Keep the installation directory until you have a private backup.
 
-**Migrating a scheduled task** · While on mains power, stop the old task, back up its entire directory privately and unregister it. Move the old directory aside. Run the installer, stop the service, restore your YAML, `.env` and matching `.auth.sqlite3` into the protected directory and run `.\wnc.exe --check`. Start the service and verify fresh readings. Never run both monitors together.
+**Migrating a scheduled task** · While on mains power, stop the old task, back up its entire directory privately and unregister it. Move the old directory aside. Run the installer with `-FromConfig "C:\path\to\backup\config.yaml"` to import the saved YAML, NUT credentials and matching `.auth.sqlite3` or legacy `.password` before startup. If neither password file exists, first open the backup with the desktop app, set a password and select **Run unattended**. Verify fresh readings. Never run both monitors together.
 
 ### In-app updates
 

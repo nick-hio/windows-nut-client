@@ -26,8 +26,8 @@ try {
     $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
     Remove-Item Env:WNC_ADMIN_TOKEN
     for ($i=0; $i -lt 100 -and !(Test-Path "$config.auth.sqlite3"); $i++) { Start-Sleep -Milliseconds 100 }
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1 -Binary "{0}" -Port {1} -FromConfig "{2}" -DesktopProcess {3} -ReadyEvent {4}' -f $binary,$port,$config,$desktop.Id,$eventName
-    $installer = Start-Process powershell.exe -ArgumentList $arguments -PassThru -NoNewWindow
+    $arguments = '--install-service {0} --config "{1}" --port {2} --ready-event {3} --no-window' -f $desktop.Id,$config,$port,$eventName
+    $installer = Start-Process $binary -ArgumentList $arguments -PassThru -NoNewWindow
     if (!$event.WaitOne(60000)) { throw 'Service installer did not request desktop exit' }
     $desktop.Kill()
     $desktop.WaitForExit()

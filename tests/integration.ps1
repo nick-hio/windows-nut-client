@@ -326,6 +326,21 @@ try {
     $client.WaitForExit()
     Start-Client
     Expect-Http login 200 @{} $setup
+
+    # An unreadable credential store must not stop polling or open access.
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    [IO.File]::WriteAllText("$openDir/config.yaml.auth.sqlite3", 'damaged')
+    Start-Client
+    Expect-Http power 200
+    Expect-Http login 401 @{} @{}
+    Expect-Http status 401
+    $code = & $exe --record-shutdown --reset-password
+    Expect-Http login 200 @{} @{code=$code;password='recovered-password'}
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    Start-Client
+    Expect-Http login 200 @{} @{password='recovered-password'}
 } finally {
     $env:WNC_ADMIN_TOKEN = $inheritedToken
     $listener.Stop()

@@ -49,6 +49,9 @@ struct Args {
     #[cfg(all(windows, not(feature = "test-recorder")))]
     #[arg(long, hide=true, exclusive=true, value_parser=["sleep","hibernate"])]
     suspend_helper: Option<String>,
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    #[arg(long, hide = true, requires_all = ["config", "port", "ready_event"])]
+    install_service: Option<u32>,
     /// YAML file (default: config.yaml beside this executable)
     #[arg(long)]
     config: Option<PathBuf>,
@@ -539,6 +542,10 @@ fn main() -> Result<()> {
     if let Some(mode) = &args.suspend_helper {
         return suspend::run(mode == "hibernate");
     }
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    if let Some(pid) = args.install_service {
+        return desktop::run_installer(&args, pid);
+    }
     #[cfg(windows)]
     if let Some(staged) = &args.finish_update {
         let result = updates::finish(&args, staged);
@@ -656,8 +663,12 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         println!("Configuration valid");
         return Ok(());
     }
-    let auth = auth::Auth::load(path, secrets.get("WNC_ADMIN_TOKEN"))?;
-    if auth.passwordless() && !host.is_loopback() {
+    #[cfg(windows)]
+    let updating = args.ready_event.is_some();
+    #[cfg(not(windows))]
+    let updating = false;
+    let auth = auth::Auth::load(path, secrets.get("WNC_ADMIN_TOKEN"), updating);
+    if auth.local_only() && !host.is_loopback() {
         log::record(
             dir,
             "Using loopback until a dashboard password is set. Restart to apply WNC_HOST.",
@@ -694,6 +705,8 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             for _ in 0..300 {
                 let polled = monitor.lock().await.live.lock().unwrap().has_polled();
                 if polled && ready::Ready::signal(&name).is_ok() {
+                    let server = monitor.lock().await;
+                    server.auth.finish_migration(&server.path);
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;

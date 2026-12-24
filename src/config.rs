@@ -129,6 +129,13 @@ impl Secrets {
         Ok(Self(values))
     }
 
+    pub fn same_runtime_settings(&self, other: &Self) -> bool {
+        self.0
+            .keys()
+            .chain(other.0.keys())
+            .all(|key| key == "WNC_ADMIN_TOKEN" || self.0.get(key) == other.0.get(key))
+    }
+
     pub fn get(&self, key: &str) -> &str {
         self.0.get(key).map(String::as_str).unwrap_or_default()
     }

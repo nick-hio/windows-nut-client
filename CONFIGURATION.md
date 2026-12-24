@@ -10,7 +10,7 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 | --- | --- |
 | `WNC_HOST` | IP address, default `127.0.0.1`. Use `0.0.0.0` for all IPv4 interfaces. Without a password, WNC restricts the listener (including the power API) to loopback. Restart after setting a password to apply a network address. |
 | `WNC_PORT` | TCP port, default `8080`. If explicitly configured and busy, WNC chooses an available port and logs it. An explicit `--port` overrides the variable and pins the port. Without the variable WNC retries the requested port. Use `0` for OS selection. |
-| `WNC_ADMIN_TOKEN` | Optional initial dashboard password. WNC ignores an empty inherited value. Only the first monitor startup reads it for login. A passwordless start also records initialization. Later changes require [password recovery](README.md#change-or-recover-a-password). |
+| `WNC_ADMIN_TOKEN` | Optional initial dashboard password. Use a strong, unique value. WNC ignores an empty inherited value. Only the first monitor startup reads it for login. A passwordless start also records initialization. Later changes require [password recovery](README.md#change-or-recover-a-password). |
 | `NUT_USERNAME`, `NUT_PASSWORD` | Required only for authenticated NUT connections. |
 
 **HTTP is unencrypted.** Keep the loopback default unless you have a trusted network or encrypted tunnel. Restrict inbound access with the firewall. Use a literal IP in the URL. The public power API shares the same listener.
