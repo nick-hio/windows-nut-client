@@ -14,7 +14,6 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
-    time::Duration,
 };
 
 // Read only the end of this monitor's own log, even if rotation failed.
@@ -92,11 +91,7 @@ pub async fn read(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     drop(server);
     let read_secrets = secrets.clone();
     let logs = tokio::task::spawn_blocking(move || tail(&dir, &read_secrets));
-    let versions =
-        tokio::time::timeout(Duration::from_secs(4), nut::versions(&config.nut, &secrets))
-            .await
-            .ok()
-            .and_then(Result::ok);
+    let versions = nut::versions(&config.nut, &secrets).await.ok();
     let lines = logs.await.ok().and_then(Result::ok);
     let server = app.lock().await;
     if server.config.nut != config.nut {

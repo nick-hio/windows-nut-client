@@ -160,13 +160,19 @@ pub async fn discover(nut: &Nut, secrets: &Secrets) -> Result<BTreeMap<String, S
 }
 
 pub async fn versions(nut: &Nut, secrets: &Secrets) -> Result<[Option<String>; 2]> {
-    let mut socket = connect(nut, secrets).await?;
+    use tokio::time::{Duration, Instant, timeout_at};
+    // One budget for the whole exchange. Keep replies received before a stall.
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut socket = timeout_at(deadline, connect(nut, secrets)).await??;
     let mut values = [None, None];
     for (index, command) in [(0, "VER"), (1, "NETVER"), (1, "PROTVER")] {
         if values[index].is_some() {
             continue;
         }
-        if let Ok(reply) = query(&mut socket, command).await
+        let Ok(reply) = timeout_at(deadline, query(&mut socket, command)).await else {
+            break;
+        };
+        if let Ok(reply) = reply
             && !reply.starts_with("ERR ")
             && !reply.is_empty()
         {
@@ -331,6 +337,28 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(!list.contains("upsmon secondary"));
+    }
+
+    #[tokio::test]
+    async fn stalled_protocol_query_keeps_the_server_version() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let nut = Nut {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            ups: "ups".into(),
+            authenticate: false,
+            secondary: false,
+        };
+        let client = tokio::spawn(async move { versions(&nut, &Secrets::test()).await });
+        let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+        assert_eq!(line(&mut socket).await.unwrap(), "VER");
+        socket.get_mut().write_all(b"upsd 2.8.4\n").await.unwrap();
+        assert_eq!(line(&mut socket).await.unwrap(), "NETVER");
+        tokio::time::pause();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), client)
+            .await
+            .expect("version lookup exceeded its budget");
+        assert_eq!(result.unwrap().unwrap(), [Some("upsd 2.8.4".into()), None]);
     }
 
     #[tokio::test]
