@@ -16,7 +16,7 @@ Choose **one** way to run the monitor on each PC.
 
 Use the Windows service to monitor the UPS before sign-in and after sign-out. It can start and keep running on battery. It has no desktop window or tray icon.
 
-To switch from the desktop app, save your changes and connect to mains power. Select **Run unattended** in the Windows controller and approve the administrator prompt. The desktop monitor closes during the switch. Reload the dashboard and verify fresh readings. Leave the desktop copy closed.
+To switch from the desktop app, save your changes and connect to mains power. Select **Run unattended** in the Windows controller and approve the administrator prompt. Live monitoring requires a fresh online UPS reading and no pending power action at the start and end of the switch. The desktop monitor closes during the switch. If installation fails after it closes, verify the service is stopped before reopening the desktop app. Reload the dashboard and verify fresh readings. Leave the desktop copy closed.
 
 WNC copies the saved YAML, dashboard password state, active port, and NUT credentials and host from your `.env` files. Personal environment variables do not follow you to the service. Put required NUT credentials in `.env` before switching. History and hooks stay in the original folder. Review any hooks before installing them as SYSTEM.
 
@@ -70,7 +70,7 @@ Sign out and select **Forgot password?**. In PowerShell on the monitor PC, run `
 
 WNC remembers the first startup even if you leave the password unset. Changing, adding or removing `WNC_ADMIN_TOKEN` later has no effect. Once initialized, you can remove the initial value from your environment and `.env`. It cannot be used as a bearer token. Sessions expire after 12 hours or a restart.
 
-Back up `config.yaml.auth.sqlite3` with your settings. WNC encrypts the salted Argon2id verifier with Windows DPAPI on this PC. Keep the file private. The backup only works on the same Windows installation. If WNC cannot read the verifier, monitoring continues with dashboard access locked. Use the recovery steps above to set a new password. Upgrades import an existing `.password` file before considering any old setup token. If you never set a password, the old token in `.env` becomes your initial password.
+Back up `config.yaml.auth.sqlite3` with your settings. WNC encrypts the salted Argon2id verifier with Windows DPAPI on this PC. Restrict file permissions because other users on this PC can decrypt the verifier if they can read the file. The backup only works on the same Windows installation. If WNC cannot read the verifier, monitoring continues with dashboard access locked. Use the recovery steps above to set a new password. Upgrades import an existing `.password` file before considering any old setup token. If you never set a password, the old token in `.env` becomes your initial password.
 
 ## Set shutdown rules
 

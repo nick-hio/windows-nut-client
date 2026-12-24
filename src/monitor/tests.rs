@@ -2776,3 +2776,22 @@ async fn rejected_suspend_preserves_failures_across_a_short_pause() {
         );
     }
 }
+
+#[test]
+fn service_handoff_requires_idle_mains_for_live_monitoring() {
+    use crate::updates::safe_to_install;
+    let mut config = example();
+    let mut live = Live::default();
+    assert!(safe_to_install(&live, &config));
+    config.shutdown.dry_run = false;
+    assert!(!safe_to_install(&live, &config));
+    live.checked = Some(SystemTime::now());
+    live.observed = Some(Instant::now());
+    live.sample.power = Power::Online;
+    assert!(safe_to_install(&live, &config));
+    live.sample.power = Power::OnBattery;
+    assert!(!safe_to_install(&live, &config));
+    live.decision.action = Action::Pending;
+    config.shutdown.dry_run = true;
+    assert!(!safe_to_install(&live, &config));
+}

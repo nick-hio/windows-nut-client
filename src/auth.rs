@@ -69,11 +69,11 @@ impl Auth {
             }
         }
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub fn finish_migration(&self, path: &Path) {
-        if let Some(hash) = &self.hash
+        if !self.locked
             && !path.with_added_extension("auth.sqlite3").exists()
-            && storage::save(path, hash).is_err()
+            && storage::write(path, self.hash.as_deref(), false).is_err()
         {
             crate::log::record(
                 path.parent().unwrap(),
@@ -209,7 +209,7 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         if reset.try_exists().map_err(failure)? {
             fs::remove_file(reset).map_err(failure)?;
         }
-        storage::save(&server.path, &hash).map_err(failure)?;
+        storage::write(&server.path, Some(&hash), true).map_err(failure)?;
         server.auth.hash = Some(hash);
         server.auth.locked = false;
         server.auth.sessions.clear();

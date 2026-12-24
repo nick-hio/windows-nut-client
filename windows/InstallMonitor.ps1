@@ -23,6 +23,9 @@ $exe = Join-Path $dir 'wnc.exe'
 if ((Get-Service -Name $name -ErrorAction SilentlyContinue) -or (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) { throw "$name already exists" }
 if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "Missing executable: $Binary" }
 
+$Binary = (Resolve-Path -LiteralPath $Binary).ProviderPath
+if ($FromConfig) { $FromConfig = (Resolve-Path -LiteralPath $FromConfig).ProviderPath }
+
 function Copy-MonitorSettings {
     # Never install desktop hooks as SYSTEM, or carry over the password seed.
     Copy-Item -LiteralPath $FromConfig -Destination (Join-Path $dir 'config.yaml') -Force
@@ -87,7 +90,10 @@ try {
     & "$env:SystemRoot\System32\sc.exe" failureflag $name 1
     if ($LASTEXITCODE) { throw 'Cannot configure recovery on service errors' }
     if ($ReadyEvent) {
-        if (!$ready.Set() -or !$desktop.WaitForExit(15000)) { throw 'Desktop monitor did not exit' }
+        if (!$ready.Set() -or !$desktop.WaitForExit(15000)) {
+            [void]$ready.Reset()
+            throw 'Desktop monitor stayed open. Check UPS power and try again.'
+        }
         # Capture changes saved while UAC or service registration was pending.
         $lock = [IO.File]::Open("$FromConfig.lock", 'OpenOrCreate', 'ReadWrite', 'None')
         try { Copy-MonitorSettings } finally { $lock.Dispose() }

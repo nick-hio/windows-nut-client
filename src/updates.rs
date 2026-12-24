@@ -181,6 +181,16 @@ fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
     state.current(config).power == Power::Online && state.decision(config).action == Action::Idle
 }
 
+// An unconfigured dry-run monitor can move to the service before the first
+// UPS connection. Never interrupt a known outage or a live power action.
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+pub(crate) fn safe_to_install(state: &crate::Live, config: &crate::Config) -> bool {
+    safe_to_restart(state, config)
+        || (config.shutdown.dry_run
+            && state.current(config).power == Power::Unknown
+            && state.decision(config).action == Action::Idle)
+}
+
 fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: bool) {
     server.updates.busy = true;
     server.updates.message = if install {

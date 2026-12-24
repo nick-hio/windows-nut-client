@@ -27,8 +27,13 @@ const TRAY: u32 = WM_APP + 1;
 const OPEN: usize = 100;
 const EXIT: usize = 101;
 const UNATTENDED: usize = 102;
+struct Installation {
+    event: crate::ready::Ready,
+    child: OwnedHandle,
+    cancelled: bool,
+}
 thread_local! {
-    static INSTALL: std::cell::RefCell<Option<(crate::ready::Ready, OwnedHandle)>> = const { std::cell::RefCell::new(None) };
+    static INSTALL: std::cell::RefCell<Option<Installation>> = const { std::cell::RefCell::new(None) };
 }
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 static ADDRESS: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
@@ -238,12 +243,19 @@ fn install(window: HWND) -> anyhow::Result<()> {
         .get()
         .and_then(|weak| weak.upgrade())
         .context("Monitor unavailable.")?;
+    let event = crate::ready::Ready::for_installer()?;
     let config = {
-        let server = server.try_lock().context("Monitor busy. Try again.")?;
+        let mut server = server.try_lock().context("Monitor busy. Try again.")?;
         ensure!(!server.updates.busy, "Wait for the update to finish.");
+        ensure!(
+            crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config),
+            "Wait for a fresh online UPS reading and no pending power action."
+        );
+        // Manual and scheduled updates use the same reservation. Release
+        // it on cancelled elevation or when the installer exits early.
+        server.updates.busy = true;
         server.path.clone()
     };
-    let event = crate::ready::Ready::for_installer()?;
     let args = format!(
         r#"--install-service {} --config "{}" --port {} --ready-event {}"#,
         std::process::id(),
@@ -265,11 +277,15 @@ fn install(window: HWND) -> anyhow::Result<()> {
     // SAFETY: both strings are NUL-terminated and live throughout the call.
     // SEE_MASK_NOCLOSEPROCESS transfers the child handle to us.
     unsafe {
-        ensure!(
-            ShellExecuteExW(&mut info) != 0 && !info.hProcess.is_null(),
-            "Installation cancelled or unavailable. Desktop monitoring continues."
-        );
-        INSTALL.set(Some((event, OwnedHandle::from_raw_handle(info.hProcess))));
+        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
+            server.blocking_lock().updates.busy = false;
+            anyhow::bail!("Installation cancelled or unavailable. Desktop monitoring continues.");
+        }
+        INSTALL.set(Some(Installation {
+            event,
+            child: OwnedHandle::from_raw_handle(info.hProcess),
+            cancelled: false,
+        }));
     }
     Ok(())
 }
@@ -277,15 +293,26 @@ fn install(window: HWND) -> anyhow::Result<()> {
 fn installer_ready() -> bool {
     use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
     INSTALL.with_borrow_mut(|pending| {
-        let Some((event, child)) = pending else {
+        let Some(install) = pending else { return false };
+        let Some(server) = SERVER.get().and_then(|weak| weak.upgrade()) else {
             return false;
         };
-        if event.signalled() {
-            return true;
-        }
+        let Ok(mut server) = server.try_lock() else {
+            return false;
+        };
         // SAFETY: the handle remains owned during this nonblocking wait.
-        if unsafe { WaitForSingleObject(child.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+        if unsafe { WaitForSingleObject(install.child.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+            server.updates.busy = false;
             *pending = None;
+        } else if !install.cancelled && install.event.signalled() {
+            if crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config) {
+                return true;
+            }
+            install.cancelled = true;
+            crate::log::record(
+                server.path.parent().unwrap(),
+                "Service switch cancelled. Waiting for mains power and an idle shutdown policy.",
+            );
         }
         false
     })

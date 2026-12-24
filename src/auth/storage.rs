@@ -92,22 +92,21 @@ fn read(path: &Path, flags: OpenFlags) -> Result<Option<String>> {
 pub fn initialize(path: &Path, seed: &str, updating: bool) -> Result<Option<String>> {
     let mut hash = read(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     if !path.with_added_extension("auth.sqlite3").try_exists()? {
-        if hash.is_some() && updating {
-            // An older binary may be restored and reset this password. Leave
-            // the legacy file authoritative until this candidate is ready.
-            return Ok(hash);
-        }
         if hash.is_none() && !seed.is_empty() {
             hash = Some(super::hash_password(seed)?);
         }
-        write(path, hash.as_deref(), false)?;
+        // A restored older binary can still create or change a password.
+        // Publish no database (even a NULL row) before update readiness.
+        if !updating {
+            write(path, hash.as_deref(), false)?;
+        }
     }
     Ok(hash)
 }
 
 // This dedicated database contains exactly one row. Replace it atomically
 // on an authorized reset, even if DPAPI cannot read the previous verifier.
-fn write(path: &Path, hash: Option<&str>, replace: bool) -> Result<()> {
+pub(super) fn write(path: &Path, hash: Option<&str>, replace: bool) -> Result<()> {
     let file = path.with_added_extension("auth.sqlite3");
     let blob = hash.map(|h| protect(h.as_bytes(), true)).transpose()?;
     let temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
@@ -135,10 +134,6 @@ fn write(path: &Path, hash: Option<&str>, replace: bool) -> Result<()> {
         }
     }
     Ok(())
-}
-
-pub fn save(path: &Path, hash: &str) -> Result<()> {
-    write(path, Some(hash), true)
 }
 
 #[cfg(test)]
@@ -171,11 +166,38 @@ mod tests {
         assert!(!String::from_utf8_lossy(&bytes).contains(&first));
         assert_eq!(initialize(&path, "changed", false).unwrap().unwrap(), first);
         let replacement = crate::auth::hash_password("new password").unwrap();
-        save(&path, &replacement).unwrap();
+        write(&path, Some(&replacement), true).unwrap();
         assert_eq!(
             initialize(&path, seed, false).unwrap().unwrap(),
             replacement
         );
+    }
+
+    #[test]
+    fn rollback_allows_the_legacy_monitor_to_set_its_first_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let db = path.with_added_extension("auth.sqlite3");
+        let seed = "initial setup token";
+        let candidate = crate::auth::Auth::load(&path, seed, true);
+        assert!(!candidate.passwordless());
+        assert!(!db.exists());
+        let hash = crate::auth::hash_password("chosen after rollback").unwrap();
+        fs::write(path.with_added_extension("password"), &hash).unwrap();
+        let retry = crate::auth::Auth::load(&path, seed, true);
+        retry.finish_migration(&path);
+        assert_eq!(initialize(&path, seed, false).unwrap(), Some(hash));
+    }
+
+    #[test]
+    fn passwordless_update_records_initialization_on_readiness() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let candidate = crate::auth::Auth::load(&path, "", true);
+        assert!(candidate.passwordless());
+        assert!(!path.with_added_extension("auth.sqlite3").exists());
+        candidate.finish_migration(&path);
+        assert_eq!(initialize(&path, "late seed", false).unwrap(), None);
     }
 
     #[test]
