@@ -576,6 +576,17 @@ impl Live {
             })
     }
 
+    fn dispatch_level(&self, config: &Config, request: Request) -> Option<Urgency> {
+        if !self.still_qualifies(config, request.level) {
+            return None;
+        }
+        // A fresh emergency independently authorizes shutdown even if
+        // the original request expired during the before-shutdown hook.
+        let level = self.qualifying?.level;
+        (level > Urgency::Normal || fresh(request.acquired, request.observed, config))
+            .then_some(level)
+    }
+
     pub fn current(&self, config: &Config) -> Sample {
         if self.fresh(config) {
             self.sample.clone()
@@ -769,10 +780,10 @@ async fn attempt<F: Future<Output = CommandResult>>(
     request: Request,
     send: impl FnOnce(Urgency) -> F,
 ) -> Option<(Urgency, CommandResult)> {
-    if !live.lock().unwrap().fresh(config) || !fresh(request.acquired, request.observed, config) {
-        return None;
-    }
-    let hooks = live.lock().unwrap().hooks.clone();
+    let (mut level, hooks) = {
+        let state = live.lock().unwrap();
+        (state.dispatch_level(config, request)?, state.hooks.clone())
+    };
     if hooks.has(Event::BeforeShutdown) {
         if timeout(
             Duration::from_secs(2),
@@ -783,14 +794,8 @@ async fn attempt<F: Future<Output = CommandResult>>(
         {
             log::record(dir, "Before-shutdown hooks timed out");
         }
-        let state = live.lock().unwrap();
-        if !state.still_qualifies(config, request.level)
-            || !fresh(request.acquired, request.observed, config)
-        {
-            return None;
-        }
+        level = live.lock().unwrap().dispatch_level(config, request)?;
     }
-    let level = request.level;
     if level == Urgency::Suspend {
         let mut state = live.lock().unwrap();
         if state.current(config).power != Power::OnBattery {
@@ -858,7 +863,6 @@ impl Rule {
             // The helper can still reject this request. Let the normal
             // continuity rules expire outage history and ordinary timers.
             watch.paused_at = Some(now);
-            self.missed_poll = false;
         }
     }
 
@@ -883,8 +887,7 @@ impl Rule {
         // Contact loss has its own timer based on the last confirmed outage.
         let continuity = Duration::from_secs(60.max(3 * (config.poll_seconds + 8)));
         // A failed poll can finish on wake before the suspend helper.
-        // Never count failures on opposite sides of a monitoring pause
-        // together, even on sleeps shorter than the continuity limit.
+        // Defer the loss deadline until we know whether sleep succeeded.
         self.check_resume(&mut state, config, now, wake_time);
         // A successful suspend can restart the loss interval more recently
         // than the last poll. It never refreshes the telemetry itself.
@@ -1060,6 +1063,7 @@ impl Rule {
                             // An accepted request explains the gap. Preserve
                             // newer battery readings and post-gap failures.
                             self.last_battery = self.last_battery.max(Some(pause));
+                            self.missed_poll &= state.observed.is_some_and(|at| at >= pause);
                             state.resume = None;
                         } else {
                             self.last_battery = Some(Instant::now());

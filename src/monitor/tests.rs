@@ -2646,3 +2646,133 @@ async fn overlapping_metrics_keep_independent_extensions_after_another_gap() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn expired_run_now_during_hook_preserves_only_a_fresh_emergency() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.on_battery_seconds = Some(0);
+    std::fs::write(
+        dir.path().join("hooks.yaml"),
+        format!(
+            "- event: before_shutdown\n  program: '{}'\n  args: ['--list']",
+            std::env::current_exe().unwrap().display()
+        ),
+    )
+    .unwrap();
+    for (urgent, after, gap_ms, expected) in [
+        (
+            Power::ForcedShutdown,
+            Err("offline".into()),
+            8200,
+            Some(Urgency::ForcedShutdown),
+        ),
+        (
+            Power::LowBattery,
+            Err("offline".into()),
+            8200,
+            Some(Urgency::LowBattery),
+        ),
+        (Power::ForcedShutdown, Err("offline".into()), 9200, None),
+        (
+            Power::ForcedShutdown,
+            sample(Power::Calibrating),
+            8200,
+            None,
+        ),
+    ] {
+        let mut rule = Rule::default();
+        let live = Mutex::new(Live {
+            hooks: Hooks::load(dir.path()).unwrap(),
+            ..Default::default()
+        });
+        let poll = |rule: &mut Rule, reading, running| {
+            rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                reading,
+                SystemTime::now(),
+                running,
+            )
+        };
+        assert!(poll(&mut rule, sample(Power::OnBattery), None).is_none());
+        {
+            let mut state = live.lock().unwrap();
+            let id = state.controls(&config).unwrap().id;
+            assert!(state.choose(&config, id, Choice::Now));
+            state.begin_poll();
+        }
+        let request = poll(&mut rule, sample(Power::OnBattery), None).unwrap();
+        let invoke = attempt(&config, dir.path(), &live, request, |_| async { Ok(()) });
+        tokio::pin!(invoke);
+        tokio::select! {
+            biased;
+            _ = &mut invoke => panic!("hook did not yield"),
+            _ = std::future::ready(()) => {}
+        }
+        // The original request expires at 9s and the emergency at 10s.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(poll(&mut rule, sample(urgent), Some(request.level)).is_none());
+        tokio::time::advance(Duration::from_millis(gap_ms)).await;
+        assert!(poll(&mut rule, after, Some(request.level)).is_none());
+        let result = invoke.await;
+        assert_eq!(result.as_ref().map(|r| r.0), expected);
+        if let Some((level, outcome)) = result {
+            assert!(
+                rule.finish(&config, dir.path(), &live, level, outcome)
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_suspend_preserves_failures_across_a_short_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.action = PowerAction::Sleep;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    config.shutdown.contact_loss_seconds = Some(10);
+    for accepted in [false, true] {
+        let mut rule = Rule::default();
+        let live = Mutex::new(Live::default());
+        let poll = |rule: &mut Rule, reading, running| {
+            rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                reading,
+                SystemTime::now(),
+                running,
+            )
+        };
+        let request = poll(&mut rule, sample(Power::OnBattery), None).unwrap();
+        let (level, outcome) = attempt(&config, dir.path(), &live, request, |_| async {
+            if accepted {
+                Ok(())
+            } else {
+                Err("rejected".into())
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(poll(&mut rule, Err("offline".into()), Some(level)).is_none());
+        tokio::time::advance(Duration::from_secs(10)).await;
+        rule.finish(&config, dir.path(), &live, level, outcome);
+        if accepted {
+            tokio::time::advance(Duration::from_secs(10)).await;
+            assert!(poll(&mut rule, Err("offline".into()), None).is_none());
+        }
+        assert_eq!(
+            poll(&mut rule, Err("offline".into()), None).unwrap().level,
+            Urgency::Normal
+        );
+    }
+}
