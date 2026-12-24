@@ -25,6 +25,10 @@ const TITLE: *const u16 = w!("Windows NUT Client");
 const TRAY: u32 = WM_APP + 1;
 const OPEN: usize = 100;
 const EXIT: usize = 101;
+const UNATTENDED: usize = 102;
+thread_local! {
+    static INSTALL: std::cell::RefCell<Option<crate::ready::Ready>> = const { std::cell::RefCell::new(None) };
+}
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 static ADDRESS: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
 static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
@@ -131,7 +135,7 @@ fn run() -> bool {
         let mut rect = windows_sys::Win32::Foundation::RECT {
             left: 0,
             top: 0,
-            right: 300,
+            right: 456,
             bottom: 84,
         };
         AdjustWindowRect(&mut rect, style, 0);
@@ -154,7 +158,8 @@ fn run() -> bool {
         }
         for (command, label, left, width, style) in [
             (OPEN, w!("&Open dashboard"), 20, 166, BS_DEFPUSHBUTTON),
-            (EXIT, w!("E&xit"), 198, 82, BS_PUSHBUTTON),
+            (UNATTENDED, w!("Run &unattended…"), 198, 144, BS_PUSHBUTTON),
+            (EXIT, w!("E&xit"), 354, 82, BS_PUSHBUTTON),
         ] {
             let button = CreateWindowExW(
                 0,
@@ -211,6 +216,72 @@ fn run() -> bool {
             }
         }
     }
+}
+
+// Only the native controller can request elevation. Keep monitoring until
+// the elevated installer has secured the destination and registered the service.
+fn install(window: HWND) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let binary = std::env::current_exe()?;
+    let script = binary.with_file_name("windows").join("InstallMonitor.ps1");
+    ensure!(
+        std::fs::read_to_string(&script).is_ok_and(|s| s.replace("\r\n", "\n")
+            == include_str!("../windows/InstallMonitor.ps1").replace("\r\n", "\n")),
+        "Extract the matching WNC release, including windows\\InstallMonitor.ps1."
+    );
+    let address = ADDRESS.get().context("Wait for the dashboard to start.")?;
+    let server = SERVER
+        .get()
+        .and_then(|weak| weak.upgrade())
+        .context("Monitor unavailable.")?;
+    let config = {
+        let server = server.try_lock().context("Monitor busy. Try again.")?;
+        ensure!(!server.updates.busy, "Wait for the update to finish.");
+        server.path.clone()
+    };
+    let event = crate::ready::Ready::create()?;
+    let args = format!(
+        r#"-NoProfile -ExecutionPolicy Bypass -File "{}" -Binary "{}" -FromConfig "{}" -Port {} -DesktopProcess {} -ReadyEvent {} -ShowResult"#,
+        script.display(),
+        binary.display(),
+        config.display(),
+        address.port(),
+        std::process::id(),
+        event.name
+    );
+    let args: Vec<_> = args.encode_utf16().chain([0]).collect();
+    let mut system = [0; 32768];
+    // SAFETY: the system directory buffer is writable, and both command
+    // strings stay NUL-terminated and live throughout ShellExecuteW.
+    unsafe {
+        let len = GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) as usize;
+        ensure!(
+            len > 0 && len < system.len(),
+            "Cannot locate Windows PowerShell."
+        );
+        let shell: Vec<_> = system[..len]
+            .iter()
+            .copied()
+            .chain(r"\WindowsPowerShell\v1.0\powershell.exe".encode_utf16())
+            .chain([0])
+            .collect();
+        ensure!(
+            ShellExecuteW(
+                window,
+                w!("runas"),
+                shell.as_ptr(),
+                args.as_ptr(),
+                null(),
+                SW_SHOWNORMAL
+            ) as usize
+                > 32,
+            "Installation cancelled or unavailable. Desktop monitoring continues."
+        );
+    }
+    INSTALL.set(Some(event));
+    Ok(())
 }
 
 fn refresh(window: HWND) {
@@ -312,7 +383,30 @@ unsafe extern "system" fn window_proc(
     // No pointers from message parameters are dereferenced.
     unsafe {
         match message {
-            WM_TIMER if wp == 1 => refresh(window),
+            WM_TIMER if wp == 1 => {
+                if INSTALL
+                    .with_borrow(|event| event.as_ref().is_some_and(crate::ready::Ready::signalled))
+                {
+                    DestroyWindow(window);
+                } else {
+                    refresh(window);
+                }
+            }
+            WM_COMMAND if wp == UNATTENDED => {
+                if MessageBoxW(
+                    window,
+                    w!(
+                        "Install WNC as an automatic SYSTEM service before sign-in?\n\nThis closes the desktop monitor and copies saved settings and dashboard access. History and hooks stay here. Use mains power during the switch."
+                    ),
+                    TITLE,
+                    MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+                ) == IDYES
+                    && let Err(error) = install(window)
+                {
+                    let message: Vec<_> = error.to_string().encode_utf16().chain([0]).collect();
+                    MessageBoxW(window, message.as_ptr(), TITLE, MB_ICONWARNING);
+                }
+            }
             WM_CLOSE if KEEP_RUNNING.load(Relaxed) => {
                 // Never hide the only way out if Explorer is unavailable.
                 if notify(window, NIM_MODIFY) || notify(window, NIM_ADD) {

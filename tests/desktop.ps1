@@ -12,7 +12,6 @@ public static class MonitorWindow {
 '@
 $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 $token = [guid]::NewGuid().ToString('N')
-$auth = @{Authorization="Bearer $token"}
 $original = $env:WNC_ADMIN_TOKEN
 $client = $null
 try {
@@ -35,6 +34,8 @@ try {
         }
         if ($i -eq 100) { throw 'Window or listener unavailable' }
         $base = $Matches[1]
+        $session = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body (@{password=$token} | ConvertTo-Json) -UseBasicParsing
+        $auth = @{Authorization="Bearer $($session.token)"}
         $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth -UseBasicParsing
         if (!$prefs.desktop -or !$prefs.config.shutdown.dry_run -or !$prefs.config.keep_running_on_close) { throw 'Unsafe defaults' }
         if (!$keep) {

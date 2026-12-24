@@ -116,7 +116,7 @@ impl Server {
         if headers
             .get(header::AUTHORIZATION)
             .and_then(|h| h.to_str().ok()?.strip_prefix("Bearer "))
-            .is_some_and(|v| self.auth.valid(v, self.secrets.get("WNC_ADMIN_TOKEN")))
+            .is_some_and(|v| self.auth.valid(v))
         {
             Ok(())
         } else {
@@ -505,7 +505,8 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
             asset!("jetbrains-mono-OFL.txt", "text/plain"),
         )
         .route("/api/logout", axum::routing::put(auth::logout))
-        .route("/api/login", get(auth::setup).put(auth::login))
+        .route("/api/login", get(auth::passwordless).put(auth::login))
+        .route("/api/password", axum::routing::put(auth::create))
         .route("/api/diagnostics", get(diagnostics::read))
         .route("/api/history", get(archive))
         .route("/api/update", axum::routing::put(updates::request))
@@ -610,7 +611,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         log::record(dir, "Created dry-run configuration");
     }
     let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-    let secrets = Arc::new(Secrets::load(dir, !args.check)?);
+    let secrets = Arc::new(Secrets::load(dir)?);
     let mut config = config::parse(&raw, &secrets)?;
     if config
         .shutdown
@@ -626,7 +627,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         config.shutdown.reason = None;
     }
     let config = Arc::new(config);
-    let host = match secrets.get("WNC_HOST") {
+    let mut host: std::net::IpAddr = match secrets.get("WNC_HOST") {
         "" => "127.0.0.1",
         ip => ip,
     }
@@ -650,10 +651,18 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             hooks::Hooks::default()
         }
     };
-    let auth = auth::Auth::load(path)?;
     if args.check {
+        auth::Auth::check(path)?;
         println!("Configuration valid");
         return Ok(());
+    }
+    let auth = auth::Auth::load(path, secrets.get("WNC_ADMIN_TOKEN"))?;
+    if auth.passwordless() && !host.is_loopback() {
+        log::record(
+            dir,
+            "Using loopback until a dashboard password is set. Restart to apply WNC_HOST.",
+        );
+        host = std::net::Ipv4Addr::LOCALHOST.into();
     }
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::set_keep_running(config.keep_running_on_close);

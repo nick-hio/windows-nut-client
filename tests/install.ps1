@@ -13,8 +13,29 @@ try {
 } finally {
     $probe.Stop()
 }
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1 -Port $port
-if ($LASTEXITCODE) { throw "Boot installer failed with exit code $LASTEXITCODE" }
+# Exercise the same handoff as the desktop without a UAC or dialog prompt.
+$binary = (Resolve-Path '.\target\release\wnc.exe').Path
+$config = Join-Path $env:RUNNER_TEMP 'desktop settings.yaml'
+$seed = [guid]::NewGuid().ToString('N')
+$eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
+$event = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
+$desktop = $null
+try {
+    @('nut: {host: 127.0.0.1, port: 1, ups: migrated}', 'shutdown: {dry_run: true}') | Set-Content -LiteralPath $config -Encoding ascii
+    $env:WNC_ADMIN_TOKEN = $seed
+    $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
+    Remove-Item Env:WNC_ADMIN_TOKEN
+    for ($i=0; $i -lt 100 -and !(Test-Path "$config.auth.sqlite3"); $i++) { Start-Sleep -Milliseconds 100 }
+    $arguments = '-NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1 -Binary "{0}" -Port {1} -FromConfig "{2}" -DesktopProcess {3} -ReadyEvent {4}' -f $binary,$port,$config,$desktop.Id,$eventName
+    $installer = Start-Process powershell.exe -ArgumentList $arguments -PassThru -NoNewWindow
+    if (!$event.WaitOne(60000)) { throw 'Service installer did not request desktop exit' }
+    $desktop.Kill()
+    $desktop.WaitForExit()
+    if (!$installer.WaitForExit(60000) -or $installer.ExitCode) { throw 'Service handoff failed' }
+} finally {
+    $event.Dispose()
+    if ($desktop -and !$desktop.HasExited) { $desktop.Kill(); $desktop.WaitForExit() }
+}
 $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 try {
     $service = Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'"
@@ -22,7 +43,7 @@ try {
     $key = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WindowsNUTMonitor'
     if (!$key.FailureActionsOnNonCrashFailures) { throw 'No startup failure recovery' }
     Restart-Service WindowsNUTMonitor
-    $tokenFile = Join-Path $dir '.env'
+    $tokenFile = Join-Path $dir 'config.yaml.auth.sqlite3'
     for ($i=0; $i -lt 30 -and !(Test-Path $tokenFile); $i++) { Start-Sleep 1 }
     foreach ($path in $dir,$tokenFile,(Join-Path $dir 'wnc.exe')) {
         $acl = Get-Acl -LiteralPath $path
@@ -33,13 +54,15 @@ try {
             }
         }
     }
-    $admin = (Get-Content -LiteralPath $tokenFile -Raw).Trim().Split('=')[1]
-    if ($admin.Length -ne 64) { throw 'Missing generated token' }
     $base = "http://127.0.0.1:$port"
     Start-Sleep 2
+    function New-Session {
+        (Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body (@{password=$seed} | ConvertTo-Json) -UseBasicParsing).token
+    }
+    $admin = New-Session
     $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
     $prefs = Invoke-RestMethod "$base/api/config" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
-    if ($prefs.desktop) { throw 'Unexpected interactive controller for SYSTEM task' }
+    if ($prefs.desktop -or $prefs.config.nut.ups -ne 'migrated') { throw 'Unexpected controller or lost settings' }
     if (!$status.dry_run -or $status.machines) { throw 'Unsafe defaults' }
     if ((Invoke-WebRequest $base -UseBasicParsing).Content -notmatch 'Windows NUT Client') { throw 'Missing dashboard' }
     # This candidate registers with SCM but never acknowledges the first
@@ -87,6 +110,7 @@ public class Unresponsive : ServiceBase {
         if (!$helper.WaitForExit(120000) -or $helper.ExitCode) { throw "Service update helper failed ($scenario)" }
         for ($i=0; $i -lt 100 -and (Test-Path $marker); $i++) { Start-Sleep -Milliseconds 100 }
         if ((Test-Path $marker) -or (Get-Service WindowsNUTMonitor).Status -ne 'Running') { throw 'Service failed to resume' }
+        $admin = New-Session
         $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
         if (!$status.dry_run) { throw 'Update changed shutdown policy' }
         if ($status.history.update -notcontains $gapStart) { throw 'Update gap timestamp lost' }

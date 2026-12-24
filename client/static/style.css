@@ -408,6 +408,7 @@ input {
   border: 0;
   justify-content: start;
 }
+#setPassword,
 .drop {
   margin-left: auto;
 }
@@ -583,6 +584,12 @@ nav button svg {
   padding: 23px;
   align-self: start;
   background: #fff;
+}
+#result:empty {
+  display: none;
+}
+#result:not(:empty) {
+  flex-basis: 100%;
 }
 .connection .actions {
   border-top: 1px solid var(--border);
@@ -1045,10 +1052,15 @@ dialog .actions {
 #login .logo {
   margin-left: 0;
 }
+#passwordDialog {
+  width: min(440px, 94vw);
+}
+#passwordForm label,
 #login label {
   display: block;
   margin: 20px 0;
 }
+#passwordForm input,
 #login input,
 #login button {
   width: 100%;

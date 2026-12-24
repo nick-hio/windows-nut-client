@@ -34,7 +34,7 @@ pub struct State {
     latest: Option<String>,
     rollback: Option<String>,
     supported: bool,
-    busy: bool,
+    pub busy: bool,
     pub restarting: bool,
     message: String,
     #[serde(skip)]
@@ -437,13 +437,13 @@ fn cannot_overwrite_an_uncommitted_gap() {
 fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Result<()> {
     let dir = path.parent().context("Missing configuration directory")?;
     ensure!(crate::config::read(path)? == raw, "Configuration changed");
-    let fresh = crate::config::Secrets::load(dir, false)?;
+    let fresh = crate::config::Secrets::load(dir)?;
     ensure!(
         fresh == *secrets,
         "Environment changed. Check .env and restart before installing."
     );
     crate::config::parse(raw, &fresh)?;
-    crate::auth::Auth::load(path)?;
+    crate::auth::Auth::check(path)?;
     crate::hooks::Hooks::load(dir)?;
     Ok(())
 }
@@ -461,7 +461,7 @@ fn changed_environment_cancels_the_update() {
     let env = dir.path().join(".env");
     let token = "a".repeat(64);
     std::fs::write(&env, format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=127.0.0.1")).unwrap();
-    let secrets = crate::config::Secrets::load(dir.path(), false).unwrap();
+    let secrets = crate::config::Secrets::load(dir.path()).unwrap();
     verify_inputs(&path, &raw, &secrets).unwrap();
     std::fs::write(
         &env,

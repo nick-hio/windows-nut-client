@@ -98,7 +98,7 @@ fn enabled() -> bool {
 pub struct Secrets(HashMap<String, String>);
 
 impl Secrets {
-    pub fn load(dir: &Path, initialize: bool) -> Result<Self> {
+    pub fn load(dir: &Path) -> Result<Self> {
         let file = dir.join(".env");
         let mut values = HashMap::new();
         let executable_env = env::current_exe()?.with_file_name(".env");
@@ -126,18 +126,6 @@ impl Secrets {
             )
             .then(|| (key, v.to_string_lossy().into_owned()))
         }));
-        if initialize && values.get("WNC_ADMIN_TOKEN").is_none_or(String::is_empty) {
-            let mut bytes = [0; 32];
-            getrandom::fill(&mut bytes)?;
-            let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            let mut out = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&file)?;
-            writeln!(out, "\nWNC_ADMIN_TOKEN={token}")?;
-            values.insert("WNC_ADMIN_TOKEN".into(), token);
-            crate::log::record(dir, "Created setup token");
-        }
         Ok(Self(values))
     }
 
@@ -221,11 +209,6 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
             .is_none_or(|s| (config.poll_seconds * 2..=604800).contains(&s)),
         "contact_loss_seconds must be null or between twice poll_seconds and 604800"
     );
-    let token = secrets.get("WNC_ADMIN_TOKEN");
-    ensure!(
-        token.len() >= 32 && token.bytes().all(|b| b.is_ascii_alphanumeric()),
-        "Set WNC_ADMIN_TOKEN to at least 32 alphanumeric characters"
-    );
     Ok(config)
 }
 
@@ -302,6 +285,6 @@ mod tests {
             assert!(parse(&minimal.replace("{}", &format!("{{{bad}}}")), &secrets).is_err());
         }
         secrets.0.remove("WNC_ADMIN_TOKEN");
-        assert!(parse(example, &secrets).is_err());
+        assert!(parse(example, &secrets).is_ok());
     }
 }

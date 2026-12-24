@@ -2,9 +2,20 @@
 [CmdletBinding()]
 param(
     [string]$Binary,
-    [ValidateRange(0, 65535)][int]$Port = 8080
+    [ValidateRange(0, 65535)][int]$Port = 8080,
+    [string]$FromConfig,
+    [int]$DesktopProcess,
+    [string]$ReadyEvent,
+    [switch]$ShowResult
 )
 $ErrorActionPreference = 'Stop'
+trap {
+    if ($ShowResult) {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][Windows.Forms.MessageBox]::Show("Installation failed. Check that monitoring is running. If the desktop closed, reopen WNC.`n`n$($_.Exception.Message)", 'Windows NUT Client')
+    }
+    break
+}
 if (!$Binary) { $Binary = Join-Path $PSScriptRoot '..\wnc.exe'; if (!(Test-Path -LiteralPath $Binary)) { $Binary = Join-Path $PSScriptRoot '..\target\release\wnc.exe' } }
 $name = 'WindowsNUTMonitor'
 $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
@@ -12,12 +23,22 @@ $exe = Join-Path $dir 'wnc.exe'
 if ((Get-Service -Name $name -ErrorAction SilentlyContinue) -or (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) { throw "$name already exists" }
 if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "Missing executable: $Binary" }
 
+if ($FromConfig) {
+    foreach ($source in $FromConfig,"$FromConfig.auth.sqlite3") {
+        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing monitor file: $source" }
+    }
+}
+if ($ReadyEvent) {
+    $desktop = Get-Process -Id $DesktopProcess
+    if ($desktop.Path -ne $Binary -or !$FromConfig) { throw 'Desktop monitor changed. Try again.' }
+    $ready = [Threading.EventWaitHandle]::OpenExisting($ReadyEvent, [Security.AccessControl.EventWaitHandleRights]::Modify)
+}
 if (!$PSBoundParameters.ContainsKey('Port') -and $env:WNC_PORT) {
     $Port = [int]$env:WNC_PORT
 }
 $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
 try {
-    if ($PSBoundParameters.ContainsKey('Port') -or !$env:WNC_PORT) {
+    if (!$ReadyEvent -and ($PSBoundParameters.ContainsKey('Port') -or !$env:WNC_PORT)) {
         $probe.ExclusiveAddressUse = $true
         $probe.Start()
     }
@@ -27,7 +48,7 @@ try {
     $probe.Stop()
 }
 
-# Use a fresh folder under Program Files. Protect it before the first token is written.
+# Use a fresh folder under Program Files. Protect it before writing any monitor files.
 New-Item -ItemType Directory -Path $dir | Out-Null
 $service = $null
 try {
@@ -44,6 +65,28 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot configure service recovery' }
     & "$env:SystemRoot\System32\sc.exe" failureflag $name 1
     if ($LASTEXITCODE) { throw 'Cannot configure recovery on service errors' }
+    if ($ReadyEvent) {
+        if (!$ready.Set() -or !$desktop.WaitForExit(15000)) { throw 'Desktop monitor did not exit' }
+    }
+    if ($FromConfig) {
+        # The desktop has released its lock. Never install user-writable hooks
+        # as SYSTEM or copy the initial dashboard password from .env.
+        $lock = [IO.File]::Open("$FromConfig.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+        try {
+            Copy-Item -LiteralPath $FromConfig -Destination (Join-Path $dir 'config.yaml')
+            Copy-Item -LiteralPath "$FromConfig.auth.sqlite3" -Destination (Join-Path $dir 'config.yaml.auth.sqlite3')
+            $files = @((Split-Path -Parent $Binary), (Split-Path -Parent $FromConfig)) | Select-Object -Unique
+            $lines = foreach ($folder in $files) {
+                $file = Join-Path $folder '.env'
+                if (Test-Path -LiteralPath $file) {
+                    [IO.File]::ReadAllLines($file) | Where-Object { $_ -match '^\s*(WNC_HOST|NUT_USERNAME|NUT_PASSWORD)\s*=' }
+                }
+            }
+            if ($lines) { [IO.File]::WriteAllLines((Join-Path $dir '.env'), [string[]]$lines) }
+        } finally { $lock.Dispose() }
+        & $exe --check
+        if ($LASTEXITCODE) { throw 'Cannot load service settings. Check NUT credentials in .env.' }
+    }
     Start-Service -Name $name
     # Inspect the service PID. Never send a credential to a port under test.
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -53,7 +96,12 @@ try {
         if (!$instance.ProcessId) { continue }
         $socket = Get-NetTCPConnection -OwningProcess $instance.ProcessId -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($socket) {
-            Write-Host "Started $name on $($socket.LocalAddress) port $($socket.LocalPort). Read $dir\.env as administrator unless using a system token."
+            $message = "Started $name on $($socket.LocalAddress) port $($socket.LocalPort)."
+            Write-Host $message
+            if ($ShowResult) {
+                Add-Type -AssemblyName System.Windows.Forms
+                [void][Windows.Forms.MessageBox]::Show("$message`nReload the dashboard to reconnect.", 'Windows NUT Client')
+            }
             return
         }
     } while ([DateTime]::UtcNow -lt $deadline)

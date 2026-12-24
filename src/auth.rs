@@ -1,5 +1,6 @@
-//! The bootstrap credential stops working once a password is set.
+//! Environment credentials are consumed only on first initialization.
 //! Recovery requires write access to the monitor's private directory.
+mod storage;
 use crate::{ApiError, Reply, Shared, config};
 use anyhow::Result;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
@@ -46,21 +47,20 @@ pub struct Auth {
 }
 
 impl Auth {
-    pub fn load(path: &Path) -> Result<Self> {
-        let file = path.with_added_extension("password");
-        let hash = file
-            .try_exists()?
-            .then(|| fs::read_to_string(file))
-            .transpose()?;
+    pub fn check(path: &Path) -> Result<()> {
+        storage::read(path)?;
+        Ok(())
+    }
+    pub fn load(path: &Path, seed: &str) -> Result<Self> {
         Ok(Self {
-            hash,
+            hash: storage::initialize(path, seed)?,
             ..Self::default()
         })
     }
-    pub fn valid(&self, value: &str, bootstrap: &str) -> bool {
-        if self.hash.is_none() && equal(value, bootstrap) {
-            return true;
-        }
+    pub fn passwordless(&self) -> bool {
+        self.hash.is_none()
+    }
+    pub fn valid(&self, value: &str) -> bool {
         self.sessions
             .iter()
             .any(|(token, at)| at.elapsed() < Duration::from_secs(43200) && equal(value, token))
@@ -73,12 +73,12 @@ fn equal(left: &str, right: &str) -> bool {
 
 #[derive(Deserialize)]
 pub struct Login {
-    password: String,
+    password: Option<String>,
     code: Option<String>,
 }
 
-pub async fn setup(State(app): State<Shared>) -> Json<bool> {
-    Json(app.lock().await.auth.hash.is_none())
+pub async fn passwordless(State(app): State<Shared>) -> Json<bool> {
+    Json(app.lock().await.auth.passwordless())
 }
 
 fn failure(_: impl std::fmt::Display) -> ApiError {
@@ -88,14 +88,46 @@ fn failure(_: impl std::fmt::Display) -> ApiError {
     )
 }
 
+fn hash_password(password: &str) -> Result<String> {
+    let mut salt = [0; 16];
+    getrandom::fill(&mut salt)?;
+    let salt = SaltString::encode_b64(&salt).map_err(|_| anyhow::anyhow!("Invalid salt"))?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|_| anyhow::anyhow!("Cannot hash password"))
+}
+
+pub async fn create(
+    State(app): State<Shared>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<Login>,
+) -> Reply {
+    authenticate(app, input, Some(headers)).await
+}
+
 pub async fn login(State(app): State<Shared>, Json(input): Json<Login>) -> Reply {
+    authenticate(app, input, None).await
+}
+
+async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::HeaderMap>) -> Reply {
     let invalid = || {
         (
             StatusCode::UNAUTHORIZED,
-            "Invalid password or setup / recovery code".into(),
+            "Invalid password or recovery code".into(),
         )
     };
     let mut server = app.lock().await;
+    let old = server.auth.hash.clone();
+    if let Some(headers) = &setup {
+        server.authorize(headers)?;
+        if old.is_some() || input.code.is_some() {
+            return Err(invalid());
+        }
+    } else if old.is_none() && input.code.is_none() && input.password.is_none() {
+        return issue(&mut server.auth);
+    }
+    let password = input.password.ok_or_else(invalid)?;
     if server.auth.next.is_some_and(|t| t > Instant::now()) {
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
@@ -103,78 +135,67 @@ pub async fn login(State(app): State<Shared>, Json(input): Json<Login>) -> Reply
         ));
     }
     server.auth.next = Some(Instant::now() + Duration::from_secs(1));
-    let old = server.auth.hash.clone();
     let reset = server.path.with_added_extension("reset");
     let mut recovery = None;
     if let Some(code) = &input.code {
-        if old.is_some() || !equal(code, server.secrets.get("WNC_ADMIN_TOKEN")) {
-            let raw = fs::read_to_string(&reset).map_err(|_| invalid())?;
-            let (expires, hash) = raw.split_once(' ').ok_or_else(invalid)?;
-            if expires.parse::<i64>().unwrap_or(0) <= chrono::Utc::now().timestamp()
-                || !equal(&digest(code), hash)
-            {
-                return Err(invalid());
-            }
-            recovery = Some(raw);
+        let raw = fs::read_to_string(&reset).map_err(|_| invalid())?;
+        let (expires, hash) = raw.split_once(' ').ok_or_else(invalid)?;
+        if expires.parse::<i64>().unwrap_or(0) <= chrono::Utc::now().timestamp()
+            || !equal(&digest(code), hash)
+        {
+            return Err(invalid());
         }
-        if !(12..=256).contains(&input.password.chars().count()) {
-            return Err((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Use a password of 12–256 characters.".into(),
-            ));
-        }
-    } else if old.is_none() || input.password.chars().count() > 256 {
-        return Err(invalid());
+        recovery = Some(raw);
+    }
+    let changing = setup.is_some() || recovery.is_some();
+    if changing && !(12..=256).contains(&password.chars().count()) {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Use a password of 12–256 characters.".into(),
+        ));
     }
     drop(server);
     let expected = old.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let argon = Argon2::default();
-        if input.code.is_some() {
-            let salt = SaltString::encode_b64(&random().ok()?.as_bytes()[..32]).ok()?;
-            Some(Some(
-                argon
-                    .hash_password(input.password.as_bytes(), &salt)
-                    .ok()?
-                    .to_string(),
-            ))
-        } else {
-            argon
-                .verify_password(
-                    input.password.as_bytes(),
-                    &PasswordHash::new(expected.as_deref()?).ok()?,
-                )
-                .ok()?;
-            Some(None)
+        if changing {
+            return hash_password(&password).map(Some).map_err(failure);
         }
+        let hash = PasswordHash::new(expected.as_deref().ok_or_else(invalid)?).map_err(failure)?;
+        Argon2::default()
+            .verify_password(password.as_bytes(), &hash)
+            .map_err(|_| invalid())?;
+        Ok(None)
     })
     .await
-    .map_err(failure)?
-    .ok_or_else(invalid)?;
+    .map_err(failure)??;
     let mut server = app.lock().await;
     if old != server.auth.hash {
         return Err(invalid());
     }
     if let Some(hash) = result {
+        if let Some(headers) = &setup {
+            server.authorize(headers)?;
+        }
         if recovery.is_some() && fs::read_to_string(&reset).ok() != recovery {
             return Err(invalid());
         }
         if reset.try_exists().map_err(failure)? {
             fs::remove_file(reset).map_err(failure)?;
         }
-        config::write(&server.path.with_added_extension("password"), &hash).map_err(failure)?;
+        storage::save(&server.path, &hash).map_err(failure)?;
         server.auth.hash = Some(hash);
         server.auth.sessions.clear();
     }
-    let token = random().map_err(failure)?;
-    if server.auth.sessions.len() >= 16 {
-        server.auth.sessions.pop_front();
-    }
-    server
-        .auth
-        .sessions
-        .push_back((token.clone(), Instant::now()));
     server.auth.next = None;
+    issue(&mut server.auth)
+}
+
+fn issue(auth: &mut Auth) -> Reply {
+    let token = random().map_err(failure)?;
+    if auth.sessions.len() >= 16 {
+        auth.sessions.pop_front();
+    }
+    auth.sessions.push_back((token.clone(), Instant::now()));
     Ok(Json(json!({"token":token})))
 }
 

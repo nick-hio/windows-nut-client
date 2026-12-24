@@ -4,7 +4,10 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 $fixture = $client = $null
 $admin = [guid]::NewGuid().ToString('N')
-$auth = @{Authorization="Bearer $admin"}
+function Sign-In([string]$Password) {
+    $session = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body (@{password=$Password} | ConvertTo-Json)
+    return @{Authorization="Bearer $($session.token)"}
+}
 function Set-Sample([string]$Mode) {
     [IO.File]::WriteAllText("$root/next", $Mode)
     # The Python fixture briefly opens mode without Windows delete sharing.
@@ -100,12 +103,15 @@ try {
     (Get-Content "$PSScriptRoot/integration.yaml" -Raw).Replace('ups: test',"ups: test, port: $nutPort") |
         Set-Content "$root/config.yaml" -Encoding utf8NoBOM -NoNewline
     & $exe --record-shutdown --check 2>$null
-    if ($LASTEXITCODE -eq 0 -or (Test-Path "$root/.env")) { throw 'Check should fail without credentials and leave no file' }
+    if ($LASTEXITCODE -or (Test-Path "$root/.env") -or (Test-Path "$root/config.yaml.auth.sqlite3")) { throw 'Check initialized credentials' }
     "WNC_ADMIN_TOKEN=$admin" |
         Set-Content "$root/.env" -Encoding utf8BOM
     & $exe --record-shutdown --check
     if ($LASTEXITCODE) { throw 'Validation failed' }
     Start-Client -Busy
+    Expect-Http status 401 @{Authorization="Bearer $admin"}
+    $auth = Sign-In $admin
+    Expect-Http password 401 $auth @{password='unauthorized-replacement'}
     $second = Start-Process -FilePath $exe -ArgumentList "--record-shutdown --port 0" -NoNewWindow -PassThru
     if (!$second.WaitForExit(5000)) { $second.Kill(); throw 'Duplicate monitor started' }
     if (!$second.ExitCode) { throw 'Duplicate monitor returned success' }
@@ -261,12 +267,15 @@ try {
     Expect-Http config 200 $auth @{revision=$saved.revision; yaml=$doc.yaml}
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
+    $env:WNC_ADMIN_TOKEN = 'changed'
     Start-Client
+    Expect-Http status 401 $auth
+    $auth = Sign-In $admin
     Wait-State online idle
     $history = Invoke-RestMethod "$base/api/history" -Headers $auth
     if ($history.history.power -notcontains 'low_battery') { throw 'Lost SQLite history on restart' }
     Expect-Http history 401
-    # The setup token survives restart. Neither action from the first
+    # Neither action from the first
     # countdown in the old process may control the new first countdown.
     Set-Sample OB
     Wait-State on_battery pending
@@ -276,11 +285,9 @@ try {
     Expect-Http countdown 200 $auth @{id=$currentId; choice='extend'}
     Set-Sample OL
     Wait-State online idle
-    $first = @{password='integration-first-password';code=$admin}
-    $session = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body ($first | ConvertTo-Json)
-    Expect-Http status 401 $auth
-    $signedIn = @{Authorization="Bearer $($session.token)"}
-    Expect-Http status 200 $signedIn
+    Expect-Http login 401 @{} @{password='integration-first-password';code=$admin}
+    Start-Sleep -Milliseconds 1100
+    $signedIn = Sign-In $admin
     $reset = & $exe --record-shutdown --reset-password
     $credentials = @{password='integration-replacement-password';code=$reset}
     Expect-Http login 200 @{} $credentials
@@ -290,6 +297,35 @@ try {
     $client.WaitForExit()
     Start-Client
     Expect-Http login 200 @{} @{password=$credentials.password}
+    Expect-Http login 401 @{} @{password=$admin}
+
+    # A new configuration without credentials should open immediately and
+    # remain passwordless even if a token appears before the next launch.
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    $openDir = Join-Path $root 'passwordless'
+    New-Item -ItemType Directory -Path $openDir | Out-Null
+    Copy-Item -LiteralPath $exe -Destination $openDir
+    $exe = Join-Path $openDir (Split-Path $exe -Leaf)
+    Remove-Item Env:WNC_ADMIN_TOKEN
+    Start-Client
+    if (!(Invoke-RestMethod "$base/api/login") -or (Test-Path "$openDir/.env")) { throw 'Expected passwordless startup' }
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    $env:WNC_ADMIN_TOKEN = 'late-seed'
+    Start-Client
+    $open = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}'
+    $guest = @{Authorization="Bearer $($open.token)"}
+    Expect-Http status 200 $guest
+    $setup = @{password='chosen-in-preferences'}
+    Expect-Http password 401 @{} $setup
+    Expect-Http password 200 $guest $setup
+    Expect-Http status 401 $guest
+    Expect-Http login 401 @{} @{}
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    Start-Client
+    Expect-Http login 200 @{} $setup
 } finally {
     $env:WNC_ADMIN_TOKEN = $inheritedToken
     $listener.Stop()
