@@ -78,6 +78,14 @@ impl Ready {
         // SAFETY: self keeps the event alive for the nonblocking wait.
         unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
     }
+    pub fn activation(signal: &str) -> Result<Self> {
+        use windows_sys::Win32::System::Threading::SYNCHRONIZATION_SYNCHRONIZE;
+        let name = format!("{signal}-Activate");
+        // SAFETY: the name is NUL terminated. Only the installer signals it.
+        let handle =
+            owned(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&name).as_ptr()) })?;
+        Ok(Self { name, handle })
+    }
     pub fn signal(name: &str) -> Result<()> {
         ensure!(
             name.starts_with("Global\\WNC-Ready-"),

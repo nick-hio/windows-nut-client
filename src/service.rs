@@ -59,18 +59,43 @@ fn main(arguments: Vec<std::ffi::OsString>) {
         wait_hint: Default::default(),
         process_id: None,
     };
-    if handle.set_service_status(status.clone()).is_err() {
-        return;
-    }
     let mut args: crate::Args = clap::Parser::parse();
     args.ready_event = arguments
         .into_iter()
         .filter_map(|s| s.into_string().ok())
         .find(|s| s.starts_with("Global\\WNC-Ready-"));
-    if crate::run(args, async move {
-        let _ = wait.changed().await;
-    })
-    .is_err()
+    // Open the gate before reporting Running. The installer verifies SCM
+    // startup while the desktop still owns polling and shutdown decisions.
+    let activation = args
+        .ready_event
+        .as_deref()
+        .filter(|name| name.starts_with(r"Global\WNC-Ready-Install-Desktop-"))
+        .map(crate::ready::Ready::activation)
+        .transpose();
+    let Ok(activation) = activation else { return };
+    if handle.set_service_status(status.clone()).is_err() {
+        return;
+    }
+    let mut activated = activation.is_none();
+    if let Some(event) = activation {
+        // An interrupted installer must not leave an idle service reported
+        // as Running indefinitely. The normal approval timeout is 60 s.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while !*wait.borrow() && std::time::Instant::now() < deadline {
+            if event.signalled() {
+                activated = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    let stopped = *wait.borrow();
+    if activated
+        && !stopped
+        && crate::run(args, async move {
+            let _ = wait.changed().await;
+        })
+        .is_err()
     {
         status.exit_code = ServiceExitCode::Win32(1);
     }

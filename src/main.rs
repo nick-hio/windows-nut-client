@@ -787,7 +787,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     log::record(dir, "Monitoring started");
     #[cfg(all(windows, not(feature = "test-recorder")))]
     if !args.no_window && !args.service && desktop::interactive() {
-        let exit = desktop::launch(dir, &server);
+        let exit = desktop::launch(dir, &server, port);
         tokio::select! {
             Ok(()) = exit => return Ok(()),
             result = listening => return result,
@@ -886,7 +886,7 @@ async fn listen(
         format_args!("Dashboard listening on http://{}/", listener.local_addr()?),
     );
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    desktop::dashboard_ready(listener.local_addr()?, requested);
+    desktop::dashboard_ready(listener.local_addr()?);
     axum::serve(listener, app).await?;
     Ok(())
 }

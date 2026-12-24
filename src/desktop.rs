@@ -31,7 +31,6 @@ struct Installation {
     event: crate::ready::Ready,
     child: OwnedHandle,
     config_hash: String,
-    cancelled: bool,
 }
 thread_local! {
     static INSTALL: std::cell::RefCell<Option<Installation>> = const { std::cell::RefCell::new(None) };
@@ -39,8 +38,8 @@ thread_local! {
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 // Keep the requested port separate so a temporary OS assignment never
 // becomes the service's fixed port at the next boot.
-static ADDRESS: std::sync::OnceLock<(std::net::SocketAddr, crate::DashboardPort)> =
-    std::sync::OnceLock::new();
+static PORT: std::sync::OnceLock<crate::DashboardPort> = std::sync::OnceLock::new();
+static ADDRESS: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
 static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -93,7 +92,7 @@ pub fn set_keep_running(keep: bool) {
     KEEP_RUNNING.store(keep, Relaxed);
 }
 
-pub fn dashboard_ready(mut address: std::net::SocketAddr, port: crate::DashboardPort) {
+pub fn dashboard_ready(mut address: std::net::SocketAddr) {
     if address.ip().is_unspecified() {
         address.set_ip(if address.is_ipv4() {
             std::net::Ipv4Addr::LOCALHOST.into()
@@ -101,14 +100,19 @@ pub fn dashboard_ready(mut address: std::net::SocketAddr, port: crate::Dashboard
             std::net::Ipv6Addr::LOCALHOST.into()
         });
     }
-    let _ = ADDRESS.set((address, port));
+    let _ = ADDRESS.set(address);
 }
 
 static SERVER: std::sync::OnceLock<std::sync::Weak<tokio::sync::Mutex<crate::Server>>> =
     std::sync::OnceLock::new();
 thread_local! { static LAST: std::cell::Cell<Option<Tray>> = const { std::cell::Cell::new(None) }; }
 
-pub fn launch(dir: &Path, server: &crate::Shared) -> oneshot::Receiver<()> {
+pub fn launch(
+    dir: &Path,
+    server: &crate::Shared,
+    port: crate::DashboardPort,
+) -> oneshot::Receiver<()> {
+    let _ = PORT.set(port);
     let _ = SERVER.set(std::sync::Arc::downgrade(server));
     let (exit, receiver) = oneshot::channel();
     let directory = dir.to_owned();
@@ -256,7 +260,7 @@ fn install(window: HWND) -> anyhow::Result<()> {
         .encode_wide()
         .chain([0])
         .collect();
-    let (_, port) = ADDRESS.get().context("Wait for the dashboard to start.")?;
+    let port = PORT.get().context("Monitor unavailable.")?;
     let server = SERVER
         .get()
         .and_then(|weak| weak.upgrade())
@@ -304,7 +308,6 @@ fn install(window: HWND) -> anyhow::Result<()> {
             event,
             config_hash,
             child: OwnedHandle::from_raw_handle(info.hProcess),
-            cancelled: false,
         }));
     }
     Ok(())
@@ -324,19 +327,13 @@ fn installer_ready() -> bool {
         if unsafe { WaitForSingleObject(install.child.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
             server.updates.busy = false;
             *pending = None;
-        } else if !install.cancelled {
-            if crate::config::installation_hash(&server.path, &server.raw)
-                .is_ok_and(|hash| hash == install.config_hash)
-                && crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config)
-            {
-                // Consume the auto-reset event only after the final checks.
-                return install.event.signalled();
-            }
-            install.cancelled = true;
-            crate::log::record(
-                server.path.parent().unwrap(),
-                "Service switch cancelled. Check for changed settings, mains power and pending power actions.",
-            );
+        } else if crate::config::installation_hash(&server.path, &server.raw)
+            .is_ok_and(|hash| hash == install.config_hash)
+            && crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config)
+        {
+            // A transient stale reading can recover before the timeout.
+            // Consume the auto-reset event only after the final checks.
+            return install.event.signalled();
         }
         false
     })
@@ -366,6 +363,7 @@ pub fn run_installer(args: &crate::Args, pid: u32) -> anyhow::Result<()> {
         -ReadyEvent $env:WNC_EVENT -ShowResult:($env:WNC_SHOW -eq 'true')";
     let status = std::process::Command::new(shell)
         .args(["-NoProfile", "-NonInteractive", "-Command", command])
+        .env_remove("PSModulePath")
         .env(
             "WNC_INSTALL_SCRIPT",
             include_str!("../windows/InstallMonitor.ps1"),
@@ -583,7 +581,7 @@ unsafe extern "system" fn window_proc(
                         MB_ICONWARNING,
                     );
                 } else {
-                    let url: Vec<_> = format!("http://{}/\0", ADDRESS.get().unwrap().0)
+                    let url: Vec<_> = format!("http://{}/\0", ADDRESS.get().unwrap())
                         .encode_utf16()
                         .collect();
                     if ShellExecuteW(

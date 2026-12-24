@@ -182,7 +182,10 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         return issue(&mut server.auth);
     }
     if server.auth.locked && input.code.is_none() {
-        return Err(invalid());
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Dashboard access is locked. Check monitor.log or use Forgot password? to recover access.".into(),
+        ));
     }
     let password = input.password.ok_or_else(invalid)?;
     if server.auth.next.is_some_and(|t| t > Instant::now()) {
@@ -240,10 +243,14 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         // ownership of credentials in the private directory, even if added later.
         let pinned = setup.is_some();
         let temp = storage::prepare(&server.path, Some(&hash), pinned).map_err(failure)?;
+        // Consume the code first so a crash after commit cannot leave it valid.
         if reset.try_exists().map_err(failure)? {
             fs::remove_file(reset).map_err(failure)?;
         }
-        if !storage::publish(&server.path, temp, true).map_err(failure)? {
+        if !storage::publish(&server.path, temp, true).map_err(|_| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot save password. Check permissions and file locks. For recovery, run --reset-password again.".into(),
+        ))? {
             // The new verifier is on disk but a restart would see a conflict.
             server.auth = Auth {
                 locked: true,

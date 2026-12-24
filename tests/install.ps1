@@ -61,7 +61,9 @@ try {
     if (!$event.WaitOne(60000)) { throw 'Service installer did not request desktop exit' }
     # Restore the signal consumed by the test to simulate an unapproved exit.
     [void]$event.Set()
-    if ((Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'").StartMode -ne 'Manual') { throw 'Service enabled before desktop approval' }
+    $standby = Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'"
+    if ($standby.StartMode -ne 'Manual' -or $standby.State -ne 'Running') { throw 'Expected a manual service waiting for approval' }
+    if (Test-Path "$env:ProgramFiles/WindowsNUTClient/config.yaml.lock") { throw 'Service entered monitor before approval' }
     $desktop.Kill()
     $desktop.WaitForExit()
     if (!$installer.WaitForExit(60000) -or $installer.ExitCode -ne 1) { throw 'Desktop crash accepted as approval' }

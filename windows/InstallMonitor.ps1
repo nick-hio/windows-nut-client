@@ -138,14 +138,17 @@ try {
     $registered = $true
     # Windows PowerShell 5.1 disposes the controller returned by New-Service.
     $service = [System.ServiceProcess.ServiceController]::new($name)
-    & "$env:SystemRoot\System32\sc.exe" failure $name reset= 86400 actions= restart/5000/restart/15000/restart/60000
-    if ($LASTEXITCODE) { throw 'Cannot configure service recovery' }
-    & "$env:SystemRoot\System32\sc.exe" failureflag $name 1
-    if ($LASTEXITCODE) { throw 'Cannot configure recovery on service errors' }
-    # The service acknowledges this launch using its actual SYSTEM environment.
-    $signal = 'Global\WNC-Ready-Install-' + [guid]::NewGuid().ToString('N')
+    # Prove SCM can start the service before requesting desktop exit. On
+    # this launch the service waits for activation before it starts polling.
+    $kind = if ($ReadyEvent) { 'Desktop-' } else { '' }
+    $signal = 'Global\WNC-Ready-Install-' + $kind + [guid]::NewGuid().ToString('N')
     $monitor = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $signal)
     if ($ReadyEvent) {
+        $activation = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, "$signal-Activate")
+    }
+    $service.Start([string[]]@($signal))
+    if ($ReadyEvent) {
+        $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
         if (!$ready.Set()) { throw 'Cannot request desktop approval.' }
         $exited = $desktop.WaitForExit(60000)
         # The installer and desktop compete for one auto-reset signal. A
@@ -154,18 +157,28 @@ try {
             if ($exited) { throw 'Desktop exited without approving the service switch.' }
             throw 'Desktop monitor stayed open. Check UPS power and saved settings, then try again.'
         }
-        if (!$exited -and !$desktop.WaitForExit(10000)) {
-            throw 'Desktop approved the switch but did not exit. Verify monitoring before retrying.'
-        }
+        # Approval won the race. Never cancel an exit already in progress.
+        if (!$exited) { $desktop.WaitForExit() }
+        if (!$activation.Set()) { throw 'Cannot activate the service.' }
     }
-    $service.Start([string[]]@($signal))
     $started = $true
-    $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+    # Only enable automatic restarts after takeover. An unapproved snapshot
+    # must never begin monitoring on a crash or reboot.
     try {
         Set-Service -Name $name -StartupType Automatic
     } catch {
         throw "Service started but automatic startup failed. Set $name to Automatic in Windows Services."
     }
+    & "$env:SystemRoot\System32\sc.exe" failure $name reset= 86400 actions= restart/5000/restart/15000/restart/60000
+    if ($LASTEXITCODE) { throw 'Cannot configure service recovery' }
+    & "$env:SystemRoot\System32\sc.exe" failureflag $name 1
+    if ($LASTEXITCODE) { throw 'Cannot configure recovery on service errors' }
+    if ($ReadyEvent) {
+        # A very slow desktop exit can outlast the standby service.
+        $service.Refresh()
+        if ($service.Status -eq 'Stopped') { $service.Start([string[]]@($signal)) }
+    }
+    $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
     if (!$monitor.WaitOne(30000)) {
         throw 'Service readiness unconfirmed. Check monitor.log, UPS readings, secondary registration and the service environment.'
     }
@@ -201,5 +214,6 @@ try {
     if ($authLock) { $authLock.Dispose() }
     if ($yamlLock) { $yamlLock.Dispose() }
     if ($ready) { $ready.Dispose() }
+    if ($activation) { $activation.Dispose() }
     if ($monitor) { $monitor.Dispose() }
 }
