@@ -152,6 +152,23 @@ pub async fn discover(nut: &Nut, secrets: &Secrets) -> Result<BTreeMap<String, S
     bail!("Too many UPS devices")
 }
 
+pub async fn versions(nut: &Nut, secrets: &Secrets) -> Result<[Option<String>; 2]> {
+    let mut socket = connect(nut, secrets).await?;
+    let mut values = [None, None];
+    for (index, command) in [(0, "VER"), (1, "NETVER"), (1, "PROTVER")] {
+        if values[index].is_some() {
+            continue;
+        }
+        if let Ok(reply) = query(&mut socket, command).await
+            && !reply.starts_with("ERR ")
+            && !reply.is_empty()
+        {
+            values[index] = Some(reply.chars().take(200).collect());
+        }
+    }
+    Ok(values)
+}
+
 pub async fn description(nut: &Nut, secrets: &Secrets, key: &str) -> Result<String> {
     ensure!(
         crate::config::valid(key, 256, "_.-"),

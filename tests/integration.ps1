@@ -119,6 +119,15 @@ try {
     # The API normalizes line endings, so compare the file itself before and after.
     $configHash = (Get-FileHash "$root/config.yaml").Hash
     $probe = @{revision=$doc.revision; config=$doc.config}
+    Expect-Http diagnostics 401
+    Expect-Http discover 401 @{} $probe
+    Expect-Http discover 200 $auth $probe
+    Wait-State online idle
+    $details = Invoke-RestMethod "$base/api/status" -Headers $auth
+    if ($details.variables.'input.voltage' -ne '121.4' -or $details.variables.'ups.serial' -ne 'private-serial') { throw 'Missing UPS details' }
+    $diag = Invoke-RestMethod "$base/api/diagnostics" -Headers $auth
+    if ($diag.versions[1] -ne '1.3' -or !$diag.lines.Count) { throw 'Diagnostics unavailable' }
+    if (($diag.report | ConvertTo-Json -Depth 8) -match "private-serial|127\.0\.0\.1|$admin") { throw 'Unredacted support data' }
     Expect-Http test-connection 401 @{} $probe
     Expect-Http test-connection 200 $auth $probe
     $probe.config.nut.ups = 'other'

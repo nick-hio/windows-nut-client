@@ -159,6 +159,7 @@ function show(data, requestedAt) {
   if (data.action === "pending") updateCountdown();
   else $("action").textContent = labels[data.action];
   if (state.power === "on_battery" && ordinary !== "shutdown") {
+    if (data.action === "local_error") $("action").textContent = "Suspend failed";
     if (data.action === "dry_run") $("action").textContent = "Would " + ordinary;
     if (data.action === "shutdown") $("action").textContent = "Suspend requested";
   }
@@ -172,6 +173,10 @@ function show(data, requestedAt) {
     $(key + "Value").textContent = value / scale + (unit === "%" ? "%" : " " + unit);
   }
   if (page === "device") showDevice(data);
+  if (page === "diagnostics") {
+    showHealth(data);
+    if (!diagnostics && !$("diagnosticStatus").textContent) loadDiagnostics();
+  }
   if (page === "overview") renderHistory(data);
   if (page === "prefs") $("prefZone").onchange();
 }
@@ -212,6 +217,7 @@ async function refresh() {
   } catch {
     if (request !== statusRequest) return;
     session++;
+    clearDiagnostics();
     clearInterval(countdown);
     token = undefined;
     lastStatus = undefined;
@@ -407,6 +413,7 @@ function setPage(next) {
   for (const [id, nav] of [
     ["overview", "home"],
     ["device", "deviceNav"],
+    ["diagnostics", "diagnosticsNav"],
     ["archive", "historyNav"],
     ["configuration", "settings"],
     ["prefs", "preferences"],
@@ -424,7 +431,7 @@ async function openView(next, archiveEnd) {
   const current = session,
     request = ++editorRequest;
   try {
-    const doc = ["overview", "device"].includes(next) ? null : next === "raw" ? edit : await api("config");
+    const doc = ["overview", "device", "diagnostics"].includes(next) ? null : next === "raw" ? edit : await api("config");
     if (current !== session || request !== editorRequest) return;
     if (dirty && !confirm("Discard unsaved changes?")) return;
     if (next === "editor" || next === "raw") {
@@ -437,12 +444,14 @@ async function openView(next, archiveEnd) {
     } else {
       setPage(next);
       fillPage(doc);
+      if (next === "diagnostics") await loadDiagnostics();
       if (next === "archive") await loadArchive(archiveEnd);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
   }
 }
+$("diagnosticsNav").onclick = () => openView("diagnostics");
 $("deviceNav").onclick = () => openView("device");
 $("historyNav").onclick = () => openView("archive");
 $("allEvents").onclick = async () => {
@@ -722,7 +731,7 @@ function renderVariables(data) {
         let message;
         try { message = await api("description", key); }
         catch (error) { message = error.message; }
-        if (request === descriptionRequest && current === session)
+        if (request === descriptionRequest && current === session && page === "device")
           target.textContent = key + " · " + message;
       };
       name.append(button);
@@ -733,3 +742,60 @@ function renderVariables(data) {
   entries.forEach(([, value], index) => { table.rows[index].cells[1].textContent = value; });
 }
 $("variableFilter").oninput = () => renderVariables(lastStatus);
+
+let diagnostics, diagnosticRequest = 0, diagnosticSource;
+function clearDiagnostics() {
+  diagnosticRequest++;
+  diagnostics = undefined;
+  $("exportReport").disabled = true;
+  $("logLines").textContent = $("logCount").textContent = "";
+  $("diagnosticStatus").textContent = "";
+}
+function showHealth(data) {
+  const source = JSON.stringify([data.host, data.port, data.ups]);
+  if (source !== diagnosticSource) {
+    clearDiagnostics();
+    diagnosticSource = source;
+  }
+  const [server, protocol] = diagnostics?.versions ?? [];
+  facts("health", [
+    ["NUT server", server], ["Protocol", protocol], ["Secondary", registrationStatus(data)],
+    ["UPS", data.ups + " @ " + data.host], ["Variables", String(Object.keys(data.variables ?? {}).length)],
+    ["Last reading", data.state.sampled_at && formatDate(data.state.sampled_at)],
+    ["Connection error", data.nut_error], ["Power action error", data.shutdown_error],
+  ]);
+}
+function filterLog() {
+  const filter = $("logFilter").value.toLowerCase();
+  const entries = diagnostics?.lines?.filter(line => line.toLowerCase().includes(filter));
+  $("logCount").textContent = entries ? entries.length + " of " + diagnostics.lines.length : "";
+  $("logLines").textContent = entries ? entries.join("\n") || "No matching entries" : "Log unavailable";
+}
+async function loadDiagnostics() {
+  clearDiagnostics();
+  showHealth(lastStatus);
+  const request = diagnosticRequest;
+  $("diagnosticStatus").textContent = "Reading diagnostics…";
+  try {
+    const result = await api("diagnostics");
+    if (request !== diagnosticRequest || page !== "diagnostics") return;
+    diagnostics = result;
+    $("diagnosticStatus").textContent = "Snapshot · " + formatDate(result.report.generated_at);
+    $("exportReport").disabled = false;
+    showHealth(lastStatus);
+    filterLog();
+  } catch (error) {
+    if (request === diagnosticRequest) $("diagnosticStatus").textContent = error.message;
+  }
+}
+$("refreshDiagnostics").onclick = loadDiagnostics;
+$("logFilter").oninput = filterLog;
+$("exportReport").onclick = () => {
+  if (!diagnostics) return;
+  const link = document.createElement("a");
+  const file = new Blob([JSON.stringify(diagnostics.report, null, 2)], { type: "application/json" });
+  link.href = URL.createObjectURL(file);
+  link.download = "wnc-diagnostics.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};

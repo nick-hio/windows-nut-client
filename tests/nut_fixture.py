@@ -7,7 +7,16 @@ from pathlib import Path
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
-        if self.rfile.readline() != b"LIST VAR test\n":
+        command = self.rfile.readline()
+        if command == b"LIST UPS\n":
+            self.wfile.write(b'BEGIN LIST UPS\nUPS test "Office UPS"\nEND LIST UPS\n')
+            return
+        if command == b"VER\n":
+            self.wfile.write(b"Network UPS Tools upsd 2.8.2\n")
+            if self.rfile.readline() == b"NETVER\n":
+                self.wfile.write(b"1.3\n")
+            return
+        if command != b"LIST VAR test\n":
             return
         mode = Path("mode").read_text().strip()
         if mode == "stale":
@@ -22,6 +31,7 @@ class Handler(socketserver.StreamRequestHandler):
         elif mode == "duplicate":
             self.wfile.write(b'VAR test ups.status "OB"\nVAR test battery.charge "90"\nVAR test battery.charge "20"\n')
         else:
+            self.wfile.write(b'VAR test ups.serial "private-serial"\nVAR test input.voltage "121.4"\n')
             flags = mode.replace("_", " ")
             self.wfile.write(f'VAR test ups.status "{flags}"\n'.encode())
             self.wfile.write(b'VAR test battery.charge "20"\n')

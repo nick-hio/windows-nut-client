@@ -545,3 +545,18 @@ test("countdown extension is bound to the displayed timer", async () => {
   await app.poll();
   assert.equal(app.ui.countdown.hidden, true);
 });
+
+test("diagnostics filter the log without changing the export snapshot", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push({ versions: ["upsd 2.8.2","1.3"], lines: ["UPS Online", "UPS Unknown: stale"], report: { generated_at: 1 } });
+  await app.ui.diagnosticsNav.onclick();
+  assert.equal(app.ui.exportReport.disabled, false);
+  app.ui.logFilter.value = "STALE";
+  app.ui.logFilter.oninput();
+  assert.equal(app.ui.logLines.textContent, "UPS Unknown: stale");
+  assert.equal(app.ui.logCount.textContent, "1 of 2");
+  await app.poll();
+  assert.equal(app.ui.exportReport.disabled, true);
+  assert.equal(app.ui.logLines.textContent, "");
+});

@@ -2,6 +2,7 @@ mod auth;
 mod config;
 #[cfg(all(windows, not(feature = "test-recorder")))]
 mod desktop;
+mod diagnostics;
 mod history;
 mod hooks;
 mod log;
@@ -482,6 +483,7 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
         )
         .route("/api/logout", axum::routing::put(auth::logout))
         .route("/api/login", get(auth::setup).put(auth::login))
+        .route("/api/diagnostics", get(diagnostics::read))
         .route("/api/history", get(archive))
         .route("/api/update", axum::routing::put(updates::request))
         .route("/api/countdown", axum::routing::put(countdown))

@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::sync::watch;
 
-const CURRENT: &str = match option_env!("WNC_VERSION") {
+pub(crate) const CURRENT: &str = match option_env!("WNC_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };

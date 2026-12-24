@@ -53,6 +53,10 @@
             <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>
             History
           </button>
+          <button class="pointer" type="button" id="diagnosticsNav">
+            <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>
+            Diagnostics
+          </button>
           <button class="pointer" type="button" id="settings">
             <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>
             Configuration
@@ -102,7 +106,7 @@
           <div class="row rule delay" id="delay_secondsSummary">
             <span>
               <svg aria-hidden="true"><use href="/icons.svg#hourglass" /></svg>
-              Shutdown delay
+              Action delay
             </span>
             <b id="delay_secondsValue"></b>
           </div>
@@ -282,6 +286,29 @@
             </div>
             <div id="retentionMessage" role="status"></div>
           </form>
+        </section>
+        <section id="diagnostics" hidden>
+          <div class="row heading">
+            <h1>Diagnostics</h1>
+            <div class="row">
+              <button class="pointer" type="button" id="refreshDiagnostics">
+                <svg aria-hidden="true"><use href="/icons.svg#refresh-cw" /></svg>Refresh
+              </button>
+              <button class="pointer primary" type="button" id="exportReport" disabled>Export redacted JSON</button>
+            </div>
+          </div>
+          <div role="status" id="diagnosticStatus"></div>
+          <section class="sheet events">
+            <h2>Connection</h2>
+            <dl class="facts" id="health"></dl>
+          </section>
+          <section class="sheet events">
+            <div class="row">
+              <h2>Monitor log <span id="logCount"></span></h2>
+              <input id="logFilter" type="search" aria-label="Filter log" placeholder="Filter log" />
+            </div>
+            <pre id="logLines" tabindex="0" aria-label="Latest log entries"></pre>
+          </section>
         </section>
         <section id="configuration" hidden>
           <div class="row heading">
@@ -571,7 +598,7 @@
         <div class="criterion delay">
           <label class="fieldname" for="delay_seconds">
             <svg aria-hidden="true"><use href="/icons.svg#hourglass" /></svg>
-            <span>Shutdown delay</span>
+            <span>Action delay</span>
           </label>
           <div class="numfield">
             <input
@@ -591,7 +618,7 @@
               <svg aria-hidden="true"><use href="/icons.svg#unplug" /></svg>
               <span>
                 Lost contact on battery
-                <span class="hint">Bypasses the shutdown delay.</span>
+                <span class="hint">Bypasses the action delay.</span>
               </span>
             </label>
             <div class="numfield">
