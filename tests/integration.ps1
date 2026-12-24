@@ -123,7 +123,10 @@ try {
     Expect-Http discover 401 @{} $probe
     Expect-Http discover 200 $auth $probe
     Wait-State online idle
-    $details = Invoke-RestMethod "$base/api/status" -Headers $auth
+    Expect-Http 'status?variables=true' 401
+    $overview = Invoke-RestMethod "$base/api/status" -Headers $auth
+    $details = Invoke-RestMethod "$base/api/status?variables=true" -Headers $auth
+    if ($overview.variables -or $overview.variable_count -ne @($details.variables.PSObject.Properties).Count) { throw 'Incorrect variable summary' }
     if ($details.variables.'input.voltage' -ne '121.4' -or $details.variables.'ups.serial' -ne 'private-serial') { throw 'Missing UPS details' }
     $diag = Invoke-RestMethod "$base/api/diagnostics" -Headers $auth
     if ($diag.versions[1] -ne '1.3' -or !$diag.lines.Count) { throw 'Diagnostics unavailable' }

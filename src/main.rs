@@ -131,7 +131,7 @@ impl Server {
             .collect()
     }
 
-    fn status(&self) -> Value {
+    fn status(&self, include_variables: bool) -> Value {
         let live = self.live.lock().unwrap();
         let sample = live.current(&self.config);
         let decision = live.decision(&self.config);
@@ -144,7 +144,8 @@ impl Server {
         let nut = &self.config.nut;
         json!({
             "controls":controls, "registration":registration, "secondary":nut.secondary,
-            "variables":sample.variables.as_ref(), "variables_truncated":sample.truncated,
+            "variables":include_variables.then_some(sample.variables.as_ref()),
+            "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,
             "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host,"port":nut.port, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
@@ -172,10 +173,20 @@ async fn power(State(app): State<Shared>) -> Result<Json<nut::Sample>, StatusCod
     Ok(Json(server.live.lock().unwrap().current(&server.config)))
 }
 
-async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
+#[derive(Deserialize)]
+struct StatusOptions {
+    #[serde(default)]
+    variables: bool,
+}
+
+async fn status(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    axum::extract::Query(options): axum::extract::Query<StatusOptions>,
+) -> Reply {
     let server = app.lock().await;
     server.authorize(&headers)?;
-    Ok(Json(server.status()))
+    Ok(Json(server.status(options.variables)))
 }
 
 #[derive(Deserialize)]
@@ -207,7 +218,7 @@ async fn countdown(
         ));
     }
     log::record(server.path.parent().unwrap(), message);
-    Ok(Json(server.status()))
+    Ok(Json(server.status(false)))
 }
 
 async fn load(State(app): State<Shared>, headers: HeaderMap) -> Reply {
@@ -384,7 +395,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     }
     // Return the actual decision, including any preserved pending countdown.
     let mut saved = server.document();
-    saved.0["status"] = server.status();
+    saved.0["status"] = server.status(false);
     Ok(saved)
 }
 

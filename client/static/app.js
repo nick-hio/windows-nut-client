@@ -205,12 +205,16 @@ async function changeCountdown(choice) {
 $("extend").onclick = () => changeCountdown("extend");
 $("expedite").onclick = () => changeCountdown("now");
 
+function fetchStatus() {
+  return api(page === "device" ? "status?variables=true" : "status");
+}
+
 async function refresh() {
   clearTimeout(timer);
   const request = ++statusRequest;
   const requestedAt = performance.now();
   try {
-    const data = await api("status");
+    const data = await fetchStatus();
     if (request !== statusRequest) return;
     show(data, requestedAt);
     timer = setTimeout(refresh, 3000);
@@ -250,7 +254,7 @@ $("login").onsubmit = async (event) => {
     do {
       request = ++statusRequest;
       requestedAt = performance.now();
-      data = await api("status");
+      data = await fetchStatus();
       if (current !== session) return;
     } while (request !== statusRequest);
     $("error").textContent = "";
@@ -452,6 +456,7 @@ async function openView(next, archiveEnd) {
     } else {
       setPage(next);
       fillPage(doc);
+      if (next === "device") await refresh();
       if (next === "diagnostics") await loadDiagnostics();
       if (next === "archive") await loadArchive(archiveEnd);
     }
@@ -778,7 +783,7 @@ function showHealth(data) {
   const [server, protocol] = diagnostics?.versions ?? [];
   facts("health", [
     ["NUT server", server], ["Protocol", protocol], ["Secondary", registrationStatus(data)],
-    ["UPS", data.ups + " @ " + data.host], ["Variables", String(Object.keys(data.variables ?? {}).length)],
+    ["UPS", data.ups + " @ " + data.host], ["Variables", String(data.variable_count ?? 0)],
     ["Last reading", data.state.sampled_at && formatDate(data.state.sampled_at)],
     ["Connection error", data.nut_error], ["Power action error", data.shutdown_error],
   ]);

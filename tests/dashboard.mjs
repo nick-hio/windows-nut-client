@@ -22,6 +22,7 @@ function dashboard() {
       required: tag.includes("required"), disabled: false, hidden: tag.includes("hidden"),
       showModal() { this.open = true; },
       close() { this.open = false; },
+      get rows() { return this.children; },
       children: [], replaceChildren() { this.children = []; }, append(...nodes) { this.children.push(...nodes); }, reportValidity() { return true; },
       get valueAsNumber() { return Number(this.value); },
     };
@@ -30,14 +31,14 @@ function dashboard() {
     ui[id].elements = Array.from(body.matchAll(/id="([^"]+)"/g), m => ui[m[1]]);
   }
   let poll, tick, now = 0;
-  const replies = [], writes = [];
+  const replies = [], writes = [], reads = [];
   runInNewContext(read("history.js") + "\n" + read("app.js"), {
     window: {}, structuredClone,
     document: {
       getElementById: (id) => ui[id],
       createElement: () => ({
         setAttribute() {},
-        append(...nodes) { this.input = nodes[0]; this.lastElementChild = nodes.at(-1); },
+        append(...nodes) { this.input = nodes[0]; this.lastElementChild = nodes.at(-1); this.cells = nodes; },
         prepend(input) { this.input = input; },
         get valueAsNumber() { return Number(this.value); },
       }),
@@ -53,13 +54,14 @@ function dashboard() {
     async fetch(path, options) {
       if (path === "/api/login") return { ok: true, json: () => options.body ? {token:"test"} : false };
       if (options.body) writes.push(JSON.parse(options.body));
+      else reads.push(path);
       const data = await replies.shift();
       if (!data) throw Error("Disconnected");
       return { ok: true, json: () => data };
     },
   });
   return {
-    ui, replies, writes,
+    ui, replies, writes, reads,
     async openYaml() {
       await ui.settings.onclick();
       await ui.editYaml.onclick();
@@ -585,9 +587,11 @@ test("active power labels follow the request through a failed poll", async () =>
 test("leaving Device clears an unfinished variable description", async () => {
   const app = dashboard();
   await app.login({ ...dry, state:{power:"online",sampled_at:"2026-12-24T00:00:00Z"} });
+  app.replies.push({ ...dry, variables: {} });
   await app.ui.deviceNav.onclick();
   app.ui.variableDescription.textContent = "ups.load · Loading…";
   await app.ui.home.onclick();
+  app.replies.push({ ...dry, variables: {} });
   await app.ui.deviceNav.onclick();
   assert.equal(app.ui.variableDescription.textContent, "");
 });
@@ -596,6 +600,7 @@ test("Device refresh preserves unchanged serial text and updates a changed readi
   const app = dashboard();
   const data = { ...dry, state: { power: "online", sampled_at: "2026-12-24T00:00:00Z" } };
   await app.login(data);
+  app.replies.push({ ...data, variables: {} });
   await app.ui.deviceNav.onclick();
   const serial = app.ui.identity.children[2].lastElementChild;
   let writes = 0, text = serial.textContent;
@@ -615,8 +620,33 @@ test("Device refresh preserves unchanged serial text and updates a changed readi
 test("Device ignores late filter input after a disconnect", async () => {
   const app = dashboard();
   await app.login();
+  app.replies.push({ ...dry, variables: {} });
   await app.ui.deviceNav.onclick();
   await app.poll();
   assert.doesNotThrow(() => app.ui.variableFilter.oninput());
   await app.ui.refreshDiagnostics.onclick();
+});
+
+test("Device requests variables immediately and ignores an older summary", async () => {
+  const app = dashboard();
+  await app.login();
+  let release;
+  app.replies.push(new Promise(resolve => { release = resolve; }));
+  const older = app.poll();
+  assert.equal(app.reads.at(-1), "/api/status");
+  const details = { ...dry, variables: { "ups.serial": "tower-7" } };
+  app.replies.push(details);
+  await app.ui.deviceNav.onclick();
+  assert.equal(app.reads.at(-1), "/api/status?variables=true");
+  release(dry);
+  await older;
+  assert.equal(app.ui.identity.children[2].lastElementChild.textContent, "tower-7");
+  assert.equal(app.ui.variables.rows[0].cells[1].textContent, "tower-7");
+  app.replies.push(details);
+  await app.poll();
+  assert.equal(app.reads.at(-1), "/api/status?variables=true");
+  await app.ui.home.onclick();
+  app.replies.push(dry);
+  await app.poll();
+  assert.equal(app.reads.at(-1), "/api/status");
 });
