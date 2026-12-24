@@ -225,16 +225,14 @@ fn refresh(window: HWND) {
     let Ok(live) = server.live.try_lock() else {
         return;
     };
-    if !live.has_polled() {
+    // Wait for a real post-wake poll before reporting a connection change.
+    if !live.fresh(&server.config) {
         return;
     }
-    let tray = Tray::new(
-        &live.current(&server.config),
-        live.decision(&server.config).action == crate::monitor::Action::Pending,
-    );
+    let previous = LAST.get();
+    let tray = Tray::new(&live.sample, live.decision(&server.config).action, previous);
     drop(live);
     drop(server);
-    let previous = LAST.get();
     if previous == Some(tray) {
         return;
     }

@@ -1404,6 +1404,7 @@ async fn controls_bind_to_a_live_countdown_and_cannot_defer_an_emergency() {
     let live = Mutex::new(Live::default());
     let mut rule = Rule::default();
     let mut observe = |power| {
+        live.lock().unwrap().begin_poll();
         rule.observe(
             &config,
             dir.path(),
@@ -1538,6 +1539,7 @@ async fn accepted_shortcut_does_not_skip_future_delays() {
         let mut rule = Rule::default();
         let live = Mutex::new(Live::default());
         let poll = |rule: &mut Rule| {
+            live.lock().unwrap().begin_poll();
             rule.observe(
                 &config,
                 dir.path(),
@@ -1605,7 +1607,7 @@ fn missing_data_keeps_the_running_operation_visible() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn short_sleep_does_not_consume_the_contact_loss_window() {
+async fn suspend_restarts_the_loss_interval_without_refreshing_old_data() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = example();
     config.shutdown.action = PowerAction::Sleep;
@@ -1613,23 +1615,40 @@ async fn short_sleep_does_not_consume_the_contact_loss_window() {
     config.shutdown.on_battery_seconds = Some(0);
     config.shutdown.delay_seconds = 0;
     config.shutdown.dry_run = false;
-    let live = Mutex::new(Live::default());
-    let mut rule = Rule::default();
-    let observe = |rule: &mut Rule, reading| {
-        rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None)
-    };
-    let request = observe(&mut rule, sample(Power::OnBattery)).unwrap();
-    tokio::time::advance(Duration::from_secs(35)).await;
-    rule.finish(&config, dir.path(), &live, request.level, Ok(()));
-    for seconds in [0, 5, 24] {
+    for (seconds, poll_first) in [(35, false), (61, false), (600, false), (600, true)] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let observe = |rule: &mut Rule, reading| {
+            rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None)
+        };
+        let request = observe(&mut rule, sample(Power::OnBattery)).unwrap();
         tokio::time::advance(Duration::from_secs(seconds)).await;
-        assert!(observe(&mut rule, Err("offline".into())).is_none());
+        assert_eq!(live.lock().unwrap().current(&config).power, Power::Unknown);
+        if poll_first {
+            assert!(
+                rule.observe(
+                    &config,
+                    dir.path(),
+                    &live,
+                    Err("offline".into()),
+                    SystemTime::now(),
+                    Some(request.level)
+                )
+                .is_none()
+            );
+        }
+        rule.finish(&config, dir.path(), &live, request.level, Ok(()));
+        assert_eq!(live.lock().unwrap().current(&config).power, Power::Unknown);
+        for seconds in [0, 5, 24] {
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            assert!(observe(&mut rule, Err("offline".into())).is_none());
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            observe(&mut rule, Err("offline".into())).unwrap().level,
+            Urgency::Normal
+        );
     }
-    tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(
-        observe(&mut rule, Err("offline".into())).unwrap().level,
-        Urgency::Normal
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1736,4 +1755,87 @@ async fn suspend_helper_can_report_success_immediately_after_a_long_sleep() {
         _ = tokio::time::advance(Duration::from_secs(45)) => {}
     }
     assert!(matches!(command.await, Some((Urgency::Suspend, Ok(())))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_now_waits_for_a_poll_started_after_the_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 60;
+    config.shutdown.dry_run = false;
+    let live = Mutex::new(Live::default());
+    let mut calls = 0;
+    let poll = || {
+        calls += 1;
+        let call = calls;
+        let live = &live;
+        let config = &config;
+        async move {
+            if call == 2 {
+                let mut state = live.lock().unwrap();
+                let id = state.controls(config).unwrap().id;
+                assert!(state.choose(config, id, Choice::Now));
+            }
+            if call >= 3 {
+                sleep(Duration::from_millis(100)).await;
+                sample(Power::Online)
+            } else {
+                sample(Power::OnBattery)
+            }
+        }
+    };
+    let _ = timeout(
+        Duration::from_millis(1500),
+        drive(&config, dir.path(), &live, poll, |_| async {
+            panic!("a reading already underway authorized Run now")
+        }),
+    )
+    .await;
+    assert_eq!(calls, 3);
+    assert_eq!(live.lock().unwrap().sample.power, Power::Online);
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_now_survives_an_older_metric_rejoining_the_countdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.delay_seconds = 60;
+    config.shutdown.dry_run = false;
+    let live = Mutex::new(Live::default());
+    let mut readings = [
+        (Some(10.), None),
+        (None, None),
+        (None, Some(90.)),
+        (Some(10.), Some(90.)),
+    ]
+    .into_iter();
+    let poll = || {
+        let (battery_percent, runtime_seconds) = readings.next().unwrap();
+        std::future::ready(Ok(Sample {
+            power: Power::OnBattery,
+            battery_percent,
+            runtime_seconds,
+            ..Default::default()
+        }))
+    };
+    let sent = std::cell::Cell::new(false);
+    let send = |_| {
+        sent.set(true);
+        std::future::ready(Ok(()))
+    };
+    let worker = drive(&config, dir.path(), &live, poll, send);
+    let user = async {
+        sleep(Duration::from_millis(2500)).await;
+        {
+            let mut state = live.lock().unwrap();
+            let id = state.controls(&config).unwrap().id;
+            assert!(state.choose(&config, id, Choice::Now));
+        }
+        sleep(Duration::from_millis(100)).await;
+    };
+    tokio::select! { _=worker=>unreachable!(), _=user=>{} }
+    assert!(sent.get());
 }

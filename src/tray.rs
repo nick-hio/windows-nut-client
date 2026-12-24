@@ -1,5 +1,8 @@
 //! Derive tray feedback from fresh monitor data without making shell calls on the poller.
-use crate::nut::{Power, Sample};
+use crate::{
+    monitor::Action,
+    nut::{Power, Sample},
+};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Tray {
@@ -8,13 +11,30 @@ pub struct Tray {
     minutes: Option<u32>,
     pending: bool,
     mains_restored: bool,
+    outage: bool,
 }
 
 impl Tray {
-    pub fn new(sample: &Sample, pending: bool) -> Self {
+    pub fn new(sample: &Sample, action: Action, previous: Option<Self>) -> Self {
+        use Power::*;
+        let mains_restored = sample.mains_restored();
+        // A missing metric pauses the same countdown. Don't notify again
+        // when the value becomes available on the next poll.
+        let pending = action == Action::Pending
+            || (action == Action::AwaitingMetric
+                && sample.power == OnBattery
+                && previous.is_some_and(|p| p.pending));
+        // Calibration alone is not an outage. Preserve a real outage
+        // through calibration until the UPS confirms mains power.
+        let outage = match sample.power {
+            OnBattery | LowBattery | ForcedShutdown => true,
+            Calibrating if !mains_restored => previous.is_some_and(|p| p.outage),
+            _ => false,
+        };
         Self {
             power: sample.power,
-            mains_restored: sample.mains_restored(),
+            mains_restored,
+            outage,
             charge: sample.battery_percent.map(|n| n.round() as u8),
             minutes: sample.runtime_seconds.map(|n| (n / 60.) as u32),
             pending,
@@ -46,6 +66,9 @@ impl Tray {
 
     pub fn alert(self, previous: Option<Self>) -> Option<&'static str> {
         use Power::*;
+        if self.mains_restored && previous.is_some_and(|p| p.outage) {
+            return Some("Mains power restored.");
+        }
         let last = previous.map(|p| p.power);
         if last != Some(self.power) {
             match self.power {
@@ -63,12 +86,6 @@ impl Tray {
                 Unknown => return Some("UPS readings unavailable. Check the connection."),
                 Online if last == Some(Unknown) => {
                     return Some("UPS connection restored. Power is online.");
-                }
-                Online | Calibrating
-                    if self.mains_restored
-                        && matches!(last, Some(OnBattery | LowBattery | ForcedShutdown)) =>
-                {
-                    return Some("Mains power restored.");
                 }
                 _ => {}
             }
@@ -121,16 +138,20 @@ fn tray_transitions() {
         runtime_seconds: Some(615.),
         ..Default::default()
     };
-    let online = Tray::new(&sample, false);
+    let online = Tray::new(&sample, Action::Idle, None);
     assert!(online.alert(None).is_none());
     assert!(online.tip().contains("50% · 10 min"));
     sample.power = Power::OnBattery;
-    let outage = Tray::new(&sample, false);
+    let outage = Tray::new(&sample, Action::Idle, None);
     assert!(outage.alert(Some(online)).is_some());
-    let combined = Tray::new(&sample, true);
+    let combined = Tray::new(&sample, Action::Pending, None);
     let message = combined.alert(Some(online)).unwrap();
     assert!(message.contains("battery") && message.contains("Countdown"));
     assert!(combined.alert(Some(combined)).is_none());
+    let gap = Tray::new(&sample, Action::AwaitingMetric, Some(combined));
+    assert!(gap.alert(Some(combined)).is_none());
+    assert!(combined.alert(Some(gap)).is_none());
+    assert!(combined.alert(Some(outage)).is_some());
     // CreateIcon takes rows from the top. Check the terminal and the
     // direction in which a half-full battery fills.
     let pixels = online.pixels();
@@ -141,16 +162,24 @@ fn tray_transitions() {
     assert_ne!(pixels[8 * 32 + 12], pixels[32 + 12]);
     assert_ne!(online.pixels(), outage.pixels());
     sample.battery_percent = Some(25.);
-    let falling = Tray::new(&sample, false);
+    let falling = Tray::new(&sample, Action::Idle, None);
     assert_ne!(falling.pixels(), outage.pixels());
     assert!(falling.alert(Some(outage)).is_none());
     assert!(online.alert(Some(falling)).is_some());
     sample.power = Power::Calibrating;
     sample.status = Some("OL CAL".into());
-    let restored = Tray::new(&sample, false);
+    let restored = Tray::new(&sample, Action::Idle, None);
     assert_eq!(restored.alert(Some(falling)), Some("Mains power restored."));
     assert!(online.alert(Some(restored)).is_none());
-    let lost = Tray::new(&Sample::default(), false);
+    sample.status = Some("OB CAL".into());
+    let during_outage = Tray::new(&sample, Action::Idle, Some(falling));
+    assert_eq!(
+        restored.alert(Some(during_outage)),
+        Some("Mains power restored.")
+    );
+    let self_test = Tray::new(&sample, Action::Idle, Some(online));
+    assert!(restored.alert(Some(self_test)).is_none());
+    let lost = Tray::new(&Sample::default(), Action::Idle, None);
     assert!(lost.alert(Some(falling)).is_some());
     assert!(lost.alert(Some(lost)).is_none());
 }

@@ -163,13 +163,21 @@ impl Thresholds {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Shortcut {
+    None,
+    Requested,
+    Confirming,
+}
+
 #[derive(Clone, Copy, Serialize)]
 pub struct Control {
     id: u64,
     #[serde(skip)]
     start: Instant,
     extended: bool,
-    expedited: bool,
+    #[serde(skip)]
+    shortcut: Shortcut,
 }
 
 #[derive(serde::Deserialize)]
@@ -187,7 +195,7 @@ impl Control {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             start,
             extended: false,
-            expedited: false,
+            shortcut: Shortcut::None,
         }
     }
 }
@@ -278,17 +286,24 @@ impl Rule {
             return Decision::action(self.thresholds.waiting_action());
         };
         let control = self.control.get_or_insert_with(|| Control::new(start));
-        if control.start != start {
-            *control = Control::new(start);
-        }
+        // A returning metric may change the earliest timer without
+        // interrupting the current, continuously qualifying countdown.
+        control.start = start;
         control.extended = self.thresholds.extended_from.is_some();
         let delay = rules.delay_seconds as f64;
         let mut left = delay - now.duration_since(start).as_secs_f64();
         if let Some(granted) = self.thresholds.extended_from {
             left = left.max(delay + 60. - now.duration_since(granted).as_secs_f64());
         }
-        if control.expedited {
-            left = 0.;
+        match control.shortcut {
+            Shortcut::None => {}
+            Shortcut::Requested => {
+                return Decision {
+                    action: Action::Pending,
+                    remaining_seconds: Some(0.),
+                };
+            }
+            Shortcut::Confirming => left = 0.,
         }
         self.request(rules, level, now, left)
     }
@@ -486,7 +501,7 @@ impl Live {
         }
     }
 
-    fn fresh(&self, config: &Config) -> bool {
+    pub(crate) fn fresh(&self, config: &Config) -> bool {
         self.checked
             .zip(self.observed)
             .is_some_and(|(at, observed)| fresh(at, observed, config))
@@ -511,7 +526,7 @@ impl Live {
     pub fn controls(&self, config: &Config) -> Option<Control> {
         let decision = self.decision(config);
         self.control.filter(|c| {
-            !c.expedited
+            c.shortcut == Shortcut::None
                 && self.sample.power == Power::OnBattery
                 && decision.action == Action::Pending
                 && decision.remaining_seconds.is_some_and(|s| s > 0.)
@@ -529,13 +544,23 @@ impl Live {
                 *self.decision.remaining_seconds.as_mut().unwrap() += 60.;
             }
             Choice::Now => {
-                control.expedited = true;
+                control.shortcut = Shortcut::Requested;
                 self.decision.remaining_seconds = Some(0.);
                 self.wake.notify_one();
             }
         }
         self.control = Some(control);
         true
+    }
+
+    fn begin_poll(&mut self) {
+        // A response already in flight when Run now was clicked can
+        // revoke the request or escalate it, but cannot confirm it.
+        if let Some(control) = &mut self.control
+            && control.shortcut == Shortcut::Requested
+        {
+            control.shortcut = Shortcut::Confirming;
+        }
     }
 
     pub fn decision(&self, config: &Config) -> Decision {
@@ -635,6 +660,7 @@ async fn drive<R, D>(
         let pause = wait;
         let next = async {
             tokio::select! { _ = sleep(pause) => {}, _ = wake.notified() => {} }
+            live.lock().unwrap().begin_poll();
             poll().await
         };
         tokio::pin!(next);
@@ -750,17 +776,22 @@ impl Rule {
         // intervals, whichever is longer. Never extend telemetry freshness.
         // Contact loss has its own timer based on the last confirmed outage.
         let continuity = Duration::from_secs(60.max(3 * (config.poll_seconds + 8)));
-        // A late poll or wall-clock adjustment can invalidate the old
-        // reading without ending a confirmed outage. A long pause in
-        // monitoring invalidates even the opt-in loss-of-contact rule.
+        // A successful suspend can restart the loss interval more recently
+        // than the last poll. It never refreshes the telemetry itself.
         if state
             .observed
+            .max(self.last_battery)
             .is_some_and(|last| now.duration_since(last) > continuity)
         {
-            if self.last_battery.is_some() {
+            // A poll may complete on wake just before the helper returns.
+            let resuming = in_flight == Some(Urgency::Suspend) && self.last_battery.is_some();
+            if self.last_battery.is_some() && !resuming {
                 log::record(dir, "Cleared outage history after a long gap between polls");
             }
             self.clear_timers();
+            if resuming {
+                self.last_battery = Some(now);
+            }
         } else if self
             .last_battery
             .is_some_and(|last| now.duration_since(last) > continuity)
@@ -787,7 +818,7 @@ impl Rule {
         // Keep only an extension while the same threshold timer survives.
         if sample.power == Power::Unknown || decision.action == Action::AwaitingMetric {
             if let Some(control) = &mut self.control {
-                control.expedited = false;
+                control.shortcut = Shortcut::None;
                 control.id = Control::new(control.start).id;
             }
         } else if sample.power != Power::OnBattery || decision.action == Action::Idle {
