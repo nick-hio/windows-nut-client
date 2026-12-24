@@ -527,3 +527,21 @@ test("discovery uses the draft host and leaves manual entry available", async ()
   assert.equal(app.ui.ups.value, "tower");
   assert.equal(app.ui.ups.disabled, false);
 });
+
+test("countdown extension is bound to the displayed timer", async () => {
+  const app = dashboard();
+  const pending = { ...dry, action: "pending", state: {power:"on_battery"},
+    rules: { delay_seconds: 30, action: "sleep" }, controls: { id: 4, extended: false }, remaining_seconds: 27 };
+  await app.login(pending);
+  assert.equal(app.ui.countdown.hidden, false);
+  assert.equal(app.ui.countdownLabel.textContent, "Dry run · Sleep in 27s");
+  const extended = { ...pending, controls: { id: 4, extended: true }, remaining_seconds: 87 };
+  app.replies.push(extended, extended);
+  await app.ui.extend.onclick();
+  assert.deepEqual(app.writes[0], { id: 4, choice: "extend" });
+  assert.equal(app.ui.extend.disabled, true);
+  assert.equal(app.ui.remaining.value, 87);
+  app.replies.push(dry);
+  await app.poll();
+  assert.equal(app.ui.countdown.hidden, true);
+});

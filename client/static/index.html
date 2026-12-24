@@ -136,6 +136,16 @@
         <div id="failure" role="alert"></div>
         <div id="warning" hidden>Open apps or signed-in users can block shutdown without forced closure.</div>
         <div id="notice" role="status"></div>
+        <section class="sheet countdown" id="countdown" hidden>
+          <div class="row">
+            <h2 id="countdownLabel"></h2>
+            <div class="row">
+              <button type="button" class="pointer" id="extend">Add 60 seconds</button>
+              <button type="button" class="pointer primary" id="expedite">Run now</button>
+            </div>
+          </div>
+          <progress id="remaining" aria-label="Countdown remaining"></progress>
+        </section>
         <section id="overview">
           <div class="row heading">
             <h1>Overview</h1>

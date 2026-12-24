@@ -1672,3 +1672,6 @@ summary:hover { color: var(--accent); }
 #variables button:hover { text-decoration: underline; }
 #variables td, #variables button { overflow-wrap: anywhere; white-space: normal; }
 #variables td { width: 50%; }
+.countdown { padding: 18px 22px; margin-bottom: 20px; background: var(--warnbg); color: var(--warn); }
+.countdown .row { flex-wrap: wrap; }
+.countdown progress { display: block; width: 100%; accent-color: var(--warn); margin-top: 12px; height: 10px; }

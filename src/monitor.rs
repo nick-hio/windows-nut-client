@@ -151,8 +151,38 @@ impl Thresholds {
     }
 }
 
+#[derive(Clone, Copy, Serialize)]
+pub struct Control {
+    id: u64,
+    #[serde(skip)]
+    start: Instant,
+    extended: bool,
+    expedited: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    Extend,
+    Now,
+}
+
+impl Control {
+    fn new(start: Instant) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            start,
+            extended: false,
+            expedited: false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Rule {
+    control: Option<Control>,
     since: Option<Instant>,
     last_battery: Option<Instant>,
     thresholds: Thresholds,
@@ -164,6 +194,7 @@ struct Rule {
 
 impl Rule {
     fn clear_timers(&mut self) {
+        self.control = None;
         self.since = None;
         self.thresholds = Thresholds::default();
         self.last_battery = None;
@@ -228,7 +259,16 @@ impl Rule {
         let Some(start) = pending else {
             return Decision::action(self.thresholds.waiting_action());
         };
-        let left = rules.delay_seconds as f64 - now.duration_since(start).as_secs_f64();
+        let control = self.control.get_or_insert_with(|| Control::new(start));
+        if control.start != start {
+            *control = Control::new(start);
+        }
+        let delay = rules.delay_seconds + if control.extended { 60 } else { 0 };
+        let left = if control.expedited {
+            0.
+        } else {
+            delay as f64 - now.duration_since(start).as_secs_f64()
+        };
         self.request(rules, level, now, left)
     }
 
@@ -391,6 +431,8 @@ pub struct Live {
     pub error: Option<String>,
     pub shutdown_error: Option<String>,
     pub registration: String,
+    control: Option<Control>,
+    wake: Arc<tokio::sync::Notify>,
     release: Option<tokio::sync::watch::Sender<bool>>,
     decision: Decision,
     qualifying: Option<(SystemTime, Instant)>,
@@ -437,6 +479,36 @@ impl Live {
         } else {
             Sample::default()
         }
+    }
+
+    pub fn controls(&self, config: &Config) -> Option<Control> {
+        let decision = self.decision(config);
+        self.control.filter(|c| {
+            !c.expedited
+                && self.sample.power == Power::OnBattery
+                && decision.action == Action::Pending
+                && decision.remaining_seconds.is_some_and(|s| s > 0.)
+        })
+    }
+
+    pub fn choose(&mut self, config: &Config, id: u64, choice: Choice) -> bool {
+        let Some(mut control) = self.controls(config).filter(|c| c.id == id) else {
+            return false;
+        };
+        match choice {
+            Choice::Extend if control.extended => return false,
+            Choice::Extend => {
+                control.extended = true;
+                *self.decision.remaining_seconds.as_mut().unwrap() += 60.;
+            }
+            Choice::Now => {
+                control.expedited = true;
+                self.decision.remaining_seconds = Some(0.);
+                self.wake.notify_one();
+            }
+        }
+        self.control = Some(control);
+        true
     }
 
     pub fn decision(&self, config: &Config) -> Decision {
@@ -527,6 +599,7 @@ async fn drive<R, D>(
     R: Future<Output = Reading>,
     D: Future<Output = CommandResult>,
 {
+    let wake = live.lock().unwrap().wake.clone();
     let mut rule = Rule::default();
     let mut command: Option<std::pin::Pin<Box<_>>> = None;
     let mut suspending = false;
@@ -534,7 +607,7 @@ async fn drive<R, D>(
     loop {
         let pause = wait;
         let next = async {
-            sleep(pause).await;
+            tokio::select! { _ = sleep(pause) => {}, _ = wake.notified() => {} }
             poll().await
         };
         tokio::pin!(next);
@@ -634,6 +707,7 @@ impl Rule {
         };
         let now = Instant::now();
         let mut state = live.lock().unwrap();
+        self.control = state.control;
         // Bridge intermittent outages for one minute or three slow poll
         // intervals, whichever is longer. Never extend telemetry freshness.
         // Contact loss has its own timer based on the last confirmed outage.
@@ -671,6 +745,17 @@ impl Rule {
         {
             tx.send_if_modified(std::mem::take);
         }
+        // A missing reading cannot authorize an expedited action later.
+        // Keep only an extension while the same threshold timer survives.
+        if sample.power == Power::Unknown || decision.action == Action::AwaitingMetric {
+            if let Some(control) = &mut self.control {
+                control.expedited = false;
+                control.id = Control::new(control.start).id;
+            }
+        } else if sample.power != Power::OnBattery || decision.action == Action::Idle {
+            self.control = None;
+        }
+        state.control = self.control;
         state.latest_decision = decision.clone();
         // A failed poll during a before hook cannot retract a fresh
         // confirmed request. A newer valid poll can, including calibration.

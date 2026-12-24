@@ -135,13 +135,14 @@ impl Server {
         let sample = live.current(&self.config);
         let decision = live.decision(&self.config);
         let history = live.history.snapshot();
+        let controls = live.controls(&self.config);
         let registration = live.registration.clone();
         let error = live.error.clone();
         let shutdown_error = live.shutdown_error.clone();
         drop(live);
         let nut = &self.config.nut;
         json!({
-            "registration":registration, "secondary":nut.secondary,
+            "controls":controls, "registration":registration, "secondary":nut.secondary,
             "variables":sample.variables.as_ref(), "variables_truncated":sample.truncated,
             "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host,"port":nut.port, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
@@ -173,6 +174,38 @@ async fn power(State(app): State<Shared>) -> Result<Json<nut::Sample>, StatusCod
 async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     let server = app.lock().await;
     server.authorize(&headers)?;
+    Ok(Json(server.status()))
+}
+
+#[derive(Deserialize)]
+struct CountdownChange {
+    id: u64,
+    choice: monitor::Choice,
+}
+
+async fn countdown(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(change): Json<CountdownChange>,
+) -> Reply {
+    let server = app.lock().await;
+    server.authorize(&headers)?;
+    let message = match change.choice {
+        monitor::Choice::Extend => "Extended countdown by 60 seconds",
+        monitor::Choice::Now => "Requested immediate action after UPS confirmation",
+    };
+    if !server
+        .live
+        .lock()
+        .unwrap()
+        .choose(&server.config, change.id, change.choice)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "Countdown changed or no longer active".into(),
+        ));
+    }
+    log::record(server.path.parent().unwrap(), message);
     Ok(Json(server.status()))
 }
 
@@ -451,6 +484,7 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
         .route("/api/login", get(auth::setup).put(auth::login))
         .route("/api/history", get(archive))
         .route("/api/update", axum::routing::put(updates::request))
+        .route("/api/countdown", axum::routing::put(countdown))
         .route("/api/status", get(status))
         .route("/api/config", get(load).put(save))
         .layer(middleware::from_fn_with_state(host, headers))

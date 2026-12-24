@@ -223,6 +223,27 @@ try {
     Set-Sample OB_LB
     Wait-State low_battery sent -Live
     if (@(Get-Content "$root/requests.txt").Count -ne 4) { throw 'Mains recovery during calibration ignored' }
+    foreach ($action in 'sleep','hibernate') {
+        Set-Sample OL
+        Wait-State online idle -Live
+        $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
+        $saved.config.shutdown.action = $action
+        $saved.config.shutdown.delay_seconds = 120
+        Expect-Http config 200 $auth @{revision=$saved.revision; config=$saved.config}
+        Set-Sample OB
+        Wait-State on_battery pending -Live
+        $id = (Invoke-RestMethod "$base/api/status" -Headers $auth).controls.id
+        Expect-Http countdown 401 @{} @{id=$id; choice='extend'}
+        Expect-Http countdown 200 $auth @{id=$id; choice='extend'}
+        Expect-Http countdown 409 $auth @{id=$id; choice='extend'}
+        Expect-Http countdown 200 $auth @{id=$id; choice='now'}
+        Wait-State on_battery sent -Live
+        if ((Get-Content "$root/requests.txt")[-1] -ne $action) { throw "Expected $action" }
+        Set-Sample FSD
+        Wait-State forced_shutdown sent -Live
+        if ((Get-Content "$root/requests.txt")[-1] -ne '/s /t 0') { throw 'Emergency did not escalate to shutdown' }
+        Expect-Http countdown 409 $auth @{id=$id; choice='now'}
+    }
     Set-Sample OL
     $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
     Expect-Http config 200 $auth @{revision=$saved.revision; yaml=$doc.yaml}

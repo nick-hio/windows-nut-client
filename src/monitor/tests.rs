@@ -1390,3 +1390,48 @@ async fn suspend_is_only_for_ordinary_battery_and_never_blocks_emergencies() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn controls_bind_to_a_live_countdown_and_cannot_defer_an_emergency() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 10;
+    config.shutdown.contact_loss_seconds = Some(20);
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let mut observe = |power| {
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(power),
+            SystemTime::now(),
+            false,
+        );
+        live.lock().unwrap().decision(&config)
+    };
+    let choose = |id, choice| live.lock().unwrap().choose(&config, id, choice);
+    let id = || live.lock().unwrap().controls(&config).unwrap().id;
+    observe(Power::OnBattery);
+    let first = id();
+    assert!(choose(first, Choice::Extend));
+    assert!(!choose(first, Choice::Extend));
+    tokio::time::advance(Duration::from_secs(11)).await;
+    assert_eq!(observe(Power::OnBattery).remaining_seconds, Some(59.));
+    assert_eq!(observe(Power::LowBattery).action, Action::DryRun);
+    assert!(!choose(first, Choice::Now));
+    observe(Power::Online);
+    observe(Power::OnBattery);
+    assert!(!choose(first, Choice::Now));
+    assert!(choose(id(), Choice::Now));
+    assert_eq!(observe(Power::Online).action, Action::Idle);
+    observe(Power::OnBattery);
+    let latest = id();
+    assert!(choose(latest, Choice::Now));
+    assert_eq!(observe(Power::Unknown).action, Action::Pending);
+    assert!(!choose(latest, Choice::Extend));
+    assert_eq!(observe(Power::OnBattery).action, Action::Pending);
+    assert!(choose(id(), Choice::Now));
+    assert_eq!(observe(Power::OnBattery).action, Action::DryRun);
+}

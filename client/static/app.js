@@ -97,6 +97,16 @@ function updateCountdown() {
   const seconds = Math.ceil((deadline - performance.now()) / 1000);
   const label = lastStatus.state.power === "unknown" ? "Contact loss" : "Pending";
   $("action").textContent = seconds > 0 ? label + " · " + seconds + "s" : "Awaiting next poll";
+  if (lastStatus.controls) {
+    const action = lastStatus.rules.action ?? "shutdown";
+    const label = { shutdown: "Shutdown", hibernate: "Hibernate", sleep: "Sleep" }[action];
+    $("countdownLabel").textContent = (lastStatus.dry_run ? "Dry run · " : "") + label +
+      (seconds > 0 ? " in " + seconds + "s" : " · Awaiting next poll");
+    $("remaining").max = lastStatus.rules.delay_seconds + (lastStatus.controls.extended ? 60 : 0);
+    $("remaining").value = Math.max(0, seconds);
+    $("extend").disabled = seconds <= 0 || changingCountdown || lastStatus.controls.extended;
+    $("expedite").disabled = seconds <= 0 || changingCountdown;
+  }
   if (seconds <= 0) clearInterval(countdown);
 }
 function show(data, requestedAt) {
@@ -145,6 +155,7 @@ function show(data, requestedAt) {
   $("rulesTitle").textContent = ({sleep:"Sleep", hibernate:"Hibernate", shutdown:"Shutdown"})[ordinary] + " rules";
   $("mode").textContent = data.dry_run ? "Dry run" : "Live";
   $("mode").classList.toggle("live", !data.dry_run);
+  $("countdown").hidden = !data.controls;
   if (data.action === "pending") updateCountdown();
   else $("action").textContent = labels[data.action];
   if (state.power === "on_battery" && ordinary !== "shutdown") {
@@ -164,6 +175,31 @@ function show(data, requestedAt) {
   if (page === "overview") renderHistory(data);
   if (page === "prefs") $("prefZone").onchange();
 }
+let changingCountdown = false;
+async function changeCountdown(choice) {
+  const current = session, controls = lastStatus?.controls;
+  if (!controls || changingCountdown) return;
+  if (choice === "now" && !lastStatus.dry_run &&
+      !confirm("Request " + lastStatus.rules.action + " now if the UPS still qualifies?")) return;
+  changingCountdown = true;
+  updateCountdown();
+  try {
+    const start = performance.now();
+    const data = await api("countdown", { id: controls.id, choice });
+    if (current === session && controls.id === lastStatus?.controls?.id) {
+      show(data, start);
+      $("notice").textContent = "";
+    }
+  } catch (error) {
+    if (current === session) $("notice").textContent = error.message;
+  } finally {
+    changingCountdown = false;
+    if (current === session) await refresh();
+  }
+}
+$("extend").onclick = () => changeCountdown("extend");
+$("expedite").onclick = () => changeCountdown("now");
+
 async function refresh() {
   clearTimeout(timer);
   const request = ++statusRequest;
