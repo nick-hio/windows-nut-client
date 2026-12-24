@@ -22,7 +22,7 @@ function dashboard() {
       required: tag.includes("required"), disabled: false, hidden: tag.includes("hidden"),
       showModal() { this.open = true; },
       close() { this.open = false; },
-      replaceChildren() {}, append() {}, reportValidity() { return true; },
+      children: [], replaceChildren() { this.children = []; }, append(...nodes) { this.children.push(...nodes); }, reportValidity() { return true; },
       get valueAsNumber() { return Number(this.value); },
     };
   }
@@ -37,7 +37,7 @@ function dashboard() {
       getElementById: (id) => ui[id],
       createElement: () => ({
         setAttribute() {},
-        append(input) { this.input = input; },
+        append(...nodes) { this.input = nodes[0]; this.lastElementChild = nodes.at(-1); },
         prepend(input) { this.input = input; },
         get valueAsNumber() { return Number(this.value); },
       }),
@@ -582,4 +582,24 @@ test("leaving Device clears an unfinished variable description", async () => {
   await app.ui.home.onclick();
   await app.ui.deviceNav.onclick();
   assert.equal(app.ui.variableDescription.textContent, "");
+});
+
+test("Device refresh preserves unchanged serial text and updates a changed reading", async () => {
+  const app = dashboard();
+  const data = { ...dry, state: { power: "online", sampled_at: "2026-12-24T00:00:00Z" } };
+  await app.login(data);
+  await app.ui.deviceNav.onclick();
+  const serial = app.ui.identity.children[2].lastElementChild;
+  let writes = 0, text = serial.textContent;
+  Object.defineProperty(serial, "textContent", {
+    get() { return text; },
+    set(value) { writes++; text = value; },
+  });
+  app.replies.push(data);
+  await app.poll();
+  assert.equal(app.ui.identity.children[2].lastElementChild, serial);
+  assert.equal(writes, 0);
+  app.replies.push({ ...data, secondary: true, dry_run: false, registration: "Registered" });
+  await app.poll();
+  assert.equal(app.ui.identity.children[6].lastElementChild.textContent, "Registered");
 });

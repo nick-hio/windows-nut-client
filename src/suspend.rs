@@ -9,10 +9,25 @@ use windows_sys::Win32::{
         TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
     },
     System::{
-        Power::{IsPwrHibernateAllowed, SetSuspendState},
+        Power::{CallNtPowerInformation, IsPwrHibernateAllowed, LastWakeTime, SetSuspendState},
         Threading::{GetCurrentProcess, OpenProcessToken},
     },
 };
+
+pub fn last_wake() -> Option<u64> {
+    let mut wake = 0u64;
+    // SAFETY: LastWakeTime has no input and writes one ULONGLONG.
+    let status = unsafe {
+        CallNtPowerInformation(
+            LastWakeTime,
+            null(),
+            0,
+            (&raw mut wake).cast(),
+            size_of::<u64>() as u32,
+        )
+    };
+    (status == 0).then_some(wake)
+}
 
 pub fn hibernate_available() -> bool {
     // SAFETY: this only queries the local Windows power policy.

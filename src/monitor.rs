@@ -200,11 +200,17 @@ impl Control {
     }
 }
 
+// Windows may report success on either side of the actual sleep.
+struct Resume {
+    last_wake: Option<u64>,
+}
+
 #[derive(Default)]
 struct Rule {
     control: Option<Control>,
     since: Option<Instant>,
     last_battery: Option<Instant>,
+    resume: Option<Resume>,
     thresholds: Thresholds,
     missed_poll: bool,
     sent: Option<(Urgency, Instant)>,
@@ -218,6 +224,7 @@ impl Rule {
         self.since = None;
         self.thresholds = Thresholds::default();
         self.last_battery = None;
+        self.resume = None;
         self.missed_poll = false;
         self.queued = None;
     }
@@ -684,7 +691,8 @@ async fn drive<R, D>(
                             state.decision=state.latest_decision.clone();
                             if state.decision.action==Action::Shutdown {state.decision=Decision::default();}
                             rule.queued=None;
-                            log::record(dir, "Cancelled shutdown because the reading expired or no longer qualifies");
+                            rule.resume = None;
+                            log::record(dir, "Cancelled power action because the reading expired or no longer qualifies");
                         }
                     }
                 }
@@ -749,13 +757,48 @@ async fn attempt<F: Future<Output = CommandResult>>(
         timeout(COMMAND_TIMEOUT, command).await
     }
     .unwrap_or_else(|_| Err("command timed out".into()));
-    if result.is_err() && !live.lock().unwrap().still_qualifies(config, level) {
-        return None;
+    if result.is_err() {
+        let state = live.lock().unwrap();
+        // A helper timeout during a polling gap may itself be the first
+        // result after wake. Let finish restart the contact-loss interval.
+        if !(state.still_qualifies(config, level)
+            || level == Urgency::Suspend && !state.fresh(config))
+        {
+            return None;
+        }
     }
     Some((level, result))
 }
 
+fn wake_time() -> Option<u64> {
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    {
+        crate::suspend::last_wake()
+    }
+    #[cfg(any(not(windows), feature = "test-recorder"))]
+    {
+        None
+    }
+}
+
 impl Rule {
+    fn check_resume(&mut self, wake: Option<u64>, stale: bool, now: Instant) {
+        let Some(watch) = &mut self.resume else {
+            return;
+        };
+        let resumed = wake
+            .zip(watch.last_wake)
+            .is_some_and(|(new, old)| new != old);
+        watch.last_wake = wake.or(watch.last_wake);
+        if self.last_battery.is_some() && (resumed || stale) {
+            self.clear_timers();
+            self.last_battery = Some(now);
+            if matches!(self.sent, Some((Urgency::Suspend, _))) {
+                self.sent = Some((Urgency::Suspend, now + Duration::from_secs(120)));
+            }
+        }
+    }
+
     fn observe(
         &mut self,
         config: &Config,
@@ -776,6 +819,12 @@ impl Rule {
         // intervals, whichever is longer. Never extend telemetry freshness.
         // Contact loss has its own timer based on the last confirmed outage.
         let continuity = Duration::from_secs(60.max(3 * (config.poll_seconds + 8)));
+        // A failed poll can finish on wake before the suspend helper.
+        // Never count failures on opposite sides of a monitoring pause
+        // together, even on sleeps shorter than the continuity limit.
+        if self.resume.is_some() {
+            self.check_resume(wake_time(), !state.fresh(config), now);
+        }
         // A successful suspend can restart the loss interval more recently
         // than the last poll. It never refreshes the telemetry itself.
         if state
@@ -783,15 +832,10 @@ impl Rule {
             .max(self.last_battery)
             .is_some_and(|last| now.duration_since(last) > continuity)
         {
-            // A poll may complete on wake just before the helper returns.
-            let resuming = in_flight == Some(Urgency::Suspend) && self.last_battery.is_some();
-            if self.last_battery.is_some() && !resuming {
+            if self.last_battery.is_some() {
                 log::record(dir, "Cleared outage history after a long gap between polls");
             }
             self.clear_timers();
-            if resuming {
-                self.last_battery = Some(now);
-            }
         } else if self
             .last_battery
             .is_some_and(|last| now.duration_since(last) > continuity)
@@ -860,6 +904,13 @@ impl Rule {
         } else {
             Some(request.level)
         };
+        if launch {
+            self.resume = (request.level == Urgency::Suspend).then(|| Resume {
+                last_wake: wake_time(),
+            });
+        } else if !running && !matches!(self.sent, Some((Urgency::Suspend, _))) {
+            self.resume = None;
+        }
         if decision.action == Action::Shutdown && active_level == Some(Urgency::Suspend) {
             decision.action = match config.shutdown.action {
                 PowerAction::Sleep => Action::Sleep,
@@ -910,6 +961,12 @@ impl Rule {
     ) -> Option<Request> {
         let escalate = result.is_err() || !config.shutdown.force || level == Urgency::Suspend;
         let mut state = live.lock().unwrap();
+        if level == Urgency::Suspend {
+            self.check_resume(wake_time(), !state.fresh(config), Instant::now());
+            if result.is_err() {
+                self.resume = None;
+            }
+        }
         state.decision = Decision::action(match result {
             Ok(()) => {
                 self.sent = Some((level, Instant::now() + Duration::from_secs(120)));

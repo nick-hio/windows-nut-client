@@ -229,7 +229,7 @@ fn refresh(window: HWND) {
     if !live.fresh(&server.config) {
         return;
     }
-    let previous = LAST.get();
+    let previous = Tray::previous_for(&server.config, LAST.get());
     let tray = Tray::new(&live.sample, live.decision(&server.config).action, previous);
     drop(live);
     drop(server);

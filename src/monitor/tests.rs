@@ -1615,13 +1615,34 @@ async fn suspend_restarts_the_loss_interval_without_refreshing_old_data() {
     config.shutdown.on_battery_seconds = Some(0);
     config.shutdown.delay_seconds = 0;
     config.shutdown.dry_run = false;
-    for (seconds, poll_first) in [(35, false), (61, false), (600, false), (600, true)] {
+    config.poll_seconds = 1;
+    for (seconds, poll_first) in [
+        (35, false),
+        (35, true),
+        (61, false),
+        (600, false),
+        (600, true),
+    ] {
         let live = Mutex::new(Live::default());
         let mut rule = Rule::default();
         let observe = |rule: &mut Rule, reading| {
             rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None)
         };
         let request = observe(&mut rule, sample(Power::OnBattery)).unwrap();
+        if poll_first {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(
+                rule.observe(
+                    &config,
+                    dir.path(),
+                    &live,
+                    Err("before sleep".into()),
+                    SystemTime::now(),
+                    Some(request.level)
+                )
+                .is_none()
+            );
+        }
         tokio::time::advance(Duration::from_secs(seconds)).await;
         assert_eq!(live.lock().unwrap().current(&config).power, Power::Unknown);
         if poll_first {
@@ -1838,4 +1859,84 @@ async fn run_now_survives_an_older_metric_rejoining_the_countdown() {
     };
     tokio::select! { _=worker=>unreachable!(), _=user=>{} }
     assert!(sent.get());
+}
+
+#[test]
+fn short_wake_separates_failures_but_a_stalled_suspend_does_not() {
+    let mut config = example();
+    config.shutdown.contact_loss_seconds = Some(2);
+    config.shutdown.dry_run = false;
+    let start = Instant::now();
+    for (wake, expected) in [(10, Action::Shutdown), (11, Action::Pending)] {
+        let mut rule = Rule {
+            last_battery: Some(start),
+            missed_poll: true,
+            resume: Some(Resume {
+                last_wake: Some(10),
+            }),
+            ..Default::default()
+        };
+        let now = start + Duration::from_secs(3);
+        rule.check_resume(Some(wake), false, now);
+        let decision = rule.evaluate(&config.shutdown, &Sample::default(), now);
+        assert_eq!(decision.action, expected);
+        assert_eq!(decision.remaining_seconds, (wake == 11).then_some(2.));
+        assert_eq!(
+            rule.evaluate(
+                &config.shutdown,
+                &sample(Power::ForcedShutdown).unwrap(),
+                now
+            )
+            .action,
+            Action::Shutdown
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn contact_loss_survives_early_success_or_late_timeout_on_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.action = PowerAction::Hibernate;
+    config.shutdown.contact_loss_seconds = Some(30);
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    config.shutdown.dry_run = false;
+    for early in [false, true] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let poll = |rule: &mut Rule, reading| {
+            rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None)
+        };
+        let request = poll(&mut rule, sample(Power::OnBattery)).unwrap();
+        let command = attempt(&config, dir.path(), &live, request, |_| async {
+            if !early {
+                sleep(Duration::from_secs(605)).await;
+            }
+            Ok(())
+        });
+        tokio::pin!(command);
+        if !early {
+            tokio::select! {
+                biased;
+                _ = &mut command => panic!("unexpected completion"),
+                _ = tokio::time::advance(Duration::from_secs(600)) => {}
+            }
+        }
+        if let Some((level, result)) = command.await {
+            rule.finish(&config, dir.path(), &live, level, result);
+        }
+        if early {
+            tokio::time::advance(Duration::from_secs(600)).await;
+        }
+        assert!(poll(&mut rule, Err("offline".into())).is_none());
+        tokio::time::advance(Duration::from_secs(29)).await;
+        assert!(poll(&mut rule, Err("offline".into())).is_none());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            poll(&mut rule, Err("offline".into())).map(|r| r.level),
+            Some(Urgency::Normal),
+            "early={early}"
+        );
+    }
 }

@@ -15,6 +15,18 @@ pub struct Tray {
 }
 
 impl Tray {
+    pub fn previous_for(
+        config: &std::sync::Arc<crate::config::Config>,
+        last: Option<Self>,
+    ) -> Option<Self> {
+        use std::{cell::Cell, sync::Arc};
+        thread_local! {
+            static SOURCE: Cell<Option<Arc<crate::config::Config>>> = const { Cell::new(None) };
+        }
+        let old = SOURCE.replace(Some(config.clone()))?;
+        last.filter(|_| Arc::ptr_eq(&old, config) || crate::history::same_source(&old, config))
+    }
+
     pub fn new(sample: &Sample, action: Action, previous: Option<Self>) -> Self {
         use Power::*;
         let mains_restored = sample.mains_restored();
@@ -182,4 +194,30 @@ fn tray_transitions() {
     let lost = Tray::new(&Sample::default(), Action::Idle, None);
     assert!(lost.alert(Some(falling)).is_some());
     assert!(lost.alert(Some(lost)).is_none());
+}
+
+#[test]
+fn switching_ups_resets_tray_transitions() {
+    use crate::config::{Secrets, parse};
+    use std::sync::Arc;
+    let example = || parse(include_str!("../config.example.yaml"), &Secrets::test()).unwrap();
+    let outage = Tray::new(
+        &Sample {
+            power: Power::OnBattery,
+            ..Default::default()
+        },
+        Action::Idle,
+        None,
+    );
+    let first = Arc::new(example());
+    Tray::previous_for(&first, None);
+    let mut changed = example();
+    changed.poll_seconds += 1;
+    assert_eq!(
+        Tray::previous_for(&Arc::new(changed), Some(outage)),
+        Some(outage)
+    );
+    let mut other = example();
+    other.nut.ups = "second".into();
+    assert_eq!(Tray::previous_for(&Arc::new(other), Some(outage)), None);
 }

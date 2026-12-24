@@ -647,16 +647,20 @@ $("retentionForm").onsubmit = async (event) => {
 };
 
 function facts(id, fields) {
-  $(id).replaceChildren();
-  for (const [name, value] of fields) {
-    const field = document.createElement("div");
-    const label = document.createElement("dt");
-    const reading = document.createElement("dd");
-    label.textContent = name;
-    reading.textContent = value || "—";
-    field.append(label, reading);
-    $(id).append(field);
-  }
+  const list = $(id);
+  fields.forEach(([name, value], index) => {
+    let field = list.children[index];
+    if (!field) {
+      field = document.createElement("div");
+      const label = document.createElement("dt");
+      label.textContent = name;
+      field.append(label, document.createElement("dd"));
+      list.append(field);
+    }
+    const reading = field.lastElementChild;
+    const text = value || "—";
+    if (reading.textContent !== text) reading.textContent = text;
+  });
 }
 
 function registrationStatus(data) {
@@ -744,7 +748,10 @@ function renderVariables(data) {
       table.append(row);
     }
   }
-  entries.forEach(([, value], index) => { table.rows[index].cells[1].textContent = value; });
+  entries.forEach(([, value], index) => {
+    const cell = table.rows[index].cells[1];
+    if (cell.textContent !== value) cell.textContent = value;
+  });
 }
 $("variableFilter").oninput = () => renderVariables(lastStatus);
 
