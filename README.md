@@ -28,7 +28,7 @@ The installer copies the executable to a new `%ProgramFiles%\WindowsNUTClient` f
 
 Open `wnc.exe` and select **Open dashboard**. You can also move the executable to a private, writable folder before launch.
 
-- The tray battery shows charge and power state. Hover for status and runtime. A gray cross means readings are unavailable. Turn off Windows alerts in **Preferences** under **Tray notifications**. Windows notification settings can suppress alerts.
+- The tray battery shows charge and power state. Hover for status and runtime. A dash means the UPS did not report its charge. A cross on a gray battery means readings are unavailable. Turn off Windows alerts in **Preferences** under **Tray notifications**. Windows notification settings can suppress alerts.
 - Closing the app window keeps monitoring active by default. Click the app icon in the notification area to reopen it.
 - To stop monitoring, right-click the icon and choose **Exit**. Check **Show hidden icons** if needed.
 

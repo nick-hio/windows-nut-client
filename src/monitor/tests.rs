@@ -1553,7 +1553,10 @@ async fn accepted_shortcut_does_not_skip_future_delays() {
         let id = live.lock().unwrap().controls(&config).unwrap().id;
         assert!(live.lock().unwrap().choose(&config, id, Choice::Now));
         let request = poll(&mut rule).unwrap();
-        rule.finish(&config, dir.path(), &live, request.level, Ok(()));
+        let (level, result) = attempt(&config, dir.path(), &live, request, |_| async { Ok(()) })
+            .await
+            .unwrap();
+        rule.finish(&config, dir.path(), &live, level, result);
         for _ in 0..24 {
             tokio::time::advance(Duration::from_secs(5)).await;
             assert!(poll(&mut rule).is_none());
@@ -1629,6 +1632,15 @@ async fn suspend_restarts_the_loss_interval_without_refreshing_old_data() {
             rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None)
         };
         let request = observe(&mut rule, sample(Power::OnBattery)).unwrap();
+        let command = attempt(&config, dir.path(), &live, request, |_| {
+            std::future::pending()
+        });
+        tokio::pin!(command);
+        tokio::select! {
+            biased;
+            _ = &mut command => panic!("unexpected completion"),
+            _ = std::future::ready(()) => {}
+        }
         if poll_first {
             tokio::time::advance(Duration::from_secs(1)).await;
             assert!(
@@ -1871,13 +1883,18 @@ fn short_wake_separates_failures_but_a_stalled_suspend_does_not() {
         let mut rule = Rule {
             last_battery: Some(start),
             missed_poll: true,
+            ..Default::default()
+        };
+        let mut state = Live {
+            checked: Some(SystemTime::now()),
+            observed: Some(start),
             resume: Some(Resume {
                 last_wake: Some(10),
             }),
             ..Default::default()
         };
         let now = start + Duration::from_secs(3);
-        rule.check_resume(Some(wake), false, now);
+        rule.check_resume(&mut state, &config, now, || Some(wake));
         let decision = rule.evaluate(&config.shutdown, &Sample::default(), now);
         assert_eq!(decision.action, expected);
         assert_eq!(decision.remaining_seconds, (wake == 11).then_some(2.));
@@ -2042,12 +2059,13 @@ async fn a_late_helper_timeout_cannot_reuse_run_now_after_wake() {
         let id = live.lock().unwrap().controls(&config).unwrap().id;
         assert!(live.lock().unwrap().choose(&config, id, Choice::Now));
         let request = poll(&mut rule).unwrap();
+        live.lock().unwrap().resume = Some(Resume {
+            last_wake: confirmed.then_some(10),
+        });
         tokio::time::advance(Duration::from_secs(600)).await;
         if confirmed {
-            rule.resume = Some(Resume {
-                last_wake: Some(10),
-            });
-            rule.check_resume(Some(11), false, Instant::now());
+            let mut state = live.lock().unwrap();
+            rule.check_resume(&mut state, &config, Instant::now(), || Some(11));
         }
         rule.finish(
             &config,
@@ -2184,10 +2202,13 @@ async fn late_suspend_result_does_not_restart_the_loss_interval_twice() {
         )
     };
     let request = poll(&mut rule, sample(Power::OnBattery), None).unwrap();
-    rule.resume = Some(Resume {
-        last_wake: Some(10),
-    });
-    rule.check_resume(Some(11), false, Instant::now());
+    {
+        let mut state = live.lock().unwrap();
+        state.resume = Some(Resume {
+            last_wake: Some(10),
+        });
+        rule.check_resume(&mut state, &config, Instant::now(), || Some(11));
+    }
     for _ in 0..4 {
         tokio::time::advance(Duration::from_secs(5)).await;
         assert!(poll(&mut rule, Err("offline".into()), Some(request.level)).is_none());
@@ -2204,4 +2225,128 @@ async fn late_suspend_result_does_not_restart_the_loss_interval_twice() {
         poll(&mut rule, Err("offline".into()), None).map(|r| r.level),
         Some(Urgency::Normal)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn pause_before_suspend_dispatch_does_not_rearm_contact_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.contact_loss_seconds = Some(30);
+    config.shutdown.action = PowerAction::Sleep;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let poll = |rule: &mut Rule, reading, running| {
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            reading,
+            SystemTime::now(),
+            running,
+        )
+    };
+    let request = poll(&mut rule, sample(Power::OnBattery), None).unwrap();
+    // A poll completes after an unrelated pause while the before hook is
+    // still pending. No suspend helper has been dispatched.
+    tokio::time::advance(Duration::from_secs(65)).await;
+    assert!(poll(&mut rule, Err("offline".into()), Some(request.level)).is_none());
+    assert!(
+        attempt(&config, dir.path(), &live, request, |_| async {
+            panic!("expired suspend request");
+        })
+        .await
+        .is_none()
+    );
+    for _ in 0..=30 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(poll(&mut rule, Err("offline".into()), None).is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn emergency_during_suspend_suppression_cannot_start_an_ordinary_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.action = PowerAction::Sleep;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let mut actions = Vec::new();
+    for elapsed in (0..=180).step_by(5) {
+        if elapsed > 0 {
+            tokio::time::advance(Duration::from_secs(5)).await;
+        }
+        let (power, charge) = match elapsed {
+            65 => (Power::LowBattery, 20.),
+            70..=175 => (Power::OnBattery, 30.),
+            _ => (Power::OnBattery, 25.),
+        };
+        let reading = Ok(Sample {
+            power,
+            battery_percent: Some(charge),
+            ..Default::default()
+        });
+        if let Some(request) =
+            rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None)
+        {
+            let (level, result) =
+                attempt(&config, dir.path(), &live, request, |level| async move {
+                    if level == Urgency::Suspend {
+                        Ok(())
+                    } else {
+                        Err("rejected".into())
+                    }
+                })
+                .await
+                .unwrap();
+            actions.push((elapsed, level));
+            rule.finish(&config, dir.path(), &live, level, result);
+        }
+    }
+    assert_eq!(actions, [(60, Urgency::Suspend), (65, Urgency::LowBattery)]);
+    assert_eq!(live.lock().unwrap().decision.remaining_seconds, Some(60.));
+}
+
+#[tokio::test(start_paused = true)]
+async fn poll_before_suspend_success_does_not_start_the_next_countdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.action = PowerAction::Sleep;
+    config.shutdown.dry_run = false;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 60;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let poll = |rule: &mut Rule, running| {
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(Power::OnBattery),
+            SystemTime::now(),
+            running,
+        )
+    };
+    for _ in 0..12 {
+        assert!(poll(&mut rule, None).is_none());
+        tokio::time::advance(Duration::from_secs(5)).await;
+    }
+    let request = poll(&mut rule, None).unwrap();
+    // No wake timestamp. A fresh battery poll wins the race with a
+    // successful helper after the cached telemetry has expired.
+    live.lock().unwrap().resume = Some(Resume { last_wake: None });
+    tokio::time::advance(Duration::from_secs(600)).await;
+    assert!(poll(&mut rule, Some(request.level)).is_none());
+    rule.finish(&config, dir.path(), &live, request.level, Ok(()));
+    for _ in 0..24 {
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(poll(&mut rule, None).is_none());
+    }
+    let state = live.lock().unwrap();
+    assert_eq!(state.decision.remaining_seconds, Some(60.));
+    assert!(state.controls(&config).is_some());
 }

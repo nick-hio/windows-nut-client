@@ -124,9 +124,12 @@ impl Tray {
                     continue;
                 }
                 pixels[(31 - y) * 32 + x] = if (8..24).contains(&x) && (4..25).contains(&y) {
-                    if self.power == Power::Unknown
-                        && (x.abs_diff(y) < 2 || (31 - x).abs_diff(y) < 2)
-                    {
+                    let marker = if self.power == Power::Unknown {
+                        x.abs_diff(y) < 2 || (31 - x).abs_diff(y) < 2
+                    } else {
+                        self.charge.is_none() && (10..22).contains(&x) && (13..17).contains(&y)
+                    };
+                    if marker {
                         0xffffffff
                     } else if self.charge.is_some_and(|c| (y - 4) * 100 < 21 * c as usize) {
                         color
@@ -173,6 +176,20 @@ fn tray_transitions() {
     assert_eq!(pixels[24 * 32 + 12], pixels[32 + 12]);
     assert_ne!(pixels[8 * 32 + 12], pixels[32 + 12]);
     assert_ne!(online.pixels(), outage.pixels());
+    let missing = Tray {
+        charge: None,
+        ..online
+    };
+    let empty = Tray {
+        charge: Some(0),
+        ..online
+    };
+    assert_eq!(missing.pixels()[16 * 32 + 15], 0xffffffff);
+    assert_ne!(missing.pixels(), empty.pixels());
+    assert_ne!(
+        missing.pixels(),
+        Tray::new(&Sample::default(), Action::Idle, None).pixels()
+    );
     sample.battery_percent = Some(25.);
     let falling = Tray::new(&sample, Action::Idle, None);
     assert_ne!(falling.pixels(), outage.pixels());

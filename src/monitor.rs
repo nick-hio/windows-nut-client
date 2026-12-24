@@ -221,7 +221,6 @@ struct Rule {
     control: Option<Control>,
     since: Option<Instant>,
     last_battery: Option<Instant>,
-    resume: Option<Resume>,
     thresholds: Thresholds,
     missed_poll: bool,
     sent: Option<(Urgency, Instant)>,
@@ -235,7 +234,6 @@ impl Rule {
         self.since = None;
         self.thresholds = Thresholds::default();
         self.last_battery = None;
-        self.resume = None;
         self.missed_poll = false;
         self.queued = None;
     }
@@ -290,8 +288,12 @@ impl Rule {
         let level = Urgency::for_sample(rules, state.power);
         // The helper can return on wake. Do not consume another ordinary
         // countdown during duplicate suppression. Emergencies still escalate.
-        if level == Urgency::Suspend && matches!(self.sent, Some((Urgency::Suspend, _))) {
-            return Decision::action(Sent);
+        if matches!(self.sent, Some((Urgency::Suspend, _))) {
+            return if level == Urgency::Suspend {
+                Decision::action(Sent)
+            } else {
+                self.request(rules, level, now, 0.)
+            };
         }
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
         let pending = self.thresholds.update(rules, state, elapsed, now);
@@ -510,6 +512,7 @@ pub struct Live {
     release: Option<tokio::sync::watch::Sender<bool>>,
     decision: Decision,
     qualifying: Option<Request>,
+    resume: Option<Resume>,
     latest_decision: Decision,
     checked: Option<SystemTime>,
     observed: Option<Instant>,
@@ -713,7 +716,7 @@ async fn drive<R, D>(
                             state.decision=state.latest_decision.clone();
                             if state.decision.action==Action::Shutdown {state.decision=Decision::default();}
                             rule.queued=None;
-                            rule.resume = None;
+                            state.resume = None;
                             log::record(dir, "Cancelled power action because the reading expired or no longer qualifies");
                         }
                     }
@@ -762,8 +765,15 @@ async fn attempt<F: Future<Output = CommandResult>>(
         }
     }
     let level = request.level;
-    if level == Urgency::Suspend && live.lock().unwrap().current(config).power != Power::OnBattery {
-        return None;
+    if level == Urgency::Suspend {
+        let mut state = live.lock().unwrap();
+        if state.current(config).power != Power::OnBattery {
+            return None;
+        }
+        // A pause during a before hook is not a wake from our own suspend.
+        state.resume = Some(Resume {
+            last_wake: wake_time(),
+        });
     }
     let command = send(level);
     tokio::pin!(command);
@@ -796,15 +806,23 @@ fn wake_time() -> Option<u64> {
 }
 
 impl Rule {
-    fn check_resume(&mut self, wake: Option<u64>, stale: bool, now: Instant) {
-        let Some(watch) = &mut self.resume else {
+    fn check_resume(
+        &mut self,
+        state: &mut Live,
+        config: &Config,
+        now: Instant,
+        wake_time: impl FnOnce() -> Option<u64>,
+    ) {
+        let Some(watch) = &mut state.resume else {
             return;
         };
+        let wake = wake_time();
         let resumed = wake
             .zip(watch.last_wake)
             .is_some_and(|(new, old)| new != old);
         watch.last_wake = wake.or(watch.last_wake);
-        if self.last_battery.is_some() && (resumed || stale) {
+        if self.last_battery.is_some() && (resumed || !state.fresh(config)) {
+            state.resume = None;
             self.clear_timers();
             self.last_battery = Some(now);
             if resumed || matches!(self.sent, Some((Urgency::Suspend, _))) {
@@ -836,9 +854,7 @@ impl Rule {
         // A failed poll can finish on wake before the suspend helper.
         // Never count failures on opposite sides of a monitoring pause
         // together, even on sleeps shorter than the continuity limit.
-        if self.resume.is_some() {
-            self.check_resume(wake_time(), !state.fresh(config), now);
-        }
+        self.check_resume(&mut state, config, now, wake_time);
         // A successful suspend can restart the loss interval more recently
         // than the last poll. It never refreshes the telemetry itself.
         if state
@@ -923,12 +939,11 @@ impl Rule {
         } else {
             Some(request.level)
         };
-        if launch {
-            self.resume = (request.level == Urgency::Suspend).then(|| Resume {
-                last_wake: wake_time(),
-            });
-        } else if !running && !matches!(self.sent, Some((Urgency::Suspend, _))) {
-            self.resume = None;
+        if launch
+            || self.last_battery.is_none()
+            || (!running && !matches!(self.sent, Some((Urgency::Suspend, _))))
+        {
+            state.resume = None;
         }
         if decision.action == Action::Shutdown && active_level == Some(Urgency::Suspend) {
             decision.action = match config.shutdown.action {
@@ -981,11 +996,11 @@ impl Rule {
         let escalate = result.is_err() || !config.shutdown.force || level == Urgency::Suspend;
         let mut state = live.lock().unwrap();
         if level == Urgency::Suspend {
-            self.check_resume(wake_time(), !state.fresh(config), Instant::now());
+            self.check_resume(&mut state, config, Instant::now(), wake_time);
             // A wake may clear Run now before the next poll reads Live.
             state.control = self.control;
             if result.is_err() {
-                self.resume = None;
+                state.resume = None;
             }
         }
         // A changed Windows wake timestamp confirms a sleep even when
@@ -1003,13 +1018,16 @@ impl Rule {
                 // shutdown must qualify under the configured delay again.
                 self.control = None;
                 state.control = None;
-                if level == Urgency::Suspend && self.resume.is_some() {
-                    // If a poll already observed the wake, keep its loss
-                    // deadline and any missed polls since then.
+                if level == Urgency::Suspend {
+                    // Discard ordinary timers even if a battery poll ran
+                    // after wake but before the helper reported success.
                     self.since = None;
                     self.thresholds = Thresholds::default();
-                    self.last_battery = self.last_battery.map(|_| Instant::now());
-                    self.missed_poll = false;
+                    if state.resume.is_some() {
+                        // Keep any loss deadline already started on wake.
+                        self.last_battery = self.last_battery.map(|_| Instant::now());
+                        self.missed_poll = false;
+                    }
                 }
                 // A suspend helper can finish on wake. The PC still needs
                 // its login if it comes back on battery.
