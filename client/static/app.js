@@ -326,6 +326,7 @@ function fillPage(doc) {
     for (const key of ["host", "port", "ups"]) $(key).value = doc.config.nut[key];
     $("poll_seconds").value = doc.config.poll_seconds;
     $("authenticate").checked = doc.config.nut.authenticate;
+    $("secondary").checked = doc.config.nut.secondary ?? false;
     $("preview").replaceChildren();
     for (const [index, line] of doc.yaml.trimEnd().split("\n").entries()) {
       const row = document.createElement("span");
@@ -437,6 +438,7 @@ $("discover").onclick = async () => {
   try {
     const body = draft("connection");
     body.config.poll_seconds = edit.config.poll_seconds;
+    body.config.nut.secondary = false;
     const devices = await api("discover", body);
     if (request !== probeRequest) return;
     const entries = Object.entries(devices);
@@ -505,6 +507,7 @@ function draft(kind) {
     for (const key of ["host", "ups"]) config.nut[key] = $(key).value;
     config.nut.port = $("port").value === "" ? 3493 : $("port").valueAsNumber;
     config.nut.authenticate = $("authenticate").checked;
+    config.nut.secondary = $("secondary").checked;
     config.poll_seconds = $("poll_seconds").valueAsNumber;
   }
   return { revision, config };
@@ -597,6 +600,11 @@ function facts(id, fields) {
   }
 }
 
+function registrationStatus(data) {
+  if (!data.secondary) return "Off";
+  return data.dry_run ? "Inactive in dry run" : data.registration || "Connecting…";
+}
+
 function showDevice(data) {
   const v = data.variables ?? {};
   renderVariables(data);
@@ -609,6 +617,7 @@ function showDevice(data) {
     ["Serial number", v["device.serial"] || v["ups.serial"]],
     ["Firmware", v["ups.firmware"]], ["Driver", v["driver.name"]],
     ["Status", v["ups.status"]],
+    ["Secondary", registrationStatus(data)],
   ]);
   function measurement(key, unit) {
     const raw = v[key]?.trim();

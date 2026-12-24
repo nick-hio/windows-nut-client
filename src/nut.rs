@@ -89,7 +89,7 @@ fn unquote(raw: &str) -> Result<String> {
     bail!("Unclosed NUT quote")
 }
 
-async fn connect(nut: &Nut, secrets: &Secrets) -> Result<BufReader<TcpStream>> {
+pub(super) async fn connect(nut: &Nut, secrets: &Secrets) -> Result<BufReader<TcpStream>> {
     let mut socket = BufReader::new(TcpStream::connect((nut.host.as_str(), nut.port)).await?);
     if nut.authenticate {
         for field in ["USERNAME", "PASSWORD"] {
@@ -110,7 +110,7 @@ async fn connect(nut: &Nut, secrets: &Secrets) -> Result<BufReader<TcpStream>> {
     Ok(socket)
 }
 
-async fn query(socket: &mut BufReader<TcpStream>, command: &str) -> Result<String> {
+pub(super) async fn query(socket: &mut BufReader<TcpStream>, command: &str) -> Result<String> {
     socket
         .get_mut()
         .write_all(format!("{command}\n").as_bytes())
@@ -258,6 +258,7 @@ mod tests {
             port: listener.local_addr().unwrap().port(),
             ups: "ups".into(),
             authenticate: true,
+            secondary: false,
         };
         let server = tokio::spawn(async move {
             let mut socket = BufReader::new(listener.accept().await.unwrap().0);

@@ -31,6 +31,8 @@ pub struct Nut {
     pub ups: String,
     #[serde(default)]
     pub authenticate: bool,
+    #[serde(default)]
+    pub secondary: bool,
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -166,6 +168,10 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     ensure!(
         host(&nut.host) && nut.port != 0 && valid(&nut.ups, 100, "_.-"),
         "Invalid NUT host, port or UPS name"
+    );
+    ensure!(
+        !nut.secondary || nut.authenticate,
+        "Secondary registration requires authentication"
     );
     if nut.authenticate {
         for key in ["NUT_USERNAME", "NUT_PASSWORD"] {

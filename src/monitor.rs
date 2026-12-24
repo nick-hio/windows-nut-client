@@ -339,6 +339,8 @@ pub struct Live {
     pub sample: Sample,
     pub error: Option<String>,
     pub shutdown_error: Option<String>,
+    pub registration: String,
+    release: Option<tokio::sync::watch::Sender<bool>>,
     decision: Decision,
     qualifying: Option<(SystemTime, Instant)>,
     latest_decision: Decision,
@@ -419,7 +421,7 @@ pub async fn read(config: &Config, secrets: &Secrets) -> Reading {
 
 pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live: Arc<Mutex<Live>>) {
     let hooks = live.lock().unwrap().hooks.clone();
-    drive(
+    let monitor = drive(
         &config,
         &dir,
         &live,
@@ -435,8 +437,17 @@ pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live:
             }
             result
         },
-    )
-    .await
+    );
+    if config.nut.secondary && !config.shutdown.dry_run {
+        let (release, released) = tokio::sync::watch::channel(false);
+        live.lock().unwrap().release = Some(release);
+        tokio::join!(
+            monitor,
+            crate::secondary::run(&config.nut, &secrets, &dir, &live, released)
+        );
+    } else {
+        monitor.await
+    }
 }
 
 type CommandResult = Result<(), String>;
@@ -582,6 +593,11 @@ impl Rule {
             state.shutdown_error = None;
         }
         let mut decision = self.evaluate(&config.shutdown, &sample, now);
+        if self.sent.is_none()
+            && let Some(tx) = &state.release
+        {
+            tx.send_if_modified(std::mem::take);
+        }
         state.latest_decision = decision.clone();
         // A failed poll during a before hook cannot retract a fresh
         // confirmed request. A newer valid poll can, including calibration.
@@ -651,6 +667,9 @@ impl Rule {
             Ok(()) => {
                 self.sent = Some((level, Instant::now() + Duration::from_secs(120)));
                 self.retry = None;
+                if let Some(tx) = &state.release {
+                    tx.send_replace(true);
+                }
                 state.shutdown_error = None;
                 log::record(dir, "Shutdown command succeeded");
                 Action::Sent

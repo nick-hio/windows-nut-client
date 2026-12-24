@@ -1319,3 +1319,35 @@ async fn failed_shutdown_reason_rechecks_eligibility_before_fallback() {
         assert_eq!(result.is_ok(), expected == 2);
     }
 }
+
+#[test]
+fn only_accepted_requests_release_the_secondary_until_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    let (release, released) = tokio::sync::watch::channel(false);
+    let live = Mutex::new(Live {
+        release: Some(release),
+        ..Default::default()
+    });
+    let mut rule = Rule::default();
+    rule.finish(
+        &config,
+        dir.path(),
+        &live,
+        Urgency::Normal,
+        Err("failed".into()),
+    );
+    assert!(!*released.borrow());
+    rule.finish(&config, dir.path(), &live, Urgency::ForcedShutdown, Ok(()));
+    assert!(*released.borrow());
+    rule.observe(
+        &config,
+        dir.path(),
+        &live,
+        sample(Power::Online),
+        SystemTime::now(),
+        false,
+    );
+    assert!(!*released.borrow());
+}

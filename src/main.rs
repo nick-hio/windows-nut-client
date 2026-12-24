@@ -10,6 +10,7 @@ mod nut;
 #[cfg(windows)]
 mod ready;
 mod reasons;
+mod secondary;
 #[cfg(windows)]
 mod service;
 #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
@@ -129,11 +130,13 @@ impl Server {
         let sample = live.current(&self.config);
         let decision = live.decision(&self.config);
         let history = live.history.snapshot();
+        let registration = live.registration.clone();
         let error = live.error.clone();
         let shutdown_error = live.shutdown_error.clone();
         drop(live);
         let nut = &self.config.nut;
         json!({
+            "registration":registration, "secondary":nut.secondary,
             "variables":sample.variables.as_ref(), "variables_truncated":sample.truncated,
             "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host,"port":nut.port, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,

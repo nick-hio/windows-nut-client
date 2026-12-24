@@ -342,7 +342,7 @@ test("connection test uses the draft, ignores obsolete results and cancel restor
   let complete;
   app.replies.push(new Promise(resolve => { complete = resolve; }));
   const test = ui.test.onclick();
-  assert.deepEqual(app.writes[0].config.nut, { ...nut, host: "candidate", port: 3494, authenticate: true });
+  assert.deepEqual(app.writes[0].config.nut, { ...nut, host: "candidate", port: 3494, authenticate: true, secondary: false });
   ui.host.value = "other";
   ui.connectionForm.oninput();
   complete({ connected: true });
