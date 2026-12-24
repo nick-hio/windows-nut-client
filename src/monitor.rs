@@ -63,7 +63,7 @@ impl Urgency {
         }
     }
     fn suppresses(self, rules: &Shutdown, next: Self) -> bool {
-        self >= next || (rules.force && self != Self::Suspend)
+        self >= next || rules.force
     }
 }
 
@@ -226,7 +226,10 @@ struct Rule {
     last_battery: Option<Instant>,
     thresholds: Thresholds,
     missed_poll: bool,
-    sent: Option<(Urgency, Instant)>,
+    // A later emergency shutdown must not shorten the quiet period
+    // before the next ordinary countdown can start.
+    suspend_until: Option<Instant>,
+    shutdown_sent: Option<(Urgency, Instant)>,
     retry: Option<(Urgency, Instant)>,
     queued: Option<Request>,
 }
@@ -251,8 +254,11 @@ impl Rule {
         use Action::*;
         // Windows may accept a request and subsequently cancel it. Require
         // the current policy to qualify again before repeating the request.
-        if self.sent.is_some_and(|(_, until)| now >= until) {
-            self.sent = None;
+        if self.shutdown_sent.is_some_and(|(_, until)| now >= until) {
+            self.shutdown_sent = None;
+        }
+        if self.suspend_until.is_some_and(|until| now >= until) {
+            self.suspend_until = None;
         }
         if self.thresholds.continuous_since.is_some()
             && let Some(control) = self.control.filter(|c| c.extended)
@@ -277,7 +283,7 @@ impl Rule {
                 let Some((limit, last)) = rules.contact_loss_seconds.zip(self.last_battery) else {
                     return Decision::action(self.thresholds.waiting_action());
                 };
-                if self.sent.is_some_and(|(sent, _)| sent >= Urgency::Normal) {
+                if self.shutdown_sent.is_some() {
                     return Decision::action(Sent);
                 }
                 // While the helper is pending, a pause can defer an old
@@ -300,17 +306,17 @@ impl Rule {
         let level = Urgency::for_sample(rules, state.power);
         // The helper can return on wake. Do not consume another ordinary
         // countdown during duplicate suppression. Emergencies still escalate.
-        if matches!(self.sent, Some((Urgency::Suspend, _))) {
-            return if level == Urgency::Suspend {
-                Decision::action(Sent)
-            } else {
-                self.request(rules, level, now, 0.)
-            };
-        }
-        let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
-        let pending = self.thresholds.update(rules, state, elapsed, now);
+        let pending = if self.suspend_until.is_some() {
+            if level == Urgency::Suspend {
+                return Decision::action(Sent);
+            }
+            None
+        } else {
+            let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
+            self.thresholds.update(rules, state, elapsed, now)
+        };
         if self
-            .sent
+            .shutdown_sent
             .is_some_and(|(sent, _)| sent.suppresses(rules, level))
         {
             return Decision::action(Sent);
@@ -835,11 +841,11 @@ impl Rule {
             .zip(watch.last_wake)
             .is_some_and(|(new, old)| new != old);
         watch.last_wake = wake.or(watch.last_wake);
-        if resumed || (stale && matches!(self.sent, Some((Urgency::Suspend, _)))) {
+        if resumed || (stale && self.suspend_until.is_some()) {
             state.resume = None;
             self.clear_timers();
             self.last_battery = Some(now);
-            self.sent = Some((Urgency::Suspend, now + Duration::from_secs(120)));
+            self.suspend_until = Some(now + Duration::from_secs(120));
         } else if stale {
             // The helper can still reject this request. Let the normal
             // continuity rules expire outage history and ordinary timers.
@@ -901,7 +907,7 @@ impl Rule {
         }
         let paused_at = state.resume.as_ref().and_then(|watch| watch.paused_at);
         let mut decision = self.evaluate_sample(&config.shutdown, &sample, now, paused_at);
-        if self.sent.is_none()
+        if self.shutdown_sent.is_none()
             && let Some(tx) = &state.release
         {
             tx.send_if_modified(std::mem::take);
@@ -913,7 +919,9 @@ impl Rule {
                 control.shortcut = Shortcut::None;
                 control.id = Control::new(control.start).id;
             }
-        } else if sample.power != Power::OnBattery || decision.action == Action::Idle {
+        } else if self.thresholds.continuous_since.is_none() {
+            // An emergency bypasses the delay but a rejected emergency
+            // does not revoke a still-qualifying ordinary retry.
             self.control = None;
         }
         state.control = self.control;
@@ -959,7 +967,7 @@ impl Rule {
         };
         if launch
             || matches!(sample.power, Power::Online | Power::Calibrating)
-            || (!running && !matches!(self.sent, Some((Urgency::Suspend, _))))
+            || (!running && self.suspend_until.is_none())
         {
             state.resume = None;
         }
@@ -1023,13 +1031,18 @@ impl Rule {
         }
         // A changed Windows wake timestamp confirms a sleep even when
         // the helper misses its deadline. A polling gap alone does not.
-        let woke = level == Urgency::Suspend && matches!(self.sent, Some((Urgency::Suspend, _)));
+        let woke = level == Urgency::Suspend && self.suspend_until.is_some();
         let result = if woke { Ok(()) } else { result };
         state.decision = Decision::action(match result {
             Ok(()) => {
                 state.hooks.fire(dir, Event::AfterShutdown);
                 if !woke {
-                    self.sent = Some((level, Instant::now() + Duration::from_secs(120)));
+                    let until = Instant::now() + Duration::from_secs(120);
+                    if level == Urgency::Suspend {
+                        self.suspend_until = Some(until);
+                    } else {
+                        self.shutdown_sent = Some((level, until));
+                    }
                 }
                 self.retry = None;
                 // Run now authorizes only the accepted request. A cancelled

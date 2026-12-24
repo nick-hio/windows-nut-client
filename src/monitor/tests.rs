@@ -494,7 +494,7 @@ fn urgent_dry_run_retry_and_latch() {
                 .action,
             Action::Shutdown
         );
-        rule.sent = Some((Urgency::from(power), now + Duration::from_secs(120)));
+        rule.shutdown_sent = Some((Urgency::from(power), now + Duration::from_secs(120)));
         rule.evaluate(m, &Sample::default(), now);
         assert_eq!(rule.evaluate(m, &sample, now).action, Action::Sent);
         rule.evaluate(
@@ -2443,4 +2443,99 @@ async fn rejected_suspend_after_a_short_pause_keeps_the_run_now_retry() {
         tokio::time::advance(Duration::from_secs(1)).await;
     }
     assert_eq!(poll(&mut rule).map(|r| r.level), Some(Urgency::Suspend));
+}
+
+#[tokio::test(start_paused = true)]
+async fn emergency_failure_preserves_run_now_only_while_a_threshold_stays_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.delay_seconds = 600;
+    for action in [
+        PowerAction::Sleep,
+        PowerAction::Hibernate,
+        PowerAction::Shutdown,
+    ] {
+        config.shutdown.action = action;
+        for charge in [Some(15.), Some(80.), None] {
+            let live = Mutex::new(Live::default());
+            let mut rule = Rule::default();
+            let mut attempts = Vec::new();
+            for seconds in (0..=40).step_by(5) {
+                if seconds > 0 {
+                    tokio::time::advance(Duration::from_secs(5)).await;
+                }
+                live.lock().unwrap().begin_poll();
+                let reading = Ok(Sample {
+                    power: if seconds == 10 {
+                        Power::LowBattery
+                    } else {
+                        Power::OnBattery
+                    },
+                    battery_percent: if seconds == 10 { charge } else { Some(15.) },
+                    ..Default::default()
+                });
+                rule.apply(
+                    &config,
+                    dir.path(),
+                    &live,
+                    reading,
+                    SystemTime::now(),
+                    || async {
+                        attempts.push(seconds);
+                        Err("rejected".into())
+                    },
+                )
+                .await;
+                if seconds == 0 {
+                    let mut state = live.lock().unwrap();
+                    let id = state.controls(&config).unwrap().id;
+                    assert!(state.choose(&config, id, Choice::Now));
+                }
+            }
+            if charge == Some(15.) {
+                assert_eq!(attempts, [5, 10, 40]);
+            } else {
+                assert_eq!(attempts, [5, 10]);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn accepted_shutdown_cannot_shorten_the_delay_after_suspend() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.action = PowerAction::Sleep;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let mut attempts = Vec::new();
+    for seconds in (0..=240).step_by(5) {
+        if seconds > 0 {
+            tokio::time::advance(Duration::from_secs(5)).await;
+        }
+        let reading = Ok(Sample {
+            power: match seconds {
+                65 | 70 => Power::LowBattery,
+                75 | 80 => Power::ForcedShutdown,
+                _ => Power::OnBattery,
+            },
+            battery_percent: Some(20.),
+            ..Default::default()
+        });
+        rule.apply(
+            &config,
+            dir.path(),
+            &live,
+            reading,
+            SystemTime::now(),
+            || async {
+                attempts.push(seconds);
+                Ok(())
+            },
+        )
+        .await;
+    }
+    assert_eq!(attempts, [60, 65, 75, 240]);
 }
