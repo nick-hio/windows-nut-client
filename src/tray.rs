@@ -12,6 +12,7 @@ pub struct Tray {
     pending: bool,
     mains_restored: bool,
     outage: bool,
+    expired: bool,
 }
 
 impl Tray {
@@ -47,13 +48,26 @@ impl Tray {
             power: sample.power,
             mains_restored,
             outage,
+            expired: false,
             charge: sample.battery_percent.map(|n| n.round() as u8),
             minutes: sample.runtime_seconds.map(|n| (n / 60.) as u32),
             pending,
         }
     }
 
+    // Hide old readings while preserving the last confirmed transition
+    // for the first real poll after a gap (including sleep).
+    pub fn expire(self) -> Self {
+        Self {
+            expired: true,
+            ..self
+        }
+    }
+
     pub fn tip(self) -> String {
+        if self.expired {
+            return "Windows NUT Client\nUPS readings expired".into();
+        }
         let state = match self.power {
             Power::Online => "Online",
             Power::OnBattery => "On battery",
@@ -78,6 +92,9 @@ impl Tray {
 
     pub fn alert(self, previous: Option<Self>) -> Option<&'static str> {
         use Power::*;
+        if self.expired {
+            return None;
+        }
         if self.mains_restored && previous.is_some_and(|p| p.outage) {
             return Some("Mains power restored.");
         }
@@ -110,7 +127,12 @@ impl Tray {
     // white cross indicates loss of telemetry, distinct from an empty battery.
     pub fn pixels(self) -> [u32; 1024] {
         let mut pixels = [0; 1024];
-        let color = match self.power {
+        let (power, charge) = if self.expired {
+            (Power::Unknown, None)
+        } else {
+            (self.power, self.charge)
+        };
+        let color = match power {
             Power::Online => 0xff26cd92,
             Power::OnBattery => 0xffffbb45,
             Power::Calibrating => 0xff619eff,
@@ -124,14 +146,14 @@ impl Tray {
                     continue;
                 }
                 pixels[(31 - y) * 32 + x] = if (8..24).contains(&x) && (4..25).contains(&y) {
-                    let marker = if self.power == Power::Unknown {
+                    let marker = if power == Power::Unknown {
                         x.abs_diff(y) < 2 || (31 - x).abs_diff(y) < 2
                     } else {
-                        self.charge.is_none() && (10..22).contains(&x) && (13..17).contains(&y)
+                        charge.is_none() && (10..22).contains(&x) && (13..17).contains(&y)
                     };
                     if marker {
                         0xffffffff
-                    } else if self.charge.is_some_and(|c| (y - 4) * 100 < 21 * c as usize) {
+                    } else if charge.is_some_and(|c| (y - 4) * 100 < 21 * c as usize) {
                         color
                     } else {
                         0xff243049
@@ -216,6 +238,32 @@ fn tray_transitions() {
         restored.alert(Some(disconnected)),
         Some("Mains power restored.")
     );
+}
+
+#[test]
+fn expired_readings_hide_charge_without_inventing_connection_changes() {
+    let mut sample = Sample {
+        power: Power::Online,
+        battery_percent: Some(78.),
+        runtime_seconds: Some(900.),
+        ..Default::default()
+    };
+    let online = Tray::new(&sample, Action::Idle, None);
+    let expired = online.expire();
+    let lost = Tray::new(&Sample::default(), Action::Idle, None);
+    assert_eq!(expired.pixels(), lost.pixels());
+    assert_eq!(expired.tip(), "Windows NUT Client\nUPS readings expired");
+    assert_eq!(expired.expire(), expired);
+    assert!(expired.alert(Some(online)).is_none());
+    assert!(online.alert(Some(expired)).is_none());
+    assert!(lost.alert(Some(expired)).is_some());
+    sample.power = Power::OnBattery;
+    let outage = Tray::new(&sample, Action::Pending, None);
+    assert_eq!(
+        online.alert(Some(outage.expire())),
+        Some("Mains power restored.")
+    );
+    assert!(outage.alert(Some(outage.expire())).is_none());
 }
 
 #[test]

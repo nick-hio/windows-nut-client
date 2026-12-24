@@ -225,12 +225,14 @@ fn refresh(window: HWND) {
     let Ok(live) = server.live.try_lock() else {
         return;
     };
-    // Wait for a real post-wake poll before reporting a connection change.
-    if !live.fresh(&server.config) {
-        return;
-    }
-    let previous = Tray::previous_for(&server.config, LAST.get());
-    let tray = Tray::new(&live.sample, live.decision(&server.config).action, previous);
+    let (previous, tray) = if live.fresh(&server.config) {
+        let previous = Tray::previous_for(&server.config, LAST.get());
+        let tray = Tray::new(&live.sample, live.decision(&server.config).action, previous);
+        (previous, tray)
+    } else {
+        let Some(last) = LAST.get() else { return };
+        (Some(last), last.expire())
+    };
     drop(live);
     drop(server);
     if previous == Some(tray) {
@@ -248,7 +250,8 @@ fn notify(window: HWND, action: u32) -> bool {
 }
 
 fn wide(buffer: &mut [u16], text: &str) {
-    for (dest, ch) in buffer.iter_mut().zip(text.encode_utf16()) {
+    let limit = buffer.len().saturating_sub(1);
+    for (dest, ch) in buffer.iter_mut().take(limit).zip(text.encode_utf16()) {
         *dest = ch;
     }
 }
