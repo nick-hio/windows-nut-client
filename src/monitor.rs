@@ -100,19 +100,26 @@ impl Thresholds {
         }
     }
 
-    fn end_run(&mut self) {
-        // Only timers that contributed to this uninterrupted countdown
-        // may resume its extension. New triggers get their own delay.
-        if let Some(since) = self.continuous_since.take() {
-            for timer in [&mut self.charge, &mut self.runtime, &mut self.duration]
-                .into_iter()
-                .flatten()
-            {
-                if timer.confirmed >= since {
-                    timer.extended_from = self.extended_from;
-                }
+    fn extend(&mut self, start: Instant) {
+        // Bind a new grant to the timers that contributed at the click.
+        // A returning grant can affect the shared deadline but must not
+        // be copied to timers that joined later.
+        let (Some(since), None) = (self.continuous_since, self.extended_from) else {
+            return;
+        };
+        self.extended_from = Some(start);
+        for timer in [&mut self.charge, &mut self.runtime, &mut self.duration]
+            .into_iter()
+            .flatten()
+        {
+            if timer.confirmed >= since {
+                timer.extended_from = Some(start);
             }
         }
+    }
+
+    fn end_run(&mut self) {
+        self.continuous_since = None;
         self.extended_from = None;
     }
 
@@ -262,10 +269,8 @@ impl Rule {
         if self.suspend_until.is_some_and(|until| now >= until) {
             self.suspend_until = None;
         }
-        if self.thresholds.continuous_since.is_some()
-            && let Some(control) = self.control.filter(|c| c.extended)
-        {
-            self.thresholds.extended_from.get_or_insert(control.start);
+        if let Some(control) = self.control.filter(|c| c.extended) {
+            self.thresholds.extend(control.start);
         }
         let previous_miss = self.missed_poll;
         self.missed_poll = state.power == Power::Unknown;

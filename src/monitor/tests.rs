@@ -2595,3 +2595,54 @@ async fn emergency_after_a_gap_does_not_transfer_an_extension() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn overlapping_metrics_keep_independent_extensions_after_another_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = example();
+    for (extend_runtime, resume_charge, deadline) in [
+        (false, false, 70),
+        (false, true, 120),
+        (true, false, 130),
+        (true, true, 120),
+    ] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        for t in (0..=deadline).step_by(5) {
+            let (battery_percent, runtime_seconds) = match t {
+                0 => (Some(10.), None),
+                5 | 20 => (None, None),
+                10 if extend_runtime => (None, Some(200.)),
+                10 | 15 => (Some(10.), Some(200.)),
+                _ if resume_charge => (Some(10.), Some(500.)),
+                _ => (Some(80.), Some(200.)),
+            };
+            let reading = Ok(Sample {
+                power: Power::OnBattery,
+                battery_percent,
+                runtime_seconds,
+                ..Default::default()
+            });
+            rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
+            {
+                let mut state = live.lock().unwrap();
+                if t == 0 || (t == 10 && extend_runtime) {
+                    let id = state.controls(&config).unwrap().id;
+                    assert!(state.choose(&config, id, Choice::Extend));
+                }
+                if t == 25 {
+                    assert_eq!(
+                        state.controls(&config).unwrap().extended,
+                        resume_charge || extend_runtime
+                    );
+                    assert_eq!(
+                        state.decision.remaining_seconds,
+                        Some((deadline - t) as f64)
+                    );
+                }
+                assert_eq!(state.decision.action == Action::DryRun, t == deadline);
+            }
+            tokio::time::advance(Duration::from_secs(5)).await;
+        }
+    }
+}
