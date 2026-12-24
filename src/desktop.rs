@@ -1,5 +1,6 @@
 //! The interactive Windows controller. All HWNDs and shell calls stay on one
 //! thread. A missing shell (including session zero) must never stop polling.
+use crate::tray::Tray;
 use std::{
     path::Path,
     ptr::{null, null_mut},
@@ -75,7 +76,12 @@ pub fn dashboard_ready(mut address: std::net::SocketAddr) {
     let _ = ADDRESS.set(address);
 }
 
-pub fn launch(dir: &Path) -> oneshot::Receiver<()> {
+static SERVER: std::sync::OnceLock<std::sync::Weak<tokio::sync::Mutex<crate::Server>>> =
+    std::sync::OnceLock::new();
+thread_local! { static LAST: std::cell::Cell<Option<Tray>> = const { std::cell::Cell::new(None) }; }
+
+pub fn launch(dir: &Path, server: &crate::Shared) -> oneshot::Receiver<()> {
+    let _ = SERVER.set(std::sync::Arc::downgrade(server));
     let (exit, receiver) = oneshot::channel();
     let directory = dir.to_owned();
     let result = std::thread::Builder::new()
@@ -188,6 +194,7 @@ fn run() -> bool {
         }
         ShowWindow(window, SW_SHOWNORMAL);
         notify(window, NIM_ADD);
+        SetTimer(window, 1, 1000, None);
         let mut msg = MSG::default();
         loop {
             match GetMessageW(&mut msg, null_mut(), 0, 0) {
@@ -206,7 +213,49 @@ fn run() -> bool {
     }
 }
 
+fn refresh(window: HWND) {
+    // Never wait on a save or block the monitor on Explorer.
+    let Some(server) = SERVER.get().and_then(|weak| weak.upgrade()) else {
+        return;
+    };
+    let Ok(server) = server.try_lock() else {
+        return;
+    };
+    let notifications = server.config.notifications;
+    let Ok(live) = server.live.try_lock() else {
+        return;
+    };
+    if !live.has_polled() {
+        return;
+    }
+    let tray = Tray::new(
+        &live.current(&server.config),
+        live.decision(&server.config).action == crate::monitor::Action::Pending,
+    );
+    drop(live);
+    drop(server);
+    let previous = LAST.get();
+    if previous == Some(tray) {
+        return;
+    }
+    let message = tray.alert(previous).filter(|_| notifications);
+    LAST.set(Some(tray));
+    if !update_icon(window, NIM_MODIFY, message) && !update_icon(window, NIM_ADD, message) {
+        LAST.set(previous);
+    }
+}
+
 fn notify(window: HWND, action: u32) -> bool {
+    update_icon(window, action, None)
+}
+
+fn wide(buffer: &mut [u16], text: &str) {
+    for (dest, ch) in buffer.iter_mut().zip(text.encode_utf16()) {
+        *dest = ch;
+    }
+}
+
+fn update_icon(window: HWND, action: u32, message: Option<&str>) -> bool {
     // SAFETY: only called for the controller HWND, during its lifetime.
     unsafe {
         let mut data = NOTIFYICONDATAW {
@@ -218,14 +267,37 @@ fn notify(window: HWND, action: u32) -> bool {
             hIcon: GetClassLongPtrW(window, GCLP_HICON) as _,
             ..Default::default()
         };
-        for (dest, ch) in data
-            .szTip
-            .iter_mut()
-            .zip("Windows NUT Client".encode_utf16())
-        {
-            *dest = ch;
+        let mut icon = null_mut();
+        if let Some(tray) = LAST.get().filter(|_| action != NIM_DELETE) {
+            wide(&mut data.szTip, &tray.tip());
+            let pixels = tray.pixels();
+            let mask = [0xffu8; 128];
+            icon = CreateIcon(
+                null_mut(),
+                32,
+                32,
+                1,
+                32,
+                mask.as_ptr(),
+                pixels.as_ptr().cast(),
+            );
+            if !icon.is_null() {
+                data.hIcon = icon;
+            }
+        } else {
+            wide(&mut data.szTip, "Windows NUT Client");
         }
-        Shell_NotifyIconW(action, &data) != 0
+        if let Some(message) = message {
+            data.uFlags |= NIF_INFO;
+            data.dwInfoFlags = NIIF_INFO;
+            wide(&mut data.szInfoTitle, "Windows NUT Client");
+            wide(&mut data.szInfo, message);
+        }
+        let updated = Shell_NotifyIconW(action, &data) != 0;
+        if !icon.is_null() {
+            DestroyIcon(icon);
+        }
+        updated
     }
 }
 
@@ -239,6 +311,7 @@ unsafe extern "system" fn window_proc(
     // No pointers from message parameters are dereferenced.
     unsafe {
         match message {
+            WM_TIMER if wp == 1 => refresh(window),
             WM_CLOSE if KEEP_RUNNING.load(Relaxed) => {
                 // Never hide the only way out if Explorer is unavailable.
                 if notify(window, NIM_MODIFY) || notify(window, NIM_ADD) {

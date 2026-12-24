@@ -13,6 +13,8 @@ pub struct Config {
     pub power_api_enabled: bool,
     #[serde(default = "enabled")]
     pub keep_running_on_close: bool,
+    #[serde(default = "enabled")]
+    pub notifications: bool,
     pub shutdown: Shutdown,
     #[serde(default)]
     pub history_days: u32,

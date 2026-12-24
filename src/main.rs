@@ -12,6 +12,8 @@ mod ready;
 mod reasons;
 #[cfg(windows)]
 mod service;
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+mod tray;
 mod updates;
 
 use anyhow::{Context, Result};
@@ -619,7 +621,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         });
     }
     updates::start(server.clone());
-    let app = router(server, host);
+    let app = router(server.clone(), host);
     let listening = async {
         tokio::select! {
             result=listen(host,port,fallback,dir,app)=>result,
@@ -629,7 +631,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     log::record(dir, "Monitoring started");
     #[cfg(all(windows, not(feature = "test-recorder")))]
     if !args.no_window && !args.service && desktop::interactive() {
-        let exit = desktop::launch(dir);
+        let exit = desktop::launch(dir, &server);
         tokio::select! {
             Ok(()) = exit => return Ok(()),
             result = listening => return result,

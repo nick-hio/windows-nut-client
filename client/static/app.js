@@ -341,6 +341,8 @@ function fillPage(doc) {
     $("history_days").value = doc.config.history_days || "";
     $("retentionMessage").textContent = "Leave blank to keep all history.";
   } else if (page === "prefs") {
+    $("desktopTitle").hidden = $("desktopSettings").hidden = !doc.desktop;
+    $("notifications").checked = doc.config.notifications;
     $("power_api_enabled").checked = doc.config.power_api_enabled;
     $("autoUpdate").checked = doc.config.updates?.enabled ?? false;
     $("weekday").value = doc.config.updates?.day ?? 0;
@@ -497,6 +499,7 @@ function draft(kind) {
     if (config.updates) config.updates = {
       enabled: $("autoUpdate").checked, day: Number($("weekday").value), time: $("updateTime").value || config.updates.time,
     };
+    if (edit.desktop) config.notifications = $("notifications").checked;
     config.power_api_enabled = $("power_api_enabled").checked;
   } else {
     for (const key of ["host", "ups"]) config.nut[key] = $(key).value;

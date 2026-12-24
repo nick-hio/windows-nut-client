@@ -11,6 +11,7 @@ updates:
   day: 0
   time: "03:00"
 keep_running_on_close: true
+notifications: true
 shutdown:
   dry_run: true
   reason: null

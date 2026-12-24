@@ -1,0 +1,126 @@
+//! Derive tray feedback from fresh monitor data without making shell calls on the poller.
+use crate::nut::{Power, Sample};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tray {
+    pub power: Power,
+    charge: Option<u8>,
+    minutes: Option<u32>,
+    pending: bool,
+}
+
+impl Tray {
+    pub fn new(sample: &Sample, pending: bool) -> Self {
+        Self {
+            power: sample.power,
+            charge: sample.battery_percent.map(|n| n.round() as u8),
+            minutes: sample.runtime_seconds.map(|n| (n / 60.) as u32),
+            pending,
+        }
+    }
+
+    pub fn tip(self) -> String {
+        let state = match self.power {
+            Power::Online => "Online",
+            Power::OnBattery => "On battery",
+            Power::LowBattery => "Low battery",
+            Power::ForcedShutdown => "Forced shutdown",
+            Power::Calibrating => "Calibrating",
+            Power::Unknown => "UPS unavailable",
+        };
+        let mut text = format!("Windows NUT Client\n{state}");
+        if let Some(charge) = self.charge {
+            text.push_str(&format!(" · {charge}%"));
+        }
+        if let Some(minutes) = self.minutes {
+            text.push_str(&if minutes == 0 {
+                " · <1 min".into()
+            } else {
+                format!(" · {minutes} min")
+            });
+        }
+        text
+    }
+
+    pub fn alert(self, previous: Option<Self>) -> Option<&'static str> {
+        use Power::*;
+        let last = previous.map(|p| p.power);
+        if last != Some(self.power) {
+            match self.power {
+                OnBattery => return Some("UPS is running on battery."),
+                LowBattery => return Some("UPS battery is low."),
+                ForcedShutdown => return Some("UPS requested forced shutdown."),
+                Unknown => return Some("UPS readings unavailable. Check the connection."),
+                Online if last == Some(Unknown) => {
+                    return Some("UPS connection restored. Power is online.");
+                }
+                Online if matches!(last, Some(OnBattery | LowBattery | ForcedShutdown)) => {
+                    return Some("Mains power restored.");
+                }
+                _ => {}
+            }
+        }
+        (self.pending && !previous.is_some_and(|p| p.pending))
+            .then_some("Power action pending. Open the dashboard for details.")
+    }
+
+    // Bottom-up BGRA icon. A dim segment shows unused capacity. Gray with a
+    // white cross indicates loss of telemetry, distinct from an empty battery.
+    pub fn pixels(self) -> [u32; 1024] {
+        let mut pixels = [0; 1024];
+        let color = match self.power {
+            Power::Online => 0xff26cd92,
+            Power::OnBattery => 0xffffbb45,
+            Power::Calibrating => 0xff619eff,
+            Power::LowBattery | Power::ForcedShutdown => 0xffff534c,
+            Power::Unknown => 0xff8996ae,
+        };
+        for y in 1..31usize {
+            for x in 5..27usize {
+                let body = y < 28 && ((6..26).contains(&x) || (2..27).contains(&y));
+                if !body && !(11..21).contains(&x) {
+                    continue;
+                }
+                pixels[y * 32 + x] = if (8..24).contains(&x) && (4..25).contains(&y) {
+                    if self.power == Power::Unknown
+                        && (x.abs_diff(y) < 2 || (31 - x).abs_diff(y) < 2)
+                    {
+                        0xffffffff
+                    } else if self.charge.is_some_and(|c| (y - 4) * 100 < 21 * c as usize) {
+                        color
+                    } else {
+                        0xff243049
+                    }
+                } else {
+                    color
+                };
+            }
+        }
+        pixels
+    }
+}
+
+#[test]
+fn tray_transitions() {
+    let mut sample = Sample {
+        power: Power::Online,
+        battery_percent: Some(50.),
+        runtime_seconds: Some(615.),
+        ..Default::default()
+    };
+    let online = Tray::new(&sample, false);
+    assert!(online.alert(None).is_none());
+    assert!(online.tip().contains("50% · 10 min"));
+    sample.power = Power::OnBattery;
+    let outage = Tray::new(&sample, false);
+    assert!(outage.alert(Some(online)).is_some());
+    assert_ne!(online.pixels(), outage.pixels());
+    sample.battery_percent = Some(25.);
+    let falling = Tray::new(&sample, false);
+    assert_ne!(falling.pixels(), outage.pixels());
+    assert!(falling.alert(Some(outage)).is_none());
+    assert!(online.alert(Some(falling)).is_some());
+    let lost = Tray::new(&Sample::default(), false);
+    assert!(lost.alert(Some(falling)).is_some());
+    assert!(lost.alert(Some(lost)).is_none());
+}
