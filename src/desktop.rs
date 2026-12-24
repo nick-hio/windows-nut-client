@@ -388,7 +388,20 @@ pub fn run_installer(args: &crate::Args, pid: u32) -> anyhow::Result<()> {
         .env("WNC_DESKTOP", pid.to_string())
         .env("WNC_EVENT", args.ready_event.as_ref().unwrap())
         .env("WNC_SHOW", (!args.no_window).to_string())
-        .status()?;
+        .status()
+        .inspect_err(|_| {
+            if !args.no_window {
+                // SAFETY: both strings are static and NUL terminated.
+                unsafe {
+                    MessageBoxW(
+                        null_mut(),
+                        w!("Cannot start Windows PowerShell. Desktop monitoring continues."),
+                        TITLE,
+                        MB_ICONERROR,
+                    );
+                }
+            }
+        })?;
     ensure!(status.success(), "Service installation failed");
     Ok(())
 }
@@ -493,7 +506,10 @@ unsafe extern "system" fn window_proc(
     unsafe {
         match message {
             WM_TIMER if wp == 1 => {
-                if installer_ready() {
+                // A modal dialog also dispatches timer messages. Let the
+                // user finish with it before closing the owner window.
+                if GetWindowLongW(window, GWL_STYLE) as u32 & WS_DISABLED == 0 && installer_ready()
+                {
                     DestroyWindow(window);
                 } else {
                     refresh(window);

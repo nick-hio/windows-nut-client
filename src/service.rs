@@ -120,7 +120,8 @@ fn standby(name: &str, mut stop: tokio::sync::watch::Receiver<bool>) -> anyhow::
         return Ok(false);
     }
     Ready::signal(name)?;
-    // Bound the wait if the installer dies. A normal approval takes up to 60s.
+    // Allow 60 seconds for approval plus time for the desktop to exit.
+    // Stop standby if the installer disappears before activation.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
     while !*stop.borrow() {
         if activation.signalled() {

@@ -175,7 +175,14 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
     let old = server.auth.hash.clone();
     if let Some(headers) = &setup {
         server.authorize(headers)?;
-        if !server.auth.passwordless() || input.code.is_some() {
+        if !server.auth.passwordless() {
+            return Err((
+                StatusCode::CONFLICT,
+                "A password is already set. Sign out and select “Forgot password?” to change it."
+                    .into(),
+            ));
+        }
+        if input.code.is_some() {
             return Err(invalid());
         }
     } else if server.auth.passwordless() && input.code.is_none() && input.password.is_none() {

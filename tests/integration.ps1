@@ -126,7 +126,7 @@ try {
     Start-Client -Busy
     Expect-Http status 401 @{Authorization="Bearer $admin"}
     $auth = Sign-In $admin
-    Expect-Http password 401 $auth @{password='unauthorized-replacement'}
+    Expect-Http password 409 $auth @{password='unauthorized-replacement'}
     $second = Start-Process -FilePath $exe -ArgumentList "--record-shutdown --port 0" -NoNewWindow -PassThru
     if (!$second.WaitForExit(5000)) { $second.Kill(); throw 'Duplicate monitor started' }
     if (!$second.ExitCode) { throw 'Duplicate monitor returned success' }
@@ -333,6 +333,10 @@ try {
     $open = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}'
     $guest = @{Authorization="Bearer $($open.token)"}
     Expect-Http status 200 $guest
+    $settings = Invoke-RestMethod "$base/api/config" -Headers $guest
+    # Hostname case does not change the destination of stored credentials.
+    $settings.config.nut.host = $settings.config.nut.host.ToUpperInvariant()
+    Expect-Http config 200 $guest @{revision=$settings.revision;config=$settings.config}
     $settings = Invoke-RestMethod "$base/api/config" -Headers $guest
     $proposal = @{revision=$settings.revision;config=$settings.config}
     $proposal.config.nut.host = '127.0.0.1'

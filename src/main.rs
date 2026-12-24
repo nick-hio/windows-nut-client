@@ -265,7 +265,7 @@ impl Edit {
         let saved = &server.config.nut;
         if server.auth.pin_nut()
             && server.secrets.has_nut_login()
-            && (config.nut.host != saved.host || config.nut.port != saved.port)
+            && (!config.nut.host.eq_ignore_ascii_case(&saved.host) || config.nut.port != saved.port)
         {
             return Err((StatusCode::FORBIDDEN,
                 "To move stored NUT credentials, edit the local YAML and restart WNC, or complete password recovery.".into()));

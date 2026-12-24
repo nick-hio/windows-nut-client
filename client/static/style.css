@@ -586,7 +586,12 @@ nav button svg {
   background: #fff;
 }
 #result:empty {
-  display: none;
+  /* Keep the live region available before the first test completes. */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 #result:not(:empty) {
   flex-basis: 100%;
