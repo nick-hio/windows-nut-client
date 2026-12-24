@@ -650,3 +650,39 @@ test("Device requests variables immediately and ignores an older summary", async
   await app.poll();
   assert.equal(app.reads.at(-1), "/api/status");
 });
+
+test("Device keeps its snapshot during a countdown change and clears unavailable readings", async () => {
+  const app = dashboard();
+  const pending = { ...dry, action: "pending", state: { power: "on_battery", sampled_at: 1000 },
+    controls: { id: 4, extended: false }, remaining_seconds: 27 };
+  await app.login(pending);
+  app.replies.push({ ...pending, variables: { "ups.serial": "tower-7" } });
+  await app.ui.deviceNav.onclick();
+  const extended = { ...pending, controls: { id: 4, extended: true }, remaining_seconds: 87 };
+  let release;
+  app.replies.push(extended, new Promise(resolve => { release = resolve; }));
+  const change = app.ui.extend.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.ui.remaining.value, 87);
+  app.ui.variableFilter.value = "serial";
+  app.ui.variableFilter.oninput();
+  assert.equal(app.ui.variableCount.textContent, "1");
+  assert.equal(app.ui.identity.children[2].lastElementChild.textContent, "tower-7");
+  release({ ...dry, state: { power: "unknown" }, variables: {} });
+  await change;
+  assert.equal(app.ui.variableCount.textContent, "0");
+  assert.equal(app.ui.identity.children[2].lastElementChild.textContent, "—");
+});
+
+test("Device never uses a previous UPS snapshot for a new source", async () => {
+  const app = dashboard();
+  await app.login();
+  const data = { ...dry, ups: "tower", state: { power: "online", sampled_at: 1000 } };
+  app.replies.push({ ...data, variables: { "ups.serial": "tower-7" } });
+  await app.ui.deviceNav.onclick();
+  assert.equal(app.ui.variableCount.textContent, "1");
+  app.replies.push({ ...data, ups: "rack", variables: null });
+  await app.poll();
+  assert.equal(app.ui.variableCount.textContent, "0");
+  assert.equal(app.ui.identity.children[2].lastElementChild.textContent, "—");
+});

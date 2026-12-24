@@ -222,7 +222,7 @@ async function refresh() {
     if (request !== statusRequest) return;
     session++;
     clearDiagnostics();
-    clearDescription();
+    clearDeviceReading();
     clearInterval(countdown);
     token = undefined;
     lastStatus = undefined;
@@ -419,7 +419,7 @@ function fillPage(doc) {
   }
 }
 function setPage(next) {
-  if (page === "device" && next !== page) clearDescription();
+  if (page === "device" && next !== page) clearDeviceReading();
   page = next;
   if (lastStatus?.updates) showUpdates(lastStatus.updates);
   for (const [id, nav] of [
@@ -680,11 +680,19 @@ function registrationStatus(data) {
 }
 
 function showDevice(data) {
-  const v = data.variables ?? {};
-  renderVariables(data);
+  const source = JSON.stringify([data.host, data.ups, data.port]);
+  if (source !== variableSource || !data.state.sampled_at) {
+    variableSource = source;
+    clearDeviceReading();
+  }
+  // Save and countdown replies are summaries. Keep the last detailed
+  // reading and its own timestamp until the immediate refresh arrives.
+  if (data.variables || !deviceReading) deviceReading = data;
+  const v = deviceReading.variables ?? {};
+  renderVariables(deviceReading);
   $("deviceSource").textContent = data.ups + " @ " + data.host;
-  $("deviceState").textContent = data.nut_error || (data.state.sampled_at
-    ? "Updated " + formatDate(data.state.sampled_at) : "No current UPS data");
+  $("deviceState").textContent = deviceReading.nut_error || (deviceReading.state.sampled_at
+    ? "Updated " + formatDate(deviceReading.state.sampled_at) : "No current UPS data");
   facts("identity", [
     ["Manufacturer", v["device.mfr"] || v["ups.mfr"]],
     ["Model", v["device.model"] || v["ups.model"]],
@@ -701,7 +709,7 @@ function showDevice(data) {
   }
   const watts = measurement("ups.realpower", "W") ?? measurement("output.realpower", "W");
   const rated = Number(v["ups.realpower.nominal"]);
-  const load = data.state.load_percent;
+  const load = deviceReading.state.load_percent;
   const estimate = rated > 0 && load != null ? rated * load / 100 : NaN;
   facts("electrical", [
     ["Input voltage", measurement("input.voltage", "V")],
@@ -716,17 +724,13 @@ function showDevice(data) {
   ]);
 }
 
-let descriptionRequest = 0, variableSource, variableRows;
-function clearDescription() {
+let descriptionRequest = 0, variableSource, variableRows, deviceReading;
+function clearDeviceReading() {
+  deviceReading = undefined;
   descriptionRequest++;
   $("variableDescription").textContent = "";
 }
 function renderVariables(data) {
-  const source = JSON.stringify([data.host, data.ups, data.port]);
-  if (source !== variableSource || !data.state.sampled_at) {
-    variableSource = source;
-    clearDescription();
-  }
   const filter = $("variableFilter").value.trim().toLowerCase();
   const entries = Object.entries(data.variables ?? {}).filter(([key, value]) =>
     (key + " " + value).toLowerCase().includes(filter));
@@ -764,7 +768,7 @@ function renderVariables(data) {
     if (cell.textContent !== value) cell.textContent = value;
   });
 }
-$("variableFilter").oninput = () => { if (lastStatus) renderVariables(lastStatus); };
+$("variableFilter").oninput = () => { if (deviceReading) renderVariables(deviceReading); };
 
 let diagnostics, diagnosticRequest = 0, diagnosticSource;
 function clearDiagnostics() {
