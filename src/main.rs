@@ -639,6 +639,17 @@ fn ensure_config(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+// Only these fixed messages are safe to show from the SYSTEM check.
+// Raw configuration and protocol errors can include credentials.
+#[derive(Debug)]
+struct Preflight(&'static str);
+
+impl std::fmt::Display for Preflight {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Result<()> {
     // The dashboard port no longer acts as an accidental single-instance guard.
     // Keep the lock separate because saves replace the YAML file atomically.
@@ -680,8 +691,9 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         ip => ip,
     }
     .parse()
-    .context("Invalid WNC_HOST")?;
-    let port = DashboardPort::new(args.port, secrets.get("WNC_PORT"))?;
+    .context(Preflight("Invalid WNC_HOST"))?;
+    let port = DashboardPort::new(args.port, secrets.get("WNC_PORT"))
+        .context(Preflight("Invalid WNC_PORT"))?;
     let hooks = match hooks::Hooks::load(dir) {
         Ok(hooks) => hooks,
         Err(err) if args.check => return Err(err),
@@ -693,28 +705,6 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             hooks::Hooks::default()
         }
     };
-    if args.check {
-        let auth = auth::Auth::check(path)?;
-        // Ordinary --check stays offline. Validate live monitoring with the
-        // service account's settings before the desktop gives up control.
-        if args.check_service && !config.shutdown.dry_run {
-            let sample = monitor::read(&config, &secrets)
-                .await
-                .map_err(anyhow::Error::msg)?;
-            anyhow::ensure!(
-                sample.power == nut::Power::Online,
-                "UPS is not on mains power"
-            );
-            if config.nut.secondary {
-                secondary::check(&config.nut, &secrets).await?;
-            }
-        }
-        if path.with_added_extension("auth.sqlite3").exists() {
-            auth.warn_if_open();
-        }
-        println!("Configuration valid");
-        return Ok(());
-    }
     #[cfg(windows)]
     let installing = args.service
         && args
@@ -725,13 +715,53 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let updating = !installing && args.ready_event.is_some();
     #[cfg(not(windows))]
     let updating = false;
-    let auth = auth::Auth::load(path, secrets.get("WNC_ADMIN_TOKEN"), updating);
+    let auth = if args.check {
+        auth::Auth::check(path).context(Preflight("Cannot read dashboard credentials. Check the source and use --reset-password if needed."))?
+    } else {
+        auth::Auth::load(path, secrets.get("WNC_ADMIN_TOKEN"), updating)
+    };
     if auth.local_only() && !host.is_loopback() {
-        log::record(
-            dir,
-            "Using loopback until a dashboard password is set. Restart to apply WNC_HOST.",
-        );
+        if !args.check {
+            log::record(
+                dir,
+                "Using loopback until a dashboard password is set. Restart to apply WNC_HOST.",
+            );
+        }
         host = std::net::Ipv4Addr::LOCALHOST.into();
+    }
+    if args.check {
+        // Manual installs can probe a strict port now. During an in-app
+        // switch the original desktop still owns the listener.
+        if args.service && !args.check_service && !matches!(port, DashboardPort::Preferred(_)) {
+            TcpListener::bind((host, port.initial())).await
+                .context(Preflight("Cannot bind the configured dashboard address. Check WNC_HOST or select another -Port."))?;
+        }
+        // Ordinary --check stays offline. Validate live monitoring with the
+        // service account's settings before the desktop gives up control.
+        if args.check_service && !config.shutdown.dry_run {
+            let sample = monitor::read(&config, &secrets)
+                .await
+                .map_err(anyhow::Error::msg)
+                .context(Preflight(
+                    "Cannot read the UPS as SYSTEM. Check the NUT connection and credentials.",
+                ))?;
+            anyhow::ensure!(
+                sample.power == nut::Power::Online,
+                Preflight("UPS is not on mains power.")
+            );
+            if config.nut.secondary {
+                secondary::check(&config.nut, &secrets)
+                    .await
+                    .context(Preflight(
+                        "NUT secondary registration failed. Check monitor permissions.",
+                    ))?;
+            }
+        }
+        if path.with_added_extension("auth.sqlite3").exists() {
+            auth.warn_if_open();
+        }
+        println!("Configuration valid");
+        return Ok(());
     }
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::set_keep_running(config.keep_running_on_close);
@@ -811,6 +841,13 @@ enum DashboardPort {
 }
 
 impl DashboardPort {
+    fn initial(self) -> u16 {
+        match self {
+            Self::Default => 8080,
+            Self::Fixed(n) | Self::Preferred(n) => n,
+        }
+    }
+
     fn new(explicit: Option<u16>, configured: &str) -> Result<Self> {
         Ok(match explicit {
             Some(port) => Self::Fixed(port),
@@ -853,10 +890,7 @@ async fn listen(
     dir: &std::path::Path,
     app: Router,
 ) -> Result<()> {
-    let mut port = match requested {
-        DashboardPort::Default => 8080,
-        DashboardPort::Fixed(n) | DashboardPort::Preferred(n) => n,
-    };
+    let mut port = requested.initial();
     let mut reported = false;
     let listener = loop {
         match TcpListener::bind((host, port)).await {

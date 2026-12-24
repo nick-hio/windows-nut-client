@@ -13,6 +13,9 @@ try {
 } finally {
     $probe.Stop()
 }
+if ((Get-Service WindowsNUTMonitor -ErrorAction SilentlyContinue) -or (Test-Path "$env:ProgramFiles/WindowsNUTClient")) {
+    throw 'Failed manual port check left a partial installation'
+}
 # Exercise the same handoff as the desktop without a UAC or dialog prompt.
 $binary = (Resolve-Path '.\target\release\wnc.exe').Path
 $config = Join-Path $env:RUNNER_TEMP 'desktop settings.yaml'

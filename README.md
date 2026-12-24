@@ -204,7 +204,7 @@ Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Rest
 
 **Interrupted installation** · Check the service status first. After takeover, the service stays on automatic startup even if the readiness check times out. This keeps UPS monitoring enabled across reboots. Check `monitor.log` for the dashboard address and UPS connection errors. If installation left a manual service waiting for approval, stop it and remove it as described above and move the installation directory to a private backup before retrying. If no service remains, reopen the desktop app to resume monitoring.
 
-**Migrating a scheduled task** · While on mains power, stop the old task, back up its entire directory privately and unregister it. Move the old directory aside. Run the installer with `-FromConfig "C:\path\to\backup\config.yaml"` to import the saved YAML, NUT credentials and matching `.auth.sqlite3` or legacy `.password` before startup. If neither password file exists, first open the backup with the desktop app and select **Run unattended**. Verify fresh readings. Never run both monitors together.
+**Migrating a scheduled task** · While on mains power, stop the old task, back up its entire directory privately and unregister it. Move the old directory aside. Run the installer with `-FromConfig "C:\path\to\backup\config.yaml"` to import the saved YAML, NUT credentials and matching `.auth.sqlite3` or legacy `.password` before startup. If neither password file exists, first open the backup with `.\wnc.exe --config "C:\path\to\backup\config.yaml"` and select **Run unattended**. Verify fresh readings. Never run both monitors together.
 
 ### In-app updates
 

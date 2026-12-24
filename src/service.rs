@@ -106,6 +106,15 @@ fn standby(name: &str, mut stop: tokio::sync::watch::Receiver<bool>) -> anyhow::
     check.check_service = name.starts_with(r"Global\WNC-Ready-Install-Desktop-");
     crate::run(check, async {
         let _ = stop.changed().await;
+    })
+    .inspect_err(|error| {
+        let reason = error.downcast_ref::<crate::Preflight>().map_or(
+            "Check config.yaml and .env for invalid or missing settings.",
+            |e| e.0,
+        );
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::fs::write(exe.with_file_name("preflight.error"), reason);
+        }
     })?;
     if *stop.borrow() {
         return Ok(false);

@@ -77,19 +77,6 @@ if ($ReadyEvent) {
     if ($desktop.Path -ne $Binary -or !$FromConfig) { throw 'Desktop monitor changed. Try again.' }
     $ready = [Threading.EventWaitHandle]::OpenExisting($ReadyEvent, [Security.AccessControl.EventWaitHandleRights]'Modify, Synchronize')
 }
-$canFallBack = [Environment]::GetEnvironmentVariable('WNC_PORT', 'Machine') -or ($lines -match '^\s*WNC_PORT\s*=.+')
-if (!$ReadyEvent -and ($fixedPort -or !$canFallBack)) {
-    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
-    try {
-        $probe.ExclusiveAddressUse = $true
-        $probe.Start()
-    } catch {
-        throw "Cannot bind 127.0.0.1:$Port. Select another -Port."
-    } finally {
-        $probe.Stop()
-    }
-}
-
 # Use a fresh folder under Program Files. Protect it before writing any monitor files.
 New-Item -ItemType Directory -Path $dir | Out-Null
 $service = $null
@@ -141,7 +128,9 @@ try {
     while (!$monitor.WaitOne(250)) {
         $service.Refresh()
         if ($service.Status -notin 'StartPending','Running' -or [DateTime]::UtcNow -ge $deadline) {
-            throw 'SYSTEM could not validate service settings. Check mains power, UPS connectivity, NUT credentials, YAML and dashboard access.'
+            $reason = Join-Path $dir 'preflight.error'
+            if (Test-Path -LiteralPath $reason) { throw (Get-Content -LiteralPath $reason -Raw) }
+            throw 'SYSTEM could not validate service settings. Check Windows Services and UPS connectivity.'
         }
     }
     if ($ReadyEvent) {
@@ -170,14 +159,15 @@ try {
     & "$env:SystemRoot\System32\sc.exe" failureflag $name 1
     if ($LASTEXITCODE) { throw 'Cannot configure recovery on service errors' }
     # Standby can expire as approval arrives. Observe the transition through
-    # StopPending and restart once with activation already granted.
-    $retried = $false
+    # StopPending and retry transient start failures after approval.
+    $attempts = 0
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     while (!$monitor.WaitOne(250)) {
         $service.Refresh()
-        if (!$retried -and $service.Status -eq 'Stopped') {
-            $retried = $true
-            $service.Start([string[]]@($signal))
+        if ($service.Status -eq 'Stopped') {
+            if (++$attempts -gt 3) { throw "Monitoring stopped. Start $name in Windows Services now." }
+            try { $service.Start([string[]]@($signal)) }
+            catch { Start-Sleep -Milliseconds 500 }
         }
         if ([DateTime]::UtcNow -ge $deadline) {
             throw 'Service readiness unconfirmed. Check monitor.log, UPS readings, secondary registration and the service environment.'

@@ -497,7 +497,27 @@ fn cancel_gap(marker: &Path) {
     }
 }
 
+// An interrupted service installation can leave a Manual service registered.
+// Neither a new desktop binary nor a rollback could start in that state.
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+fn check_restart_target(service: bool, installed: impl FnOnce() -> Result<bool>) -> Result<()> {
+    ensure!(
+        service || !installed()?,
+        "Update deferred. Resolve the WindowsNUTMonitor installation before restarting the desktop."
+    );
+    Ok(())
+}
+
+#[test]
+fn interrupted_install_blocks_desktop_updates_only() {
+    assert!(check_restart_target(false, || Ok(true)).is_err());
+    assert!(check_restart_target(false, || Ok(false)).is_ok());
+    assert!(check_restart_target(true, || panic!("service updating itself")).is_ok());
+}
+
 struct Prepared {
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    service: bool,
     child: std::process::Child,
     staged: tempfile::TempPath,
 }
@@ -524,6 +544,8 @@ impl Prepared {
             "Update deferred. Waiting for history to be saved."
         );
         ensure!(self.child.try_wait()?.is_none(), "Update helper stopped");
+        #[cfg(all(windows, not(feature = "test-recorder")))]
+        check_restart_target(self.service, || Ok(crate::service::installed()?))?;
         let marker = path.with_added_extension("update");
         let start = chrono::Utc::now().timestamp_millis();
         begin_gap(&marker, start)?;
@@ -598,7 +620,12 @@ fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Res
         );
         if ready.signalled() {
             validate_candidate(&staged, path, args.port)?;
-            return Ok(Prepared { child, staged });
+            return Ok(Prepared {
+                #[cfg(not(feature = "test-recorder"))]
+                service: args.service,
+                child,
+                staged,
+            });
         }
         std::thread::sleep(Duration::from_millis(50));
     }
