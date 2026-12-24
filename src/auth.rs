@@ -236,14 +236,24 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         if recovery.is_some() && fs::read_to_string(&reset).ok() != recovery {
             return Err(invalid());
         }
-        if reset.try_exists().map_err(failure)? {
-            fs::remove_file(reset).map_err(failure)?;
-        }
         // Setting a password from an open session does not establish
         // ownership of credentials in the private directory, even if added later.
         let pinned = setup.is_some();
         let temp = storage::prepare(&server.path, Some(&hash), pinned).map_err(failure)?;
-        storage::publish(&server.path, temp, true).map_err(failure)?;
+        if reset.try_exists().map_err(failure)? {
+            fs::remove_file(reset).map_err(failure)?;
+        }
+        if !storage::publish(&server.path, temp, true).map_err(failure)? {
+            // The new verifier is on disk but a restart would see a conflict.
+            server.auth = Auth {
+                locked: true,
+                ..Auth::default()
+            };
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot remove the legacy .password file. Check permissions and file locks, then run --reset-password again.".into(),
+            ));
+        }
         server.auth.pinned = pinned;
         server.auth.hash = Some(hash);
         server.auth.locked = false;

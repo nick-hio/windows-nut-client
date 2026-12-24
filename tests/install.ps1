@@ -42,7 +42,7 @@ function Start-WncProcess([string]$Arguments) {
     [Diagnostics.Process]::Start($start)
 }
 $eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
-$event = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
+$event = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::AutoReset, $eventName)
 $desktop = $null
 try {
     @('nut: {host: 127.0.0.1, port: 1, ups: migrated}', 'shutdown: {dry_run: true}') | Set-Content -LiteralPath $config -Encoding ascii
@@ -59,16 +59,19 @@ try {
     $arguments = $arguments.Replace($hash, (Get-FileHash -LiteralPath $config).Hash)
     $installer = Start-WncProcess $arguments
     if (!$event.WaitOne(60000)) { throw 'Service installer did not request desktop exit' }
+    # Restore the signal consumed by the test to simulate an unapproved exit.
+    [void]$event.Set()
     if ((Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'").StartMode -ne 'Manual') { throw 'Service enabled before desktop approval' }
     $desktop.Kill()
     $desktop.WaitForExit()
     if (!$installer.WaitForExit(60000) -or $installer.ExitCode -ne 1) { throw 'Desktop crash accepted as approval' }
-    [void]$event.Reset()
+    if ($event.WaitOne(0)) { throw 'Installer left a live approval request' }
     $oldId = $desktop.Id
     $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
     $arguments = $arguments.Replace("--install-service $oldId ", "--install-service $($desktop.Id) ")
     $arguments = $arguments.Replace("--port $port ", "--preferred-port $port ")
     $installer = Start-WncProcess $arguments
+    # The controller approves by consuming the request before exiting.
     if (!$event.WaitOne(60000)) { throw 'Installer did not retry the handoff' }
     foreach ($file in $config,"$config.auth.sqlite3") {
         try {
@@ -76,8 +79,6 @@ try {
             throw 'Settings still writable during handoff'
         } catch [IO.IOException] {}
     }
-    # Simulate the controller's final acknowledgment before desktop exit.
-    [void]$event.Reset()
     $desktop.Kill()
     $desktop.WaitForExit()
     if (!$installer.WaitForExit(60000) -or $installer.ExitCode -ne 0) { throw 'Service handoff failed' }

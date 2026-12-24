@@ -157,7 +157,9 @@ pub(super) fn prepare(path: &Path, hash: Option<&str>, pinned: bool) -> Result<N
     Ok(temp)
 }
 
-pub(super) fn publish(path: &Path, temp: NamedTempFile, replace: bool) -> Result<()> {
+/// Returns whether the legacy file is gone. A matching copy is harmless
+/// during migration, but a different verifier would break the next login.
+pub(super) fn publish(path: &Path, temp: NamedTempFile, replace: bool) -> Result<bool> {
     let file = path.with_added_extension("auth.sqlite3");
     if replace {
         temp.persist(file)?;
@@ -172,8 +174,9 @@ pub(super) fn publish(path: &Path, temp: NamedTempFile, replace: bool) -> Result
             path.parent().unwrap(),
             "Could not remove legacy password file",
         );
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

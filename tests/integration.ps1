@@ -371,6 +371,13 @@ try {
     Expect-Http power 200
     Expect-Http login 401 @{} @{}
     Expect-Http status 401
+    # Simulate a legacy file that the monitor cannot delete on either OS.
+    $legacy = "$openDir/config.yaml.password"
+    New-Item -ItemType Directory -Path $legacy | Out-Null
+    $code = & $exe --record-shutdown --reset-password
+    Expect-Http login 500 @{} @{code=$code;password='cannot-complete-reset'}
+    Expect-Http login 401 @{} @{password='cannot-complete-reset'}
+    Remove-Item -LiteralPath $legacy -Force
     $code = & $exe --record-shutdown --reset-password
     Expect-Http login 200 @{} @{code=$code;password='recovered-password'}
     Stop-Process -InputObject $client -Force

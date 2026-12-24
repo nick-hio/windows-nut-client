@@ -324,12 +324,13 @@ fn installer_ready() -> bool {
         if unsafe { WaitForSingleObject(install.child.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
             server.updates.busy = false;
             *pending = None;
-        } else if !install.cancelled && install.event.signalled() {
+        } else if !install.cancelled {
             if crate::config::installation_hash(&server.path, &server.raw)
                 .is_ok_and(|hash| hash == install.config_hash)
                 && crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config)
-                && install.event.acknowledge() {
-                return true;
+            {
+                // Consume the auto-reset event only after the final checks.
+                return install.event.signalled();
             }
             install.cancelled = true;
             crate::log::record(

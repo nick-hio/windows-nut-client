@@ -64,7 +64,7 @@ function Copy-MonitorSettings {
     }
     $suffix = if (!$ReadyEvent -and !(Test-Path -LiteralPath "$FromConfig.auth.sqlite3")) { 'password' } else { 'auth.sqlite3' }
     if ($suffix -eq 'auth.sqlite3' -and (Test-Path -LiteralPath "$FromConfig.password")) {
-        throw 'Both legacy and current password files exist. Use --reset-password and complete recovery before switching.'
+        throw 'Both password files exist. Run WNC --check on the source. If valid, move the duplicate .password file to a private backup. For a conflict, complete password recovery.'
     }
     Copy-Item -LiteralPath "$FromConfig.$suffix" -Destination (Join-Path $dir "config.yaml.$suffix") -Force
     [IO.File]::WriteAllLines((Join-Path $dir '.env'), [string[]]@($lines))
@@ -113,6 +113,9 @@ try {
         # Hold the approved files read-only through desktop exit. WNC saves
         # both by atomic replacement, which these handles prevent on Windows.
         $yamlLock = [IO.File]::OpenRead($FromConfig)
+        if (!(Test-Path -LiteralPath "$FromConfig.auth.sqlite3" -PathType Leaf)) {
+            throw 'Password migration is incomplete. Check folder permissions and restart the desktop monitor before switching.'
+        }
         $authLock = [IO.File]::OpenRead("$FromConfig.auth.sqlite3")
         Copy-MonitorSettings
     } elseif ($FromConfig) {
@@ -144,16 +147,16 @@ try {
     $monitor = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $signal)
     if ($ReadyEvent) {
         if (!$ready.Set()) { throw 'Cannot request desktop approval.' }
-        if (!$desktop.WaitForExit(60000)) {
-            if ($ready.WaitOne(0)) {
-                [void]$ready.Reset()
-                throw 'Desktop monitor stayed open. Check UPS power and saved settings, then try again.'
-            }
-            # Approval arrived at the timeout boundary. Allow shutdown to finish.
-            if (!$desktop.WaitForExit(10000)) { throw 'Desktop approved the switch but did not exit. Verify monitoring before retrying.' }
+        $exited = $desktop.WaitForExit(60000)
+        # The installer and desktop compete for one auto-reset signal. A
+        # successful wait here cancels the switch and prevents a late exit.
+        if ($ready.WaitOne(0)) {
+            if ($exited) { throw 'Desktop exited without approving the service switch.' }
+            throw 'Desktop monitor stayed open. Check UPS power and saved settings, then try again.'
         }
-        # Only the desktop's final power and settings check clears the event.
-        if ($ready.WaitOne(0)) { throw 'Desktop exited without approving the service switch.' }
+        if (!$exited -and !$desktop.WaitForExit(10000)) {
+            throw 'Desktop approved the switch but did not exit. Verify monitoring before retrying.'
+        }
     }
     $service.Start([string[]]@($signal))
     $started = $true

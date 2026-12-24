@@ -64,7 +64,9 @@ impl Ready {
                 lpSecurityDescriptor: descriptor,
                 bInheritHandle: 0,
             };
-            let handle = owned(CreateEventW(&attrs, 1, 0, wide(&name).as_ptr()));
+            // Auto-reset lets exactly one waiter claim the switch. The desktop
+            // approves it or the installer cancels it after a timeout.
+            let handle = owned(CreateEventW(&attrs, 0, 0, wide(&name).as_ptr()));
             LocalFree(descriptor);
             Ok(Self {
                 name,
@@ -75,13 +77,6 @@ impl Ready {
     pub fn signalled(&self) -> bool {
         // SAFETY: self keeps the event alive for the nonblocking wait.
         unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
-    }
-    #[cfg(not(feature = "test-recorder"))]
-    pub fn acknowledge(&self) -> bool {
-        // SAFETY: the desktop owns this manual reset event until exit.
-        unsafe {
-            windows_sys::Win32::System::Threading::ResetEvent(self.handle.as_raw_handle()) != 0
-        }
     }
     pub fn signal(name: &str) -> Result<()> {
         ensure!(
@@ -109,7 +104,7 @@ fn readiness_is_specific_to_one_launch() {
 
 #[cfg(not(feature = "test-recorder"))]
 #[test]
-fn installer_can_verify_desktop_acknowledgment() {
+fn installer_timeout_and_desktop_approval_are_mutually_exclusive() {
     let event = Ready::for_installer().unwrap();
     assert!(!event.signalled());
     // SAFETY: the name is NUL terminated and both handles stay live.
@@ -118,9 +113,14 @@ fn installer_can_verify_desktop_acknowledgment() {
             .unwrap();
     assert_ne!(unsafe { SetEvent(installer.as_raw_handle()) }, 0);
     assert!(event.signalled());
-    assert!(event.acknowledge());
     assert_eq!(
         unsafe { WaitForSingleObject(installer.as_raw_handle(), 0) },
         windows_sys::Win32::Foundation::WAIT_TIMEOUT
     );
+    assert_ne!(unsafe { SetEvent(installer.as_raw_handle()) }, 0);
+    assert_eq!(
+        unsafe { WaitForSingleObject(installer.as_raw_handle(), 0) },
+        WAIT_OBJECT_0
+    );
+    assert!(!event.signalled());
 }
