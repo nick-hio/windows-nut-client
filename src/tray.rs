@@ -7,12 +7,14 @@ pub struct Tray {
     charge: Option<u8>,
     minutes: Option<u32>,
     pending: bool,
+    mains_restored: bool,
 }
 
 impl Tray {
     pub fn new(sample: &Sample, pending: bool) -> Self {
         Self {
             power: sample.power,
+            mains_restored: sample.mains_restored(),
             charge: sample.battery_percent.map(|n| n.round() as u8),
             minutes: sample.runtime_seconds.map(|n| (n / 60.) as u32),
             pending,
@@ -62,7 +64,10 @@ impl Tray {
                 Online if last == Some(Unknown) => {
                     return Some("UPS connection restored. Power is online.");
                 }
-                Online if matches!(last, Some(OnBattery | LowBattery | ForcedShutdown)) => {
+                Online | Calibrating
+                    if self.mains_restored
+                        && matches!(last, Some(OnBattery | LowBattery | ForcedShutdown)) =>
+                {
                     return Some("Mains power restored.");
                 }
                 _ => {}
@@ -140,6 +145,11 @@ fn tray_transitions() {
     assert_ne!(falling.pixels(), outage.pixels());
     assert!(falling.alert(Some(outage)).is_none());
     assert!(online.alert(Some(falling)).is_some());
+    sample.power = Power::Calibrating;
+    sample.status = Some("OL CAL".into());
+    let restored = Tray::new(&sample, false);
+    assert_eq!(restored.alert(Some(falling)), Some("Mains power restored."));
+    assert!(online.alert(Some(restored)).is_none());
     let lost = Tray::new(&Sample::default(), false);
     assert!(lost.alert(Some(falling)).is_some());
     assert!(lost.alert(Some(lost)).is_none());

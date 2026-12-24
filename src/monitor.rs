@@ -24,6 +24,8 @@ pub enum Action {
     AwaitingMetric,
     DryRun,
     Shutdown,
+    Sleep,
+    Hibernate,
     Sent,
     LocalError,
 }
@@ -81,8 +83,8 @@ struct Countdown {
 #[derive(Default)]
 struct Thresholds {
     continuous_since: Option<Instant>,
-    // Only timer starts that still exist can retain a granted extension.
-    extended: Vec<Instant>,
+    // Preserve the deadline granted to the user across overlapping timers.
+    extended_from: Option<Instant>,
     charge: Option<Countdown>,
     runtime: Option<Countdown>,
     duration: Option<Countdown>,
@@ -98,19 +100,11 @@ impl Thresholds {
     }
 
     fn remember_extension(&mut self, control: Option<Control>) {
-        if let Some(c) = control
-            && c.extended
-            && !self.extended.contains(&c.start)
-        {
-            self.extended.push(c.start);
+        if self.waiting_action() == Action::Idle {
+            self.extended_from = None;
+        } else if let Some(c) = control.filter(|c| c.extended) {
+            self.extended_from.get_or_insert(c.start);
         }
-        self.extended.retain(|&start| {
-            self.continuous_since == Some(start)
-                || [self.charge, self.runtime, self.duration]
-                    .into_iter()
-                    .flatten()
-                    .any(|t| t.start == start)
-        });
     }
 
     fn waiting_action(&self) -> Action {
@@ -269,8 +263,8 @@ impl Rule {
             return Decision::action(Sent);
         }
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
-        let pending = self.thresholds.update(rules, state, elapsed, now);
         self.thresholds.remember_extension(self.control);
+        let pending = self.thresholds.update(rules, state, elapsed, now);
         if self
             .sent
             .is_some_and(|(sent, _)| sent.suppresses(rules, level))
@@ -287,13 +281,15 @@ impl Rule {
         if control.start != start {
             *control = Control::new(start);
         }
-        control.extended = self.thresholds.extended.contains(&start);
-        let delay = rules.delay_seconds + if control.extended { 60 } else { 0 };
-        let left = if control.expedited {
-            0.
-        } else {
-            delay as f64 - now.duration_since(start).as_secs_f64()
-        };
+        control.extended = self.thresholds.extended_from.is_some();
+        let delay = rules.delay_seconds as f64;
+        let mut left = delay - now.duration_since(start).as_secs_f64();
+        if let Some(granted) = self.thresholds.extended_from {
+            left = left.max(delay + 60. - now.duration_since(granted).as_secs_f64());
+        }
+        if control.expedited {
+            left = 0.;
+        }
         self.request(rules, level, now, left)
     }
 
@@ -713,16 +709,20 @@ async fn attempt<F: Future<Output = CommandResult>>(
     if level == Urgency::Suspend && live.lock().unwrap().current(config).power != Power::OnBattery {
         return None;
     }
-    // Windows may still be preparing the hibernation image. A fresh
-    // emergency or recovery preempts the helper regardless of this bound.
-    let limit = if level == Urgency::Suspend {
-        Duration::from_secs(30)
+    let command = send(level);
+    tokio::pin!(command);
+    let result = if level == Urgency::Suspend {
+        // The first timer can expire during sleep. Start the final grace
+        // period only when the monitor is running again, so Windows can
+        // report the actual result. Emergencies still preempt the helper.
+        match timeout(Duration::from_secs(28), &mut command).await {
+            Ok(result) => Ok(result),
+            Err(_) => timeout(Duration::from_secs(2), command).await,
+        }
     } else {
-        COMMAND_TIMEOUT
-    };
-    let result = timeout(limit, send(level))
-        .await
-        .unwrap_or_else(|_| Err("command timed out".into()));
+        timeout(COMMAND_TIMEOUT, command).await
+    }
+    .unwrap_or_else(|_| Err("command timed out".into()));
     if result.is_err() && !live.lock().unwrap().still_qualifies(config, level) {
         return None;
     }
@@ -822,6 +822,20 @@ impl Rule {
             decision = Decision::action(Action::Shutdown);
         }
         let launch = !running && decision.action == Action::Shutdown;
+        // Display the operation that is actually running, even when the
+        // next sample is missing or the UPS has changed state.
+        let active_level = if running {
+            in_flight
+        } else {
+            Some(request.level)
+        };
+        if decision.action == Action::Shutdown && active_level == Some(Urgency::Suspend) {
+            decision.action = match config.shutdown.action {
+                PowerAction::Sleep => Action::Sleep,
+                PowerAction::Hibernate => Action::Hibernate,
+                PowerAction::Shutdown => Action::Shutdown,
+            };
+        }
         if state.sample.power != sample.power
             || state.error != error
             || state.decision.action != decision.action
@@ -876,6 +890,10 @@ impl Rule {
                 if level == Urgency::Suspend {
                     self.since = None;
                     self.thresholds = Thresholds::default();
+                    // Give the network a full loss interval to reconnect on
+                    // wake without forgetting a confirmed outage.
+                    self.last_battery = self.last_battery.map(|_| Instant::now());
+                    self.missed_poll = false;
                 }
                 // A suspend helper can finish on wake. The PC still needs
                 // its login if it comes back on battery.

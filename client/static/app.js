@@ -72,9 +72,11 @@ const labels = {
   pending: "Pending",
   awaiting_metric: "Awaiting UPS reading",
   shutdown: "Shutdown requested",
+  sleep: "Sleep requested",
+  hibernate: "Hibernation requested",
   dry_run: "Would shut down",
   sent: "Sent",
-  local_error: "Shutdown failed",
+  local_error: "Power action failed",
 };
 async function api(path, body) {
   if (!token && path !== "login") throw Error("Sign in again.");
@@ -158,10 +160,8 @@ function show(data, requestedAt) {
   $("countdown").hidden = !data.controls;
   if (data.action === "pending") updateCountdown();
   else $("action").textContent = labels[data.action];
-  if (state.power === "on_battery" && ordinary !== "shutdown") {
-    if (data.action === "local_error") $("action").textContent = "Suspend failed";
-    if (data.action === "dry_run") $("action").textContent = "Would " + ordinary;
-    if (data.action === "shutdown") $("action").textContent = "Suspend requested";
+  if (state.power === "on_battery" && ordinary !== "shutdown" && data.action === "dry_run") {
+    $("action").textContent = "Would " + ordinary;
   }
   $("failure").textContent = data.shutdown_error ? "Power action failed · " + data.shutdown_error : "";
   $("warning").hidden = data.dry_run || data.force;
@@ -218,6 +218,7 @@ async function refresh() {
     if (request !== statusRequest) return;
     session++;
     clearDiagnostics();
+    clearDescription();
     clearInterval(countdown);
     token = undefined;
     lastStatus = undefined;
@@ -408,6 +409,7 @@ function fillPage(doc) {
   }
 }
 function setPage(next) {
+  if (page === "device" && next !== page) clearDescription();
   page = next;
   if (lastStatus?.updates) showUpdates(lastStatus.updates);
   for (const [id, nav] of [
@@ -700,12 +702,15 @@ function showDevice(data) {
 }
 
 let descriptionRequest = 0, variableSource, variableRows;
+function clearDescription() {
+  descriptionRequest++;
+  $("variableDescription").textContent = "";
+}
 function renderVariables(data) {
   const source = JSON.stringify([data.host, data.ups, data.port]);
   if (source !== variableSource || !data.state.sampled_at) {
     variableSource = source;
-    descriptionRequest++;
-    $("variableDescription").textContent = "";
+    clearDescription();
   }
   const filter = $("variableFilter").value.trim().toLowerCase();
   const entries = Object.entries(data.variables ?? {}).filter(([key, value]) =>

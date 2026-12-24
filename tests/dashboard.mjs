@@ -560,3 +560,26 @@ test("diagnostics filter the log without changing the export snapshot", async ()
   assert.equal(app.ui.exportReport.disabled, true);
   assert.equal(app.ui.logLines.textContent, "");
 });
+
+test("active power labels follow the request through a failed poll", async () => {
+  const app = dashboard();
+  const live = { ...dry, dry_run: false, state: { power: "unknown" }, rules: { action: "sleep" } };
+  await app.login({ ...live, action: "sleep" });
+  assert.equal(app.ui.action.textContent, "Sleep requested");
+  app.replies.push({ ...live, state: { power: "on_battery" }, action: "shutdown" });
+  await app.poll();
+  assert.equal(app.ui.action.textContent, "Shutdown requested");
+  app.replies.push({ ...live, action: "local_error" });
+  await app.poll();
+  assert.equal(app.ui.action.textContent, "Power action failed");
+});
+
+test("leaving Device clears an unfinished variable description", async () => {
+  const app = dashboard();
+  await app.login({ ...dry, state:{power:"online",sampled_at:"2026-12-24T00:00:00Z"} });
+  await app.ui.deviceNav.onclick();
+  app.ui.variableDescription.textContent = "ups.load · Loading…";
+  await app.ui.home.onclick();
+  await app.ui.deviceNav.onclick();
+  assert.equal(app.ui.variableDescription.textContent, "");
+});

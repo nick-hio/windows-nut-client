@@ -1566,3 +1566,174 @@ async fn accepted_shortcut_does_not_skip_future_delays() {
         assert_eq!(state.decision(&config).remaining_seconds, Some(expected));
     }
 }
+
+#[test]
+fn missing_data_keeps_the_running_operation_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    for (mode, expected) in [
+        (PowerAction::Sleep, Action::Sleep),
+        (PowerAction::Hibernate, Action::Hibernate),
+    ] {
+        config.shutdown.action = mode;
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let request = rule
+            .observe(
+                &config,
+                dir.path(),
+                &live,
+                sample(Power::OnBattery),
+                SystemTime::now(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(live.lock().unwrap().decision.action, expected);
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            Err("offline".into()),
+            SystemTime::now(),
+            Some(request.level),
+        );
+        assert_eq!(live.lock().unwrap().decision.action, expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_sleep_does_not_consume_the_contact_loss_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.action = PowerAction::Sleep;
+    config.shutdown.contact_loss_seconds = Some(30);
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    config.shutdown.dry_run = false;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let observe = |rule: &mut Rule, reading| {
+        rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None)
+    };
+    let request = observe(&mut rule, sample(Power::OnBattery)).unwrap();
+    tokio::time::advance(Duration::from_secs(35)).await;
+    rule.finish(&config, dir.path(), &live, request.level, Ok(()));
+    for seconds in [0, 5, 24] {
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        assert!(observe(&mut rule, Err("offline".into())).is_none());
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(
+        observe(&mut rule, Err("offline".into())).unwrap().level,
+        Urgency::Normal
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_suspend_retries_only_the_selected_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.action = PowerAction::Hibernate;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    let live = Mutex::new(Live::default());
+    let poll = || std::future::ready(sample(Power::OnBattery));
+    let sent = std::cell::RefCell::new(Vec::new());
+    let send = |level| {
+        sent.borrow_mut().push(level);
+        std::future::ready(Err("unsupported".into()))
+    };
+    let _ = timeout(
+        Duration::from_secs(75),
+        drive(&config, dir.path(), &live, poll, send),
+    )
+    .await;
+    assert_eq!(sent.into_inner(), [Urgency::Suspend; 3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn returning_older_metric_cannot_shorten_an_extended_countdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.delay_seconds = 60;
+    let mut rule = Rule::default();
+    let live = Mutex::new(Live::default());
+    for (index, (charge, runtime)) in [
+        (Some(10.), None),
+        (None, None),
+        (None, Some(90.)),
+        (Some(10.), Some(90.)),
+        (Some(10.), Some(700.)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            Ok(Sample {
+                power: Power::OnBattery,
+                battery_percent: charge,
+                runtime_seconds: runtime,
+                ..Default::default()
+            }),
+            SystemTime::now(),
+            None,
+        );
+        {
+            let mut state = live.lock().unwrap();
+            if index == 2 {
+                let id = state.controls(&config).unwrap().id;
+                assert!(state.choose(&config, id, Choice::Extend));
+            }
+            if index >= 2 {
+                let control = state.controls(&config).unwrap();
+                assert!(!state.choose(&config, control.id, Choice::Extend));
+                assert_eq!(
+                    state.decision(&config).remaining_seconds,
+                    Some(130. - 5. * index as f64)
+                );
+            }
+        }
+        tokio::time::advance(Duration::from_secs(5)).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn suspend_helper_can_report_success_immediately_after_a_long_sleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.action = PowerAction::Hibernate;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    config.shutdown.dry_run = false;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let request = rule
+        .observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(Power::OnBattery),
+            SystemTime::now(),
+            None,
+        )
+        .unwrap();
+    let command = attempt(&config, dir.path(), &live, request, |_| async {
+        sleep(Duration::from_millis(45_020)).await;
+        Ok(())
+    });
+    tokio::pin!(command);
+    tokio::select! {
+        biased;
+        _ = &mut command => panic!("suspend completed too early"),
+        _ = tokio::time::advance(Duration::from_secs(45)) => {}
+    }
+    assert!(matches!(command.await, Some((Urgency::Suspend, Ok(())))));
+}
