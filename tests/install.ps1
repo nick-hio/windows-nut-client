@@ -36,7 +36,7 @@ try {
 }
 # Keep a process handle so Windows PowerShell 5.1 can read the exit code
 # even after a fast preflight failure.
-function Start-Installer([string]$Arguments) {
+function Start-WncProcess([string]$Arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($binary, $Arguments)
     $start.UseShellExecute = $false
     [Diagnostics.Process]::Start($start)
@@ -53,11 +53,11 @@ try {
     $hash = (Get-FileHash -LiteralPath $config).Hash
     $arguments = '--install-service {0} --config "{1}" --port {2} --ready-event {3} --no-window --config-hash {4}' -f $desktop.Id,$config,$port,$eventName,$hash
     Add-Content -LiteralPath $config -Value '# changed after approval' -Encoding ascii
-    $rejected = Start-Installer $arguments
+    $rejected = Start-WncProcess $arguments
     if (!$rejected.WaitForExit(60000) -or $rejected.ExitCode -ne 1) { throw "Unexpected preflight result $($rejected.ExitCode)" }
     if ($event.WaitOne(0) -or $desktop.HasExited) { throw 'Rejected configuration interrupted the desktop' }
     $arguments = $arguments.Replace($hash, (Get-FileHash -LiteralPath $config).Hash)
-    $installer = Start-Installer $arguments
+    $installer = Start-WncProcess $arguments
     if (!$event.WaitOne(60000)) { throw 'Service installer did not request desktop exit' }
     if ((Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'").StartMode -ne 'Manual') { throw 'Service enabled before desktop approval' }
     $desktop.Kill()
@@ -67,7 +67,7 @@ try {
     $oldId = $desktop.Id
     $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
     $arguments = $arguments.Replace("--install-service $oldId ", "--install-service $($desktop.Id) ")
-    $installer = Start-Installer $arguments
+    $installer = Start-WncProcess $arguments
     if (!$event.WaitOne(60000)) { throw 'Installer did not retry the handoff' }
     foreach ($file in $config,"$config.auth.sqlite3") {
         try {
@@ -88,6 +88,11 @@ $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 try {
     $service = Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'"
     if ($service.State -ne 'Running' -or $service.StartMode -ne 'Auto' -or $service.StartName -ne 'LocalSystem') { throw 'Unexpected service state' }
+    $duplicate = Start-WncProcess ('--no-window --config "{0}" --port 0' -f $config)
+    if (!$duplicate.WaitForExit(5000)) { $duplicate.Kill(); throw 'Desktop started alongside the service' }
+    if ($duplicate.ExitCode -ne 1) { throw 'Desktop did not reject a second monitor' }
+    & $binary --check --config $config
+    if ($LASTEXITCODE) { throw 'Service blocked offline validation' }
     $key = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WindowsNUTMonitor'
     if (!$key.FailureActionsOnNonCrashFailures) { throw 'No startup failure recovery' }
     Restart-Service WindowsNUTMonitor

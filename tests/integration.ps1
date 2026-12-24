@@ -343,6 +343,14 @@ try {
     Expect-Http config 403 $guest $proposal
     $proposal.config.nut.authenticate = $false
     Expect-Http config 403 $guest $proposal
+    # Credentials added after a password was set by an open session must
+    # also stay on the trusted endpoint.
+    Stop-Process -InputObject $client -Force
+    $client.WaitForExit()
+    Remove-Item -Force "$openDir/.env"
+    Start-Client
+    $open = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}'
+    $guest = @{Authorization="Bearer $($open.token)"}
     $setup = @{password='chosen-in-preferences'}
     Expect-Http password 401 @{} $setup
     Expect-Http password 200 $guest $setup
@@ -350,6 +358,7 @@ try {
     Expect-Http login 401 @{} @{}
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
+    @('NUT_USERNAME=monitor','NUT_PASSWORD=fixture') | Set-Content "$openDir/.env" -Encoding ascii
     Start-Client
     $owner = Sign-In $setup.password
     Expect-Http config 403 $owner $proposal

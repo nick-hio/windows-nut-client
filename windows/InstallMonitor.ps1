@@ -14,9 +14,9 @@ trap {
     if ($ShowResult) {
         Add-Type -AssemblyName System.Windows.Forms
         $advice = if ($started) {
-            'Service installation was retained. Check WindowsNUTMonitor and monitor.log before reopening WNC.'
+            'The service is still installed. Check WindowsNUTMonitor and monitor.log before retrying.'
         } elseif ($desktop -and $desktop.HasExited) {
-            'Desktop monitoring has stopped. Verify the service is stopped, then reopen WNC.'
+            'Desktop monitoring has stopped. Verify the service was removed, then reopen WNC.'
         } else {
             'Check that desktop monitoring is running.'
         }
@@ -122,17 +122,24 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot configure service recovery' }
     & "$env:SystemRoot\System32\sc.exe" failureflag $name 1
     if ($LASTEXITCODE) { throw 'Cannot configure recovery on service errors' }
+    # The service acknowledges this launch using its actual SYSTEM environment.
+    $signal = 'Global\WNC-Ready-Install-' + [guid]::NewGuid().ToString('N')
+    $monitor = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $signal)
     if ($ReadyEvent) {
-        if (!$ready.Set() -or !$desktop.WaitForExit(15000)) {
+        if (!$ready.Set() -or !$desktop.WaitForExit(60000)) {
             [void]$ready.Reset()
             throw 'Desktop monitor stayed open. Check UPS power and saved settings, then try again.'
         }
         # Only the desktop's final power and settings check clears the event.
         if ($ready.WaitOne(0)) { throw 'Desktop exited without approving the service switch.' }
     }
-    Start-Service -Name $name
+    $service.Start([string[]]@($signal))
     $started = $true
+    $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
     Set-Service -Name $name -StartupType Automatic
+    if (!$monitor.WaitOne(30000)) {
+        throw 'Service readiness unconfirmed. Check monitor.log, UPS readings, secondary registration and the service environment.'
+    }
     # Inspect the service PID. Never send a credential to a port under test.
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
@@ -164,4 +171,5 @@ try {
     if ($authLock) { $authLock.Dispose() }
     if ($yamlLock) { $yamlLock.Dispose() }
     if ($ready) { $ready.Dispose() }
+    if ($monitor) { $monitor.Dispose() }
 }

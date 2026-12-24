@@ -260,7 +260,7 @@ impl Edit {
             && (config.nut.host != saved.host || config.nut.port != saved.port)
         {
             return Err((StatusCode::FORBIDDEN,
-                "To move stored NUT credentials, edit the host and port in the local YAML and restart WNC.".into()));
+                "To move stored NUT credentials, edit the local YAML and restart WNC, or complete password recovery.".into()));
         }
         if config
             .shutdown
@@ -582,6 +582,13 @@ fn main() -> Result<()> {
     if args.service {
         return service::start();
     }
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    if !args.check && !args.reset_password && service::installed()? {
+        if !args.no_window && desktop::interactive() {
+            desktop::service_installed();
+        }
+        anyhow::bail!("WindowsNUTMonitor is installed. Use the service dashboard.");
+    }
     run(args, std::future::pending())
 }
 fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
@@ -701,7 +708,13 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         return Ok(());
     }
     #[cfg(windows)]
-    let updating = args.ready_event.is_some();
+    let installing = args.service
+        && args
+            .ready_event
+            .as_deref()
+            .is_some_and(|s| s.starts_with(service::INSTALL_EVENT));
+    #[cfg(windows)]
+    let updating = !installing && args.ready_event.is_some();
     #[cfg(not(windows))]
     let updating = false;
     let auth = auth::Auth::load(path, secrets.get("WNC_ADMIN_TOKEN"), updating);
@@ -740,11 +753,21 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         let monitor = server.clone();
         tokio::spawn(async move {
             for _ in 0..300 {
-                let polled = monitor.lock().await.live.lock().unwrap().has_polled();
-                if polled && ready::Ready::signal(&name).is_ok() {
-                    let mut server = monitor.lock().await;
-                    let path = server.path.clone();
-                    server.auth.finish_migration(&path);
+                let ready = {
+                    let server = monitor.lock().await;
+                    let live = server.live.lock().unwrap();
+                    if installing {
+                        !server.auth.locked() && live.service_ready(&server.config)
+                    } else {
+                        live.has_polled()
+                    }
+                };
+                if ready && ready::Ready::signal(&name).is_ok() {
+                    if updating {
+                        let mut server = monitor.lock().await;
+                        let path = server.path.clone();
+                        server.auth.finish_migration(&path);
+                    }
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;

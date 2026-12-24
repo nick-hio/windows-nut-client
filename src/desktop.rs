@@ -53,6 +53,20 @@ fn owns_console() -> bool {
     unsafe { GetConsoleProcessList(&mut process, 1) == 1 }
 }
 
+pub fn service_installed() {
+    // SAFETY: both message strings are static and NUL terminated.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "WindowsNUTMonitor is installed. Use the service dashboard. Check Windows Services and monitor.log for status and port."
+            ),
+            TITLE,
+            MB_ICONINFORMATION,
+        );
+    }
+}
+
 pub fn startup_failure() {
     // A console opened by Explorer closes as soon as main returns. Do not
     // display raw parser errors, since they can contain credentials.

@@ -91,6 +91,10 @@ impl Auth {
             );
         }
     }
+    #[cfg(windows)]
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
     pub fn passwordless(&self) -> bool {
         !self.locked && self.pending.is_none() && self.hash.is_none()
     }
@@ -236,8 +240,8 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
             fs::remove_file(reset).map_err(failure)?;
         }
         // Setting a password from an open session does not establish
-        // ownership of credentials already present in the private directory.
-        let pinned = setup.is_some() && server.secrets.has_nut_login();
+        // ownership of credentials in the private directory, even if added later.
+        let pinned = setup.is_some();
         let temp = storage::prepare(&server.path, Some(&hash), pinned).map_err(failure)?;
         storage::publish(&server.path, temp, true).map_err(failure)?;
         server.auth.pinned = pinned;

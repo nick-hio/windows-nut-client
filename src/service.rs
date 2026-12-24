@@ -9,6 +9,29 @@ use windows_service::{
 };
 
 pub const NAME: &str = "WindowsNUTMonitor";
+pub const INSTALL_EVENT: &str = r"Global\WNC-Ready-Install-";
+
+// A desktop copy uses a different config lock. Even a stopped service
+// could restart automatically while the desktop is monitoring.
+#[cfg(not(feature = "test-recorder"))]
+pub fn installed() -> windows_service::Result<bool> {
+    use windows_service::{
+        service::ServiceAccess,
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    match manager.open_service(NAME, ServiceAccess::QUERY_STATUS) {
+        Ok(_) => Ok(true),
+        Err(windows_service::Error::Winapi(e))
+            if e.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST as i32) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 define_windows_service!(entry, main);
 pub fn start() -> anyhow::Result<()> {
     Ok(service_dispatcher::start(NAME, entry)?)

@@ -5,6 +5,26 @@ fn example() -> Config {
     parse(include_str!("../../config.example.yaml"), &Secrets::test()).unwrap()
 }
 
+#[test]
+fn live_service_requires_a_fresh_reading_and_configured_registration() {
+    let mut config = example();
+    let mut live = Live::default();
+    assert!(live.service_ready(&config));
+    config.shutdown.dry_run = false;
+    assert!(!live.service_ready(&config));
+    live.checked = Some(SystemTime::now());
+    live.observed = Some(Instant::now());
+    assert!(!live.service_ready(&config));
+    live.sample = sample(Power::Online).unwrap();
+    assert!(live.service_ready(&config));
+    config.nut.secondary = true;
+    assert!(!live.service_ready(&config));
+    live.registration = crate::secondary::REGISTERED.into();
+    assert!(live.service_ready(&config));
+    live.checked = Some(SystemTime::now() - Duration::from_secs(120));
+    assert!(!live.service_ready(&config));
+}
+
 // Single-step the same evaluation, dispatch guard and completion paths
 // used by drive. Only the supplied mock can execute.
 impl Rule {
