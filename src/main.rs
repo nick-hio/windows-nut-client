@@ -569,10 +569,9 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     if let Some(source) = &args.seed_service {
         let secrets = Secrets::load(source)?;
-        return auth::Auth::seed_service(
-            &std::env::current_exe()?.with_file_name("config.yaml"),
-            secrets.get("WNC_ADMIN_TOKEN"),
-        );
+        let path = std::env::current_exe()?.with_file_name("config.yaml");
+        ensure_config(&path)?;
+        return auth::Auth::seed_service(&path, secrets.get("WNC_ADMIN_TOKEN"));
     }
     #[cfg(windows)]
     if let Some(staged) = &args.finish_update {
@@ -630,6 +629,16 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
     result
 }
 
+fn ensure_config(path: &std::path::Path) -> Result<()> {
+    if !path.try_exists()? {
+        fs::File::create_new(path).and_then(|mut f| {
+            std::io::Write::write_all(&mut f, include_bytes!("../config.example.yaml"))
+        })?;
+        log::record(path.parent().unwrap(), "Created dry-run configuration");
+    }
+    Ok(())
+}
+
 async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Result<()> {
     // The dashboard port no longer acts as an accidental single-instance guard.
     // Keep the lock separate because saves replace the YAML file atomically.
@@ -646,11 +655,8 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             .context("Cannot lock configuration. Is another monitor running?")?;
         Some(file)
     };
-    if !args.check && !path.try_exists()? {
-        fs::File::create_new(path).and_then(|mut f| {
-            std::io::Write::write_all(&mut f, include_bytes!("../config.example.yaml"))
-        })?;
-        log::record(dir, "Created dry-run configuration");
+    if !args.check {
+        ensure_config(path)?;
     }
     let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
     let secrets = Arc::new(Secrets::load(dir)?);

@@ -67,10 +67,10 @@ fn validate(hash: String) -> Result<String> {
 }
 
 pub fn check(path: &Path) -> Result<Auth> {
-    read(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    read(path, OpenFlags::SQLITE_OPEN_READ_ONLY, false)
 }
 
-fn read(path: &Path, flags: OpenFlags) -> Result<Auth> {
+fn read(path: &Path, flags: OpenFlags, clean_up: bool) -> Result<Auth> {
     let file = path.with_added_extension("auth.sqlite3");
     let legacy = path.with_added_extension("password");
     let legacy_hash = legacy
@@ -100,6 +100,9 @@ fn read(path: &Path, flags: OpenFlags) -> Result<Auth> {
         legacy_hash.is_none() || legacy_hash == hash,
         "Conflicting dashboard credentials. Use --reset-password."
     );
+    if clean_up && legacy_hash.is_some() {
+        remove_legacy(path);
+    }
     Ok(Auth {
         hash,
         pinned,
@@ -108,7 +111,7 @@ fn read(path: &Path, flags: OpenFlags) -> Result<Auth> {
 }
 
 pub fn initialize(path: &Path, seed: &str, updating: bool) -> Result<Auth> {
-    let mut auth = read(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut auth = read(path, OpenFlags::SQLITE_OPEN_READ_WRITE, !updating)?;
     if path.with_added_extension("auth.sqlite3").try_exists()? {
         return Ok(auth);
     }
@@ -166,6 +169,10 @@ pub(super) fn publish(path: &Path, temp: NamedTempFile, replace: bool) -> Result
     } else {
         temp.persist_noclobber(file)?;
     }
+    Ok(remove_legacy(path))
+}
+
+fn remove_legacy(path: &Path) -> bool {
     let legacy = path.with_added_extension("password");
     if let Err(e) = fs::remove_file(legacy)
         && e.kind() != std::io::ErrorKind::NotFound
@@ -174,9 +181,9 @@ pub(super) fn publish(path: &Path, temp: NamedTempFile, replace: bool) -> Result
             path.parent().unwrap(),
             "Could not remove legacy password file",
         );
-        return Ok(false);
+        return false;
     }
-    Ok(true)
+    true
 }
 
 #[cfg(test)]
@@ -222,7 +229,10 @@ mod tests {
         let original = load(&path, "previous password", false).unwrap().unwrap();
         // A leftover identical verifier is harmless after a migration.
         fs::write(&legacy, &original).unwrap();
+        check(&path).unwrap();
+        assert!(legacy.exists());
         assert_eq!(load(&path, "", false).unwrap(), Some(original));
+        assert!(!legacy.exists());
         let changed = crate::auth::hash_password("reset by older version").unwrap();
         fs::write(&legacy, &changed).unwrap();
         assert!(check(&path).is_err());

@@ -66,21 +66,11 @@ function Copy-MonitorSettings {
     if ($suffix -eq 'auth.sqlite3' -and (Test-Path -LiteralPath "$FromConfig.password")) {
         throw 'Both password files exist. Run WNC --check on the source. If valid, move the duplicate .password file to a private backup. For a conflict, complete password recovery.'
     }
+    if (!(Test-Path -LiteralPath "$FromConfig.$suffix" -PathType Leaf)) {
+        throw 'Dashboard access has not been initialized. Open the source configuration in the desktop app first, then select Run unattended.'
+    }
     Copy-Item -LiteralPath "$FromConfig.$suffix" -Destination (Join-Path $dir "config.yaml.$suffix") -Force
     [IO.File]::WriteAllLines((Join-Path $dir '.env'), [string[]]@($lines))
-    # Validate without personal environment overrides, as the service will run.
-    $check = [Diagnostics.ProcessStartInfo]::new($exe, '--check')
-    if ($fixedPort) { $check.Arguments += " --port $Port" }
-    if ($ReadyEvent) { $check.Arguments += ' --check-service' }
-    $check.UseShellExecute = $false
-    foreach ($key in 'NUT_USERNAME','NUT_PASSWORD','WNC_ADMIN_TOKEN','WNC_HOST','WNC_PORT') {
-        $check.EnvironmentVariables.Remove($key)
-        $value = [Environment]::GetEnvironmentVariable($key, 'Machine')
-        if ($value) { $check.EnvironmentVariables[$key] = $value }
-    }
-    $process = [Diagnostics.Process]::Start($check)
-    $process.WaitForExit()
-    if ($process.ExitCode) { throw 'Cannot load service settings. Check mains power, UPS connectivity, NUT credentials, YAML and dashboard access.' }
 }
 if ($ReadyEvent) {
     $desktop = Get-Process -Id $DesktopProcess
@@ -142,13 +132,19 @@ try {
     # this launch the service waits for activation before it starts polling.
     $kind = if ($ReadyEvent) { 'Desktop-' } else { '' }
     $signal = 'Global\WNC-Ready-Install-' + $kind + [guid]::NewGuid().ToString('N')
-    $monitor = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $signal)
-    if ($ReadyEvent) {
-        $activation = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, "$signal-Activate")
-    }
+    # The first signal confirms preflight under SYSTEM. The second confirms
+    # monitoring after activation. Each wait consumes exactly one signal.
+    $monitor = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::AutoReset, $signal)
+    $activation = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, "$signal-Activate")
     $service.Start([string[]]@($signal))
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (!$monitor.WaitOne(250)) {
+        $service.Refresh()
+        if ($service.Status -notin 'StartPending','Running' -or [DateTime]::UtcNow -ge $deadline) {
+            throw 'SYSTEM could not validate service settings. Check mains power, UPS connectivity, NUT credentials, YAML and dashboard access.'
+        }
+    }
     if ($ReadyEvent) {
-        $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
         if (!$ready.Set()) { throw 'Cannot request desktop approval.' }
         $exited = $desktop.WaitForExit(60000)
         # The installer and desktop compete for one auto-reset signal. A
@@ -159,8 +155,8 @@ try {
         }
         # Approval won the race. Never cancel an exit already in progress.
         if (!$exited) { $desktop.WaitForExit() }
-        if (!$activation.Set()) { throw 'Cannot activate the service.' }
     }
+    if (!$activation.Set()) { throw 'Cannot activate the service.' }
     $started = $true
     # Only enable automatic restarts after takeover. An unapproved snapshot
     # must never begin monitoring on a crash or reboot.
@@ -173,14 +169,19 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot configure service recovery' }
     & "$env:SystemRoot\System32\sc.exe" failureflag $name 1
     if ($LASTEXITCODE) { throw 'Cannot configure recovery on service errors' }
-    if ($ReadyEvent) {
-        # A very slow desktop exit can outlast the standby service.
+    # Standby can expire as approval arrives. Observe the transition through
+    # StopPending and restart once with activation already granted.
+    $retried = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (!$monitor.WaitOne(250)) {
         $service.Refresh()
-        if ($service.Status -eq 'Stopped') { $service.Start([string[]]@($signal)) }
-    }
-    $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
-    if (!$monitor.WaitOne(30000)) {
-        throw 'Service readiness unconfirmed. Check monitor.log, UPS readings, secondary registration and the service environment.'
+        if (!$retried -and $service.Status -eq 'Stopped') {
+            $retried = $true
+            $service.Start([string[]]@($signal))
+        }
+        if ([DateTime]::UtcNow -ge $deadline) {
+            throw 'Service readiness unconfirmed. Check monitor.log, UPS readings, secondary registration and the service environment.'
+        }
     }
     # Inspect the service PID. Never send a credential to a port under test.
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -207,7 +208,13 @@ try {
         Stop-Service -Name $name -ErrorAction Continue
         & "$env:SystemRoot\System32\sc.exe" delete $name
     }
-    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue
+    # Windows can hold the executable briefly after SCM reports Stopped.
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        if (!(Test-Path -LiteralPath $dir)) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (Test-Path -LiteralPath $dir) { Write-Warning "Could not remove incomplete installation: $dir" }
     throw
 } finally {
     if ($service) { $service.Dispose() }

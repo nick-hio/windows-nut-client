@@ -26,7 +26,7 @@ try {
     Copy-Item -LiteralPath $binary -Destination "$seedDir/wnc.exe"
     "WNC_ADMIN_TOKEN=$seed" | Set-Content "$sourceDir/.env" -Encoding ascii
     & "$seedDir/wnc.exe" --seed-service $sourceDir
-    if ($LASTEXITCODE -or (Test-Path "$seedDir/.env")) { throw 'Service seeding failed' }
+    if ($LASTEXITCODE -or (Test-Path "$seedDir/.env") -or !(Test-Path "$seedDir/config.yaml")) { throw 'Service seeding failed' }
     $initial = (Get-FileHash "$seedDir/config.yaml.auth.sqlite3").Hash
     'WNC_ADMIN_TOKEN=later' | Set-Content "$sourceDir/.env" -Encoding ascii
     & "$seedDir/wnc.exe" --seed-service $sourceDir
@@ -56,6 +56,14 @@ try {
     $rejected = Start-WncProcess $arguments
     if (!$rejected.WaitForExit(60000) -or $rejected.ExitCode -ne 1) { throw "Unexpected preflight result $($rejected.ExitCode)" }
     if ($event.WaitOne(0) -or $desktop.HasExited) { throw 'Rejected configuration interrupted the desktop' }
+    # Match the hash but supply invalid YAML. The actual SYSTEM service must
+    # reject the snapshot before the installer can request desktop approval.
+    $original = [IO.File]::ReadAllBytes($config)
+    Add-Content -LiteralPath $config -Value 'invalid: [' -Encoding ascii
+    $rejected = Start-WncProcess ($arguments.Replace($hash, (Get-FileHash -LiteralPath $config).Hash))
+    if (!$rejected.WaitForExit(60000) -or $rejected.ExitCode -ne 1) { throw 'Service accepted invalid settings' }
+    if ($event.WaitOne(0) -or $desktop.HasExited -or (Get-Service WindowsNUTMonitor -ErrorAction SilentlyContinue)) { throw 'Failed SYSTEM validation left an incomplete handoff' }
+    [IO.File]::WriteAllBytes($config, $original)
     $arguments = $arguments.Replace($hash, (Get-FileHash -LiteralPath $config).Hash)
     $installer = Start-WncProcess $arguments
     if (!$event.WaitOne(60000)) { throw 'Service installer did not request desktop exit' }

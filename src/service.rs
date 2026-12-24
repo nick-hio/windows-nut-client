@@ -64,42 +64,63 @@ fn main(arguments: Vec<std::ffi::OsString>) {
         .into_iter()
         .filter_map(|s| s.into_string().ok())
         .find(|s| s.starts_with("Global\\WNC-Ready-"));
-    // Open the gate before reporting Running. The installer verifies SCM
-    // startup while the desktop still owns polling and shutdown decisions.
-    let activation = args
-        .ready_event
-        .as_deref()
-        .filter(|name| name.starts_with(r"Global\WNC-Ready-Install-Desktop-"))
-        .map(crate::ready::Ready::activation)
-        .transpose();
-    let Ok(activation) = activation else { return };
     if handle.set_service_status(status.clone()).is_err() {
         return;
     }
-    let mut activated = activation.is_none();
-    if let Some(event) = activation {
-        // An interrupted installer must not leave an idle service reported
-        // as Running indefinitely. The normal approval timeout is 60 s.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
-        while !*wait.borrow() && std::time::Instant::now() < deadline {
-            if event.signalled() {
-                activated = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+    let result = (|| -> anyhow::Result<()> {
+        if let Some(name) = args
+            .ready_event
+            .as_deref()
+            .filter(|s| s.starts_with(INSTALL_EVENT))
+            && !standby(name, wait.clone())?
+        {
+            return Ok(());
         }
-    }
-    let stopped = *wait.borrow();
-    if activated
-        && !stopped
-        && crate::run(args, async move {
+        if *wait.borrow() {
+            return Ok(());
+        }
+        crate::run(args, async move {
             let _ = wait.changed().await;
         })
-        .is_err()
-    {
+    })();
+    if result.is_err() {
         status.exit_code = ServiceExitCode::Win32(1);
     }
     status.current_state = ServiceState::Stopped;
     status.controls_accepted = ServiceControlAccept::empty();
     let _ = handle.set_service_status(status);
+}
+
+// Check the actual SYSTEM environment before the installer requests desktop
+// exit. No polling worker, listener or shutdown action runs during this check.
+fn standby(name: &str, mut stop: tokio::sync::watch::Receiver<bool>) -> anyhow::Result<bool> {
+    use crate::ready::Ready;
+    let activation = Ready::activation(name)?;
+    // An approved handoff can restart an expired standby. In that case go
+    // straight to monitoring, even if mains power has since changed.
+    if activation.signalled() {
+        return Ok(true);
+    }
+    let mut check: crate::Args = clap::Parser::parse();
+    check.check = true;
+    check.check_service = name.starts_with(r"Global\WNC-Ready-Install-Desktop-");
+    crate::run(check, async {
+        let _ = stop.changed().await;
+    })?;
+    if *stop.borrow() {
+        return Ok(false);
+    }
+    Ready::signal(name)?;
+    // Bound the wait if the installer dies. A normal approval takes up to 60s.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    while !*stop.borrow() {
+        if activation.signalled() {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(false)
 }

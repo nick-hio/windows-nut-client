@@ -59,7 +59,7 @@ pub fn service_installed() {
         MessageBoxW(
             null_mut(),
             w!(
-                "WindowsNUTMonitor is installed. Use the service dashboard. Check Windows Services and monitor.log for status and port."
+                "WindowsNUTMonitor is installed. Check Windows Services and monitor.log for status and port. If installation left a stopped Manual service, follow the interrupted installation steps in the README."
             ),
             TITLE,
             MB_ICONINFORMATION,
@@ -269,6 +269,10 @@ fn install(window: HWND) -> anyhow::Result<()> {
     let (config, config_hash) = {
         let mut server = server.try_lock().context("Monitor busy. Try again.")?;
         ensure!(!server.updates.busy, "Wait for the update to finish.");
+        ensure!(
+            !server.path.with_added_extension("password").try_exists()?,
+            "Legacy password file found. Check folder permissions and restart WNC. For conflicting passwords use --reset-password."
+        );
         let hash = crate::config::installation_hash(&server.path, &server.raw)?;
         ensure!(
             crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config),
