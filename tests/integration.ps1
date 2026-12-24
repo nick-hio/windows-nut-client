@@ -263,6 +263,16 @@ try {
     $history = Invoke-RestMethod "$base/api/history" -Headers $auth
     if ($history.history.power -notcontains 'low_battery') { throw 'Lost SQLite history on restart' }
     Expect-Http history 401
+    # The setup token survives restart. Neither action from the first
+    # countdown in the old process may control the new first countdown.
+    Set-Sample OB
+    Wait-State on_battery pending
+    $currentId = (Invoke-RestMethod "$base/api/status" -Headers $auth).controls.id
+    Expect-Http countdown 409 $auth @{id=$before.controls.id; choice='extend'}
+    Expect-Http countdown 409 $auth @{id=$before.controls.id; choice='now'}
+    Expect-Http countdown 200 $auth @{id=$currentId; choice='extend'}
+    Set-Sample OL
+    Wait-State online idle
     $first = @{password='integration-first-password';code=$admin}
     $session = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body ($first | ConvertTo-Json)
     Expect-Http status 401 $auth

@@ -200,10 +200,12 @@ pub enum Choice {
 
 impl Control {
     fn new(start: Instant) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
+        // The setup token can outlive the process. Use a fresh ID across
+        // restarts and keep it within JavaScript's 53-bit integer range.
+        // Zero disables interactive controls without stopping monitoring.
+        let id = getrandom::u64().unwrap_or_default() >> 11;
         Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            id,
             start,
             extended: false,
             shortcut: Shortcut::None,
@@ -580,7 +582,8 @@ impl Live {
     pub fn controls(&self, config: &Config) -> Option<Control> {
         let decision = self.decision(config);
         self.control.filter(|c| {
-            c.shortcut == Shortcut::None
+            c.id != 0
+                && c.shortcut == Shortcut::None
                 && self.sample.power == Power::OnBattery
                 && decision.action == Action::Pending
                 && decision.remaining_seconds.is_some_and(|s| s > 0.)

@@ -41,7 +41,7 @@ The client reads [NUT variables](https://networkupstools.org/docs/developer-guid
 
 ### Secondary registration
 
-Leave `nut.secondary` off for read-only monitoring. To join coordinated shutdowns, give the account `upsmon secondary` permission on the NUT server. Set `nut.authenticate` and `nut.secondary` to `true`. Turning off **Authentication** in the dashboard also clears **Register as secondary**. Verify the installation before enabling live actions. Dry run, discovery and connection tests never register.
+Leave `nut.secondary` off for read-only monitoring. To join coordinated shutdowns, give the account `upsmon secondary` permission on the NUT server. Set `nut.authenticate` and `nut.secondary` to `true`. Turning off **Authentication** in the dashboard also clears **Register as secondary**. Changing either setting restarts monitoring and resets active countdowns. Verify the installation before enabling live actions. Dry run, discovery and connection tests never register.
 
 In live mode WNC opens a separate [NUT LOGIN session](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html#_login). It checks the connection every 15 seconds and retries after five seconds on failure. Check **Device** or **Diagnostics** for registration errors. Polling continues independently. Without registration, the primary may cut power before this PC stops.
 
