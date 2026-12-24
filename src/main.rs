@@ -320,6 +320,18 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
         return Err((StatusCode::CONFLICT, "Restarting for update".into()));
     }
     let (raw, config) = edit.parse(&server.secrets)?;
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    if config.shutdown.action == config::PowerAction::Hibernate
+        && !config.shutdown.dry_run
+        && (server.config.shutdown.dry_run
+            || server.config.shutdown.action != config.shutdown.action)
+        && !suspend::hibernate_available()
+    {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Hibernation unavailable. Check powercfg /a or choose another action.".into(),
+        ));
+    }
     let io_error = |_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,

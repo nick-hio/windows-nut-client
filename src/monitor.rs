@@ -81,6 +81,8 @@ struct Countdown {
 #[derive(Default)]
 struct Thresholds {
     continuous_since: Option<Instant>,
+    // Only timer starts that still exist can retain a granted extension.
+    extended: Vec<Instant>,
     charge: Option<Countdown>,
     runtime: Option<Countdown>,
     duration: Option<Countdown>,
@@ -93,6 +95,22 @@ impl Thresholds {
                 *timer = None;
             }
         }
+    }
+
+    fn remember_extension(&mut self, control: Option<Control>) {
+        if let Some(c) = control
+            && c.extended
+            && !self.extended.contains(&c.start)
+        {
+            self.extended.push(c.start);
+        }
+        self.extended.retain(|&start| {
+            self.continuous_since == Some(start)
+                || [self.charge, self.runtime, self.duration]
+                    .into_iter()
+                    .flatten()
+                    .any(|t| t.start == start)
+        });
     }
 
     fn waiting_action(&self) -> Action {
@@ -245,8 +263,14 @@ impl Rule {
             }
         }
         let level = Urgency::for_sample(rules, state.power);
+        // The helper can return on wake. Do not consume another ordinary
+        // countdown during duplicate suppression. Emergencies still escalate.
+        if level == Urgency::Suspend && matches!(self.sent, Some((Urgency::Suspend, _))) {
+            return Decision::action(Sent);
+        }
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
         let pending = self.thresholds.update(rules, state, elapsed, now);
+        self.thresholds.remember_extension(self.control);
         if self
             .sent
             .is_some_and(|(sent, _)| sent.suppresses(rules, level))
@@ -263,6 +287,7 @@ impl Rule {
         if control.start != start {
             *control = Control::new(start);
         }
+        control.extended = self.thresholds.extended.contains(&start);
         let delay = rules.delay_seconds + if control.extended { 60 } else { 0 };
         let left = if control.expedited {
             0.
@@ -327,7 +352,12 @@ async fn dispatch<'a, F: Future<Output = Result<std::process::ExitStatus, String
     if status.success() {
         return Ok(());
     }
-    if reason.is_none() || !live.lock().unwrap().still_qualifies(config) {
+    if reason.is_none()
+        || !live
+            .lock()
+            .unwrap()
+            .still_qualifies(config, Urgency::Normal)
+    {
         return Err(status.to_string());
     }
     // The first command may have spanned several polls. Only the current
@@ -435,7 +465,7 @@ pub struct Live {
     wake: Arc<tokio::sync::Notify>,
     release: Option<tokio::sync::watch::Sender<bool>>,
     decision: Decision,
-    qualifying: Option<(SystemTime, Instant)>,
+    qualifying: Option<Request>,
     latest_decision: Decision,
     checked: Option<SystemTime>,
     observed: Option<Instant>,
@@ -466,11 +496,12 @@ impl Live {
             .is_some_and(|(at, observed)| fresh(at, observed, config))
     }
 
-    fn still_qualifies(&self, config: &Config) -> bool {
+    fn still_qualifies(&self, config: &Config, level: Urgency) -> bool {
         self.fresh(config)
-            && self
-                .qualifying
-                .is_some_and(|(at, observed)| fresh(at, observed, config))
+            && self.qualifying.is_some_and(|latest| {
+                (latest.level == Urgency::Suspend) == (level == Urgency::Suspend)
+                    && fresh(latest.acquired, latest.observed, config)
+            })
     }
 
     pub fn current(&self, config: &Config) -> Sample {
@@ -602,7 +633,7 @@ async fn drive<R, D>(
     let wake = live.lock().unwrap().wake.clone();
     let mut rule = Rule::default();
     let mut command: Option<std::pin::Pin<Box<_>>> = None;
-    let mut suspending = false;
+    let mut in_flight = None;
     let mut wait = Duration::ZERO;
     loop {
         let pause = wait;
@@ -618,10 +649,11 @@ async fn drive<R, D>(
                 reading = &mut next => break reading,
                 result = async { command.as_mut().unwrap().await }, if command.is_some() => {
                     command = None;
-                    suspending = false;
+                    in_flight = None;
                     match result {
                         Some((level, result)) => {
                             if let Some(request) = rule.finish(config, dir, live, level, result) {
+                                in_flight = Some(request.level);
                                 command = Some(Box::pin(attempt(config, dir, live, request, &send)));
                             }
                         }
@@ -638,15 +670,12 @@ async fn drive<R, D>(
         };
         let acquired = SystemTime::now();
         wait = Duration::from_secs(config.poll_seconds);
-        if matches!(&reading, Ok(s) if s.mains_restored() || (suspending && Urgency::from(s.power)>Urgency::Normal))
-        {
-            // Cancel a pending suspend helper before starting emergency shutdown.
+        if matches!(&reading, Ok(s) if s.mains_restored()) {
             command = None;
-            suspending = false;
+            in_flight = None;
         }
-        if let Some(request) = rule.observe(config, dir, live, reading, acquired, command.is_some())
-        {
-            suspending = request.level == Urgency::Suspend;
+        if let Some(request) = rule.observe(config, dir, live, reading, acquired, in_flight) {
+            in_flight = Some(request.level);
             command = Some(Box::pin(attempt(config, dir, live, request, &send)));
         }
     }
@@ -674,7 +703,9 @@ async fn attempt<F: Future<Output = CommandResult>>(
             log::record(dir, "Before-shutdown hooks timed out");
         }
         let state = live.lock().unwrap();
-        if !state.still_qualifies(config) || !fresh(request.acquired, request.observed, config) {
+        if !state.still_qualifies(config, request.level)
+            || !fresh(request.acquired, request.observed, config)
+        {
             return None;
         }
     }
@@ -682,10 +713,17 @@ async fn attempt<F: Future<Output = CommandResult>>(
     if level == Urgency::Suspend && live.lock().unwrap().current(config).power != Power::OnBattery {
         return None;
     }
-    let result = timeout(COMMAND_TIMEOUT, send(level))
+    // Windows may still be preparing the hibernation image. A fresh
+    // emergency or recovery preempts the helper regardless of this bound.
+    let limit = if level == Urgency::Suspend {
+        Duration::from_secs(30)
+    } else {
+        COMMAND_TIMEOUT
+    };
+    let result = timeout(limit, send(level))
         .await
         .unwrap_or_else(|_| Err("command timed out".into()));
-    if result.is_err() && !live.lock().unwrap().still_qualifies(config) {
+    if result.is_err() && !live.lock().unwrap().still_qualifies(config, level) {
         return None;
     }
     Some((level, result))
@@ -699,7 +737,7 @@ impl Rule {
         live: &Mutex<Live>,
         reading: Reading,
         acquired: SystemTime,
-        running: bool,
+        in_flight: Option<Urgency>,
     ) -> Option<Request> {
         let (sample, error) = match reading {
             Ok(sample) => (sample, None),
@@ -757,16 +795,22 @@ impl Rule {
         }
         state.control = self.control;
         state.latest_decision = decision.clone();
-        // A failed poll during a before hook cannot retract a fresh
-        // confirmed request. A newer valid poll can, including calibration.
-        if !running || sample.power != Power::Unknown {
-            state.qualifying = (decision.action == Action::Shutdown).then_some((acquired, now));
-        }
         let request = Request {
             level: Urgency::for_sample(&config.shutdown, sample.power),
             acquired,
             observed: now,
         };
+        // A qualifying shutdown, including loss of contact, replaces an
+        // in-flight suspend immediately. The caller drops the old future.
+        let preempt = in_flight == Some(Urgency::Suspend)
+            && request.level != Urgency::Suspend
+            && decision.action == Action::Shutdown;
+        let running = in_flight.is_some() && !preempt;
+        // A failed poll during a before hook cannot retract a fresh
+        // confirmed request. A newer valid poll can, including calibration.
+        if !running || sample.power != Power::Unknown {
+            state.qualifying = (decision.action == Action::Shutdown).then_some(request);
+        }
         if running {
             // Preserve a brief urgent signal across failed polls. A newer
             // valid reading supersedes it, including calibration or recovery.
@@ -825,7 +869,19 @@ impl Rule {
             Ok(()) => {
                 self.sent = Some((level, Instant::now() + Duration::from_secs(120)));
                 self.retry = None;
-                if let Some(tx) = &state.release {
+                // Run now authorizes only the accepted request. A cancelled
+                // shutdown must qualify under the configured delay again.
+                self.control = None;
+                state.control = None;
+                if level == Urgency::Suspend {
+                    self.since = None;
+                    self.thresholds = Thresholds::default();
+                }
+                // A suspend helper can finish on wake. The PC still needs
+                // its login if it comes back on battery.
+                if level != Urgency::Suspend
+                    && let Some(tx) = &state.release
+                {
                     tx.send_replace(true);
                 }
                 state.shutdown_error = None;

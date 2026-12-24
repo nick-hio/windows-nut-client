@@ -17,7 +17,7 @@ impl Rule {
         acquired: SystemTime,
         send: impl FnOnce() -> F,
     ) {
-        if let Some(request) = self.observe(config, dir, live, reading, acquired, false) {
+        if let Some(request) = self.observe(config, dir, live, reading, acquired, None) {
             let (level, result) = attempt(config, dir, live, request, |_| send())
                 .await
                 .unwrap();
@@ -51,14 +51,8 @@ async fn one_failed_poll_preserves_both_ordinary_timers_at_all_poll_intervals() 
                     sleep(duration).await;
                     live.lock().unwrap().checked = Some(SystemTime::now() - duration);
                 }
-                let launch = rule.observe(
-                    &config,
-                    dir.path(),
-                    &live,
-                    reading,
-                    SystemTime::now(),
-                    false,
-                );
+                let launch =
+                    rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
                 assert_eq!(launch.is_some(), expected, "poll={poll}, delay={use_delay}");
             }
         }
@@ -202,14 +196,7 @@ async fn brief_misses_do_not_starve_a_countdown_but_expired_data_cannot_finish_i
         } else {
             battery()
         };
-        let launch = rule.observe(
-            &config,
-            dir.path(),
-            &live,
-            reading,
-            SystemTime::now(),
-            false,
-        );
+        let launch = rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
         assert_eq!(launch.is_some(), second == 20);
     }
     for _ in 0..12 {
@@ -221,7 +208,7 @@ async fn brief_misses_do_not_starve_a_countdown_but_expired_data_cannot_finish_i
                 &live,
                 Err("stale".into()),
                 SystemTime::now(),
-                false
+                None
             )
             .is_none()
         );
@@ -234,7 +221,7 @@ async fn brief_misses_do_not_starve_a_countdown_but_expired_data_cannot_finish_i
             &live,
             battery(),
             SystemTime::now(),
-            false
+            None
         )
         .is_none()
     );
@@ -676,7 +663,7 @@ async fn dashboard_countdown_expires_without_dispatching_on_cached_data() {
         &live,
         sample(Power::OnBattery),
         SystemTime::now(),
-        false,
+        None,
     );
     assert!(request.is_none());
     for (elapsed, expected) in [(0, 8.0), (7500, 0.5), (1000, 0.0)] {
@@ -872,7 +859,7 @@ async fn missing_metrics_cannot_preserve_an_expired_or_unrelated_trigger() {
             &live,
             Ok(reading),
             SystemTime::now(),
-            false,
+            None,
         );
         assert!(request.is_none());
         assert_eq!(live.lock().unwrap().decision.action, expected);
@@ -904,7 +891,7 @@ async fn one_slow_poll_cannot_trigger_contact_loss() {
                 &live,
                 sample(power),
                 SystemTime::now(),
-                false,
+                None,
             );
             assert_eq!(launch.is_some(), send);
         }
@@ -925,7 +912,7 @@ async fn wall_clock_rollback_cannot_revive_telemetry_or_queued_commands() {
             &live,
             sample(Power::LowBattery),
             SystemTime::now(),
-            false,
+            None,
         )
         .unwrap();
     // The monotonic clock advances while the wall clock stays near acquisition.
@@ -938,7 +925,7 @@ async fn wall_clock_rollback_cannot_revive_telemetry_or_queued_commands() {
         &live,
         sample(Power::OnBattery),
         SystemTime::now(),
-        false,
+        None,
     );
     assert_eq!(
         live.lock().unwrap().current(&config).power,
@@ -1063,7 +1050,7 @@ async fn recovery_or_expiry_of_one_metric_does_not_reset_the_other() {
                     &live,
                     Ok(reading),
                     SystemTime::now(),
-                    false,
+                    None,
                 );
                 assert_eq!(live.lock().unwrap().decision.action, expected);
             }
@@ -1156,7 +1143,7 @@ async fn expired_queued_emergency_does_not_repeat_a_command() {
         &live,
         sample(Power::ForcedShutdown),
         SystemTime::now(),
-        true,
+        Some(Urgency::Normal),
     );
     assert!(rule.queued.is_some());
     sleep(Duration::from_secs(config.poll_seconds + 9)).await;
@@ -1221,6 +1208,9 @@ async fn before_hook_preserves_fresh_fsd_across_contact_loss_but_respects_calibr
     let dir = tempfile::tempdir().unwrap();
     let mut config = example();
     config.poll_seconds = 1;
+    config.shutdown.action = PowerAction::Sleep;
+    config.shutdown.delay_seconds = 0;
+    config.shutdown.on_battery_seconds = Some(0);
     config.shutdown.dry_run = false;
     let exe = std::env::current_exe().unwrap();
     std::fs::write(
@@ -1234,6 +1224,7 @@ async fn before_hook_preserves_fresh_fsd_across_contact_loss_but_respects_calibr
     for (reading, expected) in [
         (Err("offline".into()), true),
         (sample(Power::Calibrating), false),
+        (sample(Power::OnBattery), false),
     ] {
         let mut rule = Rule::default();
         let live = Mutex::new(Live {
@@ -1247,7 +1238,7 @@ async fn before_hook_preserves_fresh_fsd_across_contact_loss_but_respects_calibr
                 &live,
                 sample(Power::ForcedShutdown),
                 SystemTime::now(),
-                false,
+                None,
             )
             .unwrap();
         let mut ran = false;
@@ -1256,7 +1247,14 @@ async fn before_hook_preserves_fresh_fsd_across_contact_loss_but_respects_calibr
             Ok(())
         });
         let poll = async {
-            rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), true);
+            rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                reading,
+                SystemTime::now(),
+                Some(Urgency::Normal),
+            );
         };
         tokio::join!(biased; invoke,poll);
         assert_eq!(ran, expected);
@@ -1275,6 +1273,9 @@ async fn failed_shutdown_reason_rechecks_eligibility_before_fallback() {
     config.shutdown.dry_run = false;
     config.shutdown.reason = Some("6:12".into());
     config.poll_seconds = 1;
+    config.shutdown.action = PowerAction::Hibernate;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
     for (after, delay, expected) in [
         (Power::Calibrating, 1, 1),
         (Power::OnBattery, 1, 1),
@@ -1290,7 +1291,7 @@ async fn failed_shutdown_reason_rechecks_eligibility_before_fallback() {
             &live,
             sample(Power::LowBattery),
             SystemTime::now(),
-            false,
+            None,
         )
         .unwrap();
         let calls = Cell::new(0);
@@ -1313,7 +1314,7 @@ async fn failed_shutdown_reason_rechecks_eligibility_before_fallback() {
                 &live,
                 sample(after),
                 SystemTime::now(),
-                true,
+                Some(Urgency::Normal),
             );
         };
         let (result, ()) = tokio::join!(biased;command,poll);
@@ -1341,6 +1342,8 @@ fn only_accepted_requests_release_the_secondary_until_recovery() {
         Err("failed".into()),
     );
     assert!(!*released.borrow());
+    rule.finish(&config, dir.path(), &live, Urgency::Suspend, Ok(()));
+    assert!(!*released.borrow());
     rule.finish(&config, dir.path(), &live, Urgency::ForcedShutdown, Ok(()));
     assert!(*released.borrow());
     rule.observe(
@@ -1349,7 +1352,7 @@ fn only_accepted_requests_release_the_secondary_until_recovery() {
         &live,
         sample(Power::Online),
         SystemTime::now(),
-        false,
+        None,
     );
     assert!(!*released.borrow());
 }
@@ -1407,7 +1410,7 @@ async fn controls_bind_to_a_live_countdown_and_cannot_defer_an_emergency() {
             &live,
             sample(power),
             SystemTime::now(),
-            false,
+            None,
         );
         live.lock().unwrap().decision(&config)
     };
@@ -1434,4 +1437,132 @@ async fn controls_bind_to_a_live_countdown_and_cannot_defer_an_emergency() {
     assert_eq!(observe(Power::OnBattery).action, Action::Pending);
     assert!(choose(id(), Choice::Now));
     assert_eq!(observe(Power::OnBattery).action, Action::DryRun);
+}
+
+#[tokio::test(start_paused = true)]
+async fn contact_loss_preempts_stalled_suspend() {
+    use std::cell::RefCell;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.action = PowerAction::Sleep;
+    config.shutdown.contact_loss_seconds = Some(2);
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    let live = Mutex::new(Live::default());
+    let mut polls = [
+        sample(Power::OnBattery),
+        Err("offline".into()),
+        Err("offline".into()),
+    ]
+    .into_iter();
+    let sent = RefCell::new(Vec::new());
+    let poll = || std::future::ready(polls.next().unwrap_or_else(|| sample(Power::OnBattery)));
+    let send = |level| {
+        sent.borrow_mut().push(level);
+        async move {
+            if level == Urgency::Suspend {
+                sleep(Duration::from_secs(5)).await;
+            }
+            Ok(())
+        }
+    };
+    let _ = timeout(
+        Duration::from_secs(6),
+        drive(&config, dir.path(), &live, poll, send),
+    )
+    .await;
+    assert_eq!(*sent.borrow(), [Urgency::Suspend, Urgency::Normal]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn extension_follows_resuming_charge_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.delay_seconds = 10;
+    config.shutdown.dry_run = false;
+    let mut rule = Rule::default();
+    let live = Mutex::new(Live::default());
+    for (index, (charge, runtime)) in [
+        (Some(10.), None),
+        (None, None),
+        (None, Some(90.)),
+        (Some(10.), None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sample = Sample {
+            power: Power::OnBattery,
+            battery_percent: charge,
+            runtime_seconds: runtime,
+            ..Default::default()
+        };
+        let request = rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            Ok(sample),
+            SystemTime::now(),
+            None,
+        );
+        assert!(request.is_none(), "unexpected dispatch at poll {index}");
+        if index == 0 {
+            let mut state = live.lock().unwrap();
+            let id = state.controls(&config).unwrap().id;
+            assert!(state.choose(&config, id, Choice::Extend));
+        }
+        if index == 3 {
+            let state = live.lock().unwrap();
+            assert!(state.controls(&config).unwrap().extended);
+            assert_eq!(state.decision(&config).remaining_seconds, Some(55.));
+        }
+        tokio::time::advance(Duration::from_secs(5)).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn accepted_shortcut_does_not_skip_future_delays() {
+    let dir = tempfile::tempdir().unwrap();
+    for action in [
+        PowerAction::Shutdown,
+        PowerAction::Sleep,
+        PowerAction::Hibernate,
+    ] {
+        let mut config = example();
+        config.shutdown.dry_run = false;
+        config.shutdown.on_battery_seconds = Some(0);
+        config.shutdown.action = action;
+        config.shutdown.delay_seconds = 600;
+        let mut rule = Rule::default();
+        let live = Mutex::new(Live::default());
+        let poll = |rule: &mut Rule| {
+            rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                sample(Power::OnBattery),
+                SystemTime::now(),
+                None,
+            )
+        };
+        assert!(poll(&mut rule).is_none());
+        let id = live.lock().unwrap().controls(&config).unwrap().id;
+        assert!(live.lock().unwrap().choose(&config, id, Choice::Now));
+        let request = poll(&mut rule).unwrap();
+        rule.finish(&config, dir.path(), &live, request.level, Ok(()));
+        for _ in 0..24 {
+            tokio::time::advance(Duration::from_secs(5)).await;
+            assert!(poll(&mut rule).is_none());
+        }
+        let state = live.lock().unwrap();
+        assert_ne!(state.controls(&config).unwrap().id, id);
+        let expected = if action == PowerAction::Shutdown {
+            480.
+        } else {
+            600.
+        };
+        assert_eq!(state.decision(&config).remaining_seconds, Some(expected));
+    }
 }
