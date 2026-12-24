@@ -49,7 +49,7 @@ function Copy-MonitorSettings {
     }
     $process = [Diagnostics.Process]::Start($check)
     $process.WaitForExit()
-    if ($process.ExitCode) { throw 'Cannot load service settings. Check NUT credentials in .env.' }
+    if ($process.ExitCode) { throw 'Cannot load service settings. Check the YAML, NUT credentials in .env and the dashboard password database.' }
 }
 if ($ReadyEvent) {
     $desktop = Get-Process -Id $DesktopProcess
@@ -78,7 +78,18 @@ try {
     & "$env:SystemRoot\System32\icacls.exe" $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
     if ($LASTEXITCODE) { throw 'Cannot protect monitor directory' }
     Copy-Item -LiteralPath $Binary -Destination $exe
-    if ($FromConfig) { Copy-MonitorSettings }
+    if ($ReadyEvent) {
+        Copy-MonitorSettings
+    } elseif ($FromConfig) {
+        # Refuse a manual migration while the desktop still owns this YAML.
+        $lock = [IO.File]::Open("$FromConfig.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+        try { Copy-MonitorSettings } finally { $lock.Dispose() }
+    } else {
+        # Seed from the installer environment or the original executable's
+        # .env without copying a plaintext password into Program Files.
+        & $exe --seed-service (Split-Path -Parent $Binary)
+        if ($LASTEXITCODE) { throw 'Cannot initialize dashboard access' }
+    }
     if (!$PSBoundParameters.ContainsKey('Port')) {
         $serviceArgs = '--service'
     } else {
@@ -107,7 +118,8 @@ try {
         if (!$instance.ProcessId) { continue }
         $socket = Get-NetTCPConnection -OwningProcess $instance.ProcessId -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($socket) {
-            $message = "Started $name on $($socket.LocalAddress) port $($socket.LocalPort).`nWithout a dashboard password, any local user can control shutdown."
+            $message = "Started $name on $($socket.LocalAddress) port $($socket.LocalPort)."
+            if (!$ShowResult) { Write-Host 'Without a dashboard password, any local user can control shutdown.' }
             Write-Host $message
             if ($ShowResult) {
                 Add-Type -AssemblyName System.Windows.Forms

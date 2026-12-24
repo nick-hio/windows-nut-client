@@ -129,6 +129,10 @@ impl Secrets {
         Ok(Self(values))
     }
 
+    pub fn has_nut_login(&self) -> bool {
+        !self.get("NUT_USERNAME").is_empty() && !self.get("NUT_PASSWORD").is_empty()
+    }
+
     pub fn same_runtime_settings(&self, other: &Self) -> bool {
         self.0
             .keys()

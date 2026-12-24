@@ -43,20 +43,26 @@ pub fn reset(path: &Path) -> Result<()> {
 pub struct Auth {
     hash: Option<String>,
     locked: bool,
+    pending: Option<tempfile::NamedTempFile>,
+    pinned: bool,
     sessions: VecDeque<(String, Instant)>,
     next: Option<Instant>,
 }
 
 impl Auth {
+    #[cfg(windows)]
+    pub fn seed_service(path: &Path, seed: &str) -> Result<()> {
+        if !seed.is_empty() {
+            storage::initialize(path, seed, false)?;
+        }
+        Ok(())
+    }
     pub fn check(path: &Path) -> Result<()> {
         storage::check(path)
     }
     pub fn load(path: &Path, seed: &str, updating: bool) -> Self {
         match storage::initialize(path, seed, updating) {
-            Ok(hash) => Self {
-                hash,
-                ..Self::default()
-            },
+            Ok(auth) => auth,
             Err(_) => {
                 crate::log::record(
                     path.parent().unwrap(),
@@ -70,19 +76,22 @@ impl Auth {
         }
     }
     #[cfg(any(windows, test))]
-    pub fn finish_migration(&self, path: &Path) {
-        if !self.locked
-            && !path.with_added_extension("auth.sqlite3").exists()
-            && storage::write(path, self.hash.as_deref(), false).is_err()
+    pub fn finish_migration(&mut self, path: &Path) {
+        if let Some(temp) = self.pending.take()
+            && storage::publish(path, temp, false).is_err()
         {
+            self.locked = true;
             crate::log::record(
                 path.parent().unwrap(),
-                "Password migration deferred until restart",
+                "Cannot save dashboard credentials. Access locked. Use --reset-password.",
             );
         }
     }
     pub fn passwordless(&self) -> bool {
-        !self.locked && self.hash.is_none()
+        !self.locked && self.pending.is_none() && self.hash.is_none()
+    }
+    pub fn pin_nut(&self) -> bool {
+        self.pinned || self.passwordless()
     }
     pub fn local_only(&self) -> bool {
         self.hash.is_none()
@@ -104,8 +113,12 @@ pub struct Login {
     code: Option<String>,
 }
 
-pub async fn passwordless(State(app): State<Shared>) -> Json<bool> {
-    Json(app.lock().await.auth.passwordless())
+pub async fn passwordless(State(app): State<Shared>) -> Result<Json<bool>, StatusCode> {
+    let server = app.lock().await;
+    if server.auth.pending.is_some() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(Json(server.auth.passwordless()))
 }
 
 fn failure(_: impl std::fmt::Display) -> ApiError {
@@ -145,6 +158,12 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         )
     };
     let mut server = app.lock().await;
+    if server.auth.pending.is_some() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Finishing update. Reconnect shortly.".into(),
+        ));
+    }
     let old = server.auth.hash.clone();
     if let Some(headers) = &setup {
         server.authorize(headers)?;
@@ -153,6 +172,9 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         }
     } else if server.auth.passwordless() && input.code.is_none() && input.password.is_none() {
         return issue(&mut server.auth);
+    }
+    if server.auth.locked && input.code.is_none() {
+        return Err(invalid());
     }
     let password = input.password.ok_or_else(invalid)?;
     if server.auth.next.is_some_and(|t| t > Instant::now()) {
@@ -209,7 +231,12 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         if reset.try_exists().map_err(failure)? {
             fs::remove_file(reset).map_err(failure)?;
         }
-        storage::write(&server.path, Some(&hash), true).map_err(failure)?;
+        // Setting a password from an open session does not establish
+        // ownership of credentials already present in the private directory.
+        let pinned = setup.is_some() && server.secrets.has_nut_login();
+        let temp = storage::prepare(&server.path, Some(&hash), pinned).map_err(failure)?;
+        storage::publish(&server.path, temp, true).map_err(failure)?;
+        server.auth.pinned = pinned;
         server.auth.hash = Some(hash);
         server.auth.locked = false;
         server.auth.sessions.clear();

@@ -313,10 +313,21 @@ try {
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
     $env:WNC_ADMIN_TOKEN = 'late-seed'
+    @('NUT_USERNAME=monitor','NUT_PASSWORD=fixture') | Set-Content "$openDir/.env" -Encoding ascii
     Start-Client
     $open = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}'
     $guest = @{Authorization="Bearer $($open.token)"}
     Expect-Http status 200 $guest
+    $settings = Invoke-RestMethod "$base/api/config" -Headers $guest
+    $proposal = @{revision=$settings.revision;config=$settings.config}
+    $proposal.config.nut.host = '127.0.0.1'
+    $proposal.config.nut.port = [int]$nutPort
+    $proposal.config.nut.authenticate = $true
+    Expect-Http discover 403 $guest $proposal
+    Expect-Http test-connection 403 $guest $proposal
+    Expect-Http config 403 $guest $proposal
+    $proposal.config.nut.authenticate = $false
+    Expect-Http config 403 $guest $proposal
     $setup = @{password='chosen-in-preferences'}
     Expect-Http password 401 @{} $setup
     Expect-Http password 200 $guest $setup
@@ -325,7 +336,8 @@ try {
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
     Start-Client
-    Expect-Http login 200 @{} $setup
+    $owner = Sign-In $setup.password
+    Expect-Http config 403 $owner $proposal
 
     # An unreadable credential store must not stop polling or open access.
     Stop-Process -InputObject $client -Force
@@ -340,7 +352,8 @@ try {
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
     Start-Client
-    Expect-Http login 200 @{} @{password='recovered-password'}
+    $owner = Sign-In 'recovered-password'
+    Expect-Http config 200 $owner $proposal
 } finally {
     $env:WNC_ADMIN_TOKEN = $inheritedToken
     $listener.Stop()

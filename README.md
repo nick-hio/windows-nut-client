@@ -20,7 +20,9 @@ To switch from the desktop app, save your changes and connect to mains power. Se
 
 WNC copies the saved YAML, dashboard password state, active port, and NUT credentials and host from your `.env` files. Personal environment variables do not follow you to the service. Put required NUT credentials in `.env` before switching. History and hooks stay in the original folder. Review any hooks before installing them as SYSTEM.
 
-For a fresh installation, open Windows PowerShell as administrator in the extracted folder. Run the command below. To change the dashboard port, append `-Port 8081`.
+For manual migration, exit the desktop app. Run the command below as administrator with `-FromConfig ".\config.yaml"` appended to keep your settings and dashboard access.
+
+For a fresh installation, open Windows PowerShell as administrator in the extracted folder. Run the command below. WNC takes the initial password from the installer environment or the `.env` beside the source executable. To change the dashboard port, append `-Port 8081`.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\InstallMonitor.ps1
@@ -42,7 +44,7 @@ Closing a browser tab leaves the monitor running. Signing out of Windows stops a
 
 On first launch, the monitor creates `config.yaml` beside the running executable. The dashboard opens without a password by default. **Any local user can manage the monitor until you set a password.** On a shared PC, set a password in a private desktop installation before switching to the service. Avoid system-wide password variables because other users can read them.
 
-If NUT requires a login, add `NUT_USERNAME` and `NUT_PASSWORD` to `.env` and restart the monitor. Use a trusted network or tunnel. NUT credentials travel in plain text.
+If NUT requires a login, save the server address and port before adding `NUT_USERNAME` and `NUT_PASSWORD` to `.env`. Restart the monitor. Without a dashboard password, WNC limits stored credentials to that address and port. Setting a password from an open session keeps this restriction. To change the destination, edit the local YAML and restart, or use [password recovery](#change-or-recover-a-password) to verify local access. Use a trusted network or tunnel. NUT credentials travel in plain text.
 
 1. Open the [local dashboard](http://127.0.0.1:8080/). Use your chosen port if you changed it.
 2. If prompted, sign in with your existing password or the initial `WNC_ADMIN_TOKEN` value. To add a password later, select **Preferences → Access → Set password**. Use 12 to 256 characters.

@@ -52,6 +52,9 @@ struct Args {
     #[cfg(all(windows, not(feature = "test-recorder")))]
     #[arg(long, hide = true, requires_all = ["config", "port", "ready_event"])]
     install_service: Option<u32>,
+    #[cfg(windows)]
+    #[arg(long, hide = true, exclusive = true)]
+    seed_service: Option<PathBuf>,
     /// YAML file (default: config.yaml beside this executable)
     #[arg(long)]
     config: Option<PathBuf>,
@@ -238,7 +241,7 @@ struct Edit {
 }
 
 impl Edit {
-    fn parse(&self, secrets: &Secrets) -> Result<(String, Config), ApiError> {
+    fn parse(&self, server: &Server) -> Result<(String, Config), ApiError> {
         let invalid = |msg| (StatusCode::UNPROCESSABLE_ENTITY, msg);
         let raw = match (&self.yaml, &self.config) {
             (Some(raw), _) => config::normalize(raw),
@@ -247,7 +250,17 @@ impl Edit {
             }
             _ => return Err(invalid("Provide a configuration".into())),
         };
-        let config = config::parse(&raw, secrets).map_err(|e| invalid(e.to_string()))?;
+        let config = config::parse(&raw, &server.secrets).map_err(|e| invalid(e.to_string()))?;
+        // Protect saves too, including an unauthenticated host change followed
+        // by a second request that enables authentication.
+        let saved = &server.config.nut;
+        if server.auth.pin_nut()
+            && server.secrets.has_nut_login()
+            && (config.nut.host != saved.host || config.nut.port != saved.port)
+        {
+            return Err((StatusCode::FORBIDDEN,
+                "To move stored NUT credentials, edit the host and port in the local YAML and restart WNC.".into()));
+        }
         if config
             .shutdown
             .reason
@@ -273,16 +286,15 @@ async fn discover(
     headers: HeaderMap,
     Json(mut edit): Json<Edit>,
 ) -> Reply {
-    let secrets = {
-        let server = app.lock().await;
-        server.authorize(&headers)?;
-        server.secrets.clone()
-    };
     // Discovery needs only the proposed endpoint and authentication.
     if let Some(config) = &mut edit.config {
         config.nut.ups = "unused".into();
     }
-    let (_, config) = edit.parse(&secrets)?;
+    let (config, secrets) = {
+        let server = app.lock().await;
+        server.authorize(&headers)?;
+        (edit.parse(&server)?.1, server.secrets.clone())
+    };
     probe(nut::discover(&config.nut, &secrets)).await
 }
 
@@ -303,12 +315,11 @@ async fn test_connection(
     headers: HeaderMap,
     Json(edit): Json<Edit>,
 ) -> Reply {
-    let secrets = {
+    let (config, secrets) = {
         let server = app.lock().await;
         server.authorize(&headers)?;
-        server.secrets.clone()
+        (edit.parse(&server)?.1, server.secrets.clone())
     };
-    let (_, config) = edit.parse(&secrets)?;
     monitor::read(&config, &secrets)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
@@ -333,7 +344,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     if server.updates.restarting {
         return Err((StatusCode::CONFLICT, "Restarting for update".into()));
     }
-    let (raw, config) = edit.parse(&server.secrets)?;
+    let (raw, config) = edit.parse(&server)?;
     #[cfg(all(windows, not(feature = "test-recorder")))]
     if config.shutdown.action == config::PowerAction::Hibernate
         && !config.shutdown.dry_run
@@ -547,6 +558,14 @@ fn main() -> Result<()> {
         return desktop::run_installer(&args, pid);
     }
     #[cfg(windows)]
+    if let Some(source) = &args.seed_service {
+        let secrets = Secrets::load(source)?;
+        return auth::Auth::seed_service(
+            &std::env::current_exe()?.with_file_name("config.yaml"),
+            secrets.get("WNC_ADMIN_TOKEN"),
+        );
+    }
+    #[cfg(windows)]
     if let Some(staged) = &args.finish_update {
         let result = updates::finish(&args, staged);
         if let Err(e) = &result {
@@ -705,8 +724,9 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             for _ in 0..300 {
                 let polled = monitor.lock().await.live.lock().unwrap().has_polled();
                 if polled && ready::Ready::signal(&name).is_ok() {
-                    let server = monitor.lock().await;
-                    server.auth.finish_migration(&server.path);
+                    let mut server = monitor.lock().await;
+                    let path = server.path.clone();
+                    server.auth.finish_migration(&path);
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;

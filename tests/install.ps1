@@ -17,6 +17,23 @@ try {
 $binary = (Resolve-Path '.\target\release\wnc.exe').Path
 $config = Join-Path $env:RUNNER_TEMP 'desktop settings.yaml'
 $seed = [guid]::NewGuid().ToString('N')
+# A fresh manual install can seed from the source folder without retaining
+# the plaintext .env or changing credentials on a later invocation.
+$seedDir = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+$sourceDir = Join-Path $seedDir 'source'
+$null = New-Item -ItemType Directory -Path $sourceDir -Force
+try {
+    Copy-Item -LiteralPath $binary -Destination "$seedDir/wnc.exe"
+    "WNC_ADMIN_TOKEN=$seed" | Set-Content "$sourceDir/.env" -Encoding ascii
+    & "$seedDir/wnc.exe" --seed-service $sourceDir
+    if ($LASTEXITCODE -or (Test-Path "$seedDir/.env")) { throw 'Service seeding failed' }
+    $initial = (Get-FileHash "$seedDir/config.yaml.auth.sqlite3").Hash
+    'WNC_ADMIN_TOKEN=later' | Set-Content "$sourceDir/.env" -Encoding ascii
+    & "$seedDir/wnc.exe" --seed-service $sourceDir
+    if ($LASTEXITCODE -or (Get-FileHash "$seedDir/config.yaml.auth.sqlite3").Hash -ne $initial) { throw 'Service password changed' }
+} finally {
+    Remove-Item -LiteralPath $seedDir -Recurse -Force
+}
 $eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
 $event = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
 $desktop = $null

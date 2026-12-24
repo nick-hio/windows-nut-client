@@ -455,11 +455,20 @@ unsafe extern "system" fn window_proc(
                 }
             }
             WM_COMMAND if wp == UNATTENDED => {
+                let open = SERVER
+                    .get()
+                    .and_then(|weak| weak.upgrade())
+                    .is_none_or(|server| server.try_lock().map_or(true, |s| s.auth.passwordless()));
+                let warning = if open {
+                    "\n\nWithout a dashboard password, any local user can control shutdown."
+                } else {
+                    ""
+                };
+                let message: Vec<_> = format!("Install WNC as an automatic SYSTEM service before sign-in?\n\nThis closes the desktop monitor and copies saved settings and dashboard access. History and hooks stay here. Use mains power during the switch.{warning}")
+                    .encode_utf16().chain([0]).collect();
                 if MessageBoxW(
                     window,
-                    w!(
-                        "Install WNC as an automatic SYSTEM service before sign-in?\n\nThis closes the desktop monitor and copies saved settings and dashboard access. History and hooks stay here. Use mains power during the switch."
-                    ),
+                    message.as_ptr(),
                     TITLE,
                     MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
                 ) == IDYES
@@ -468,6 +477,17 @@ unsafe extern "system" fn window_proc(
                     let message: Vec<_> = error.to_string().encode_utf16().chain([0]).collect();
                     MessageBoxW(window, message.as_ptr(), TITLE, MB_ICONWARNING);
                 }
+            }
+            WM_CLOSE | WM_COMMAND
+                if (message == WM_CLOSE || wp == EXIT) && INSTALL.with_borrow(Option::is_some) =>
+            {
+                // Only the timer may approve the handoff after rechecking power.
+                MessageBoxW(
+                    window,
+                    w!("Wait for service installation to finish."),
+                    TITLE,
+                    MB_ICONINFORMATION,
+                );
             }
             WM_CLOSE if KEEP_RUNNING.load(Relaxed) => {
                 // Never hide the only way out if Explorer is unavailable.
