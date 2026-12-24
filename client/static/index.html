@@ -45,6 +45,10 @@
             <svg aria-hidden="true"><use href="/icons.svg#layout-dashboard" /></svg>
             Overview
           </button>
+          <button class="pointer" type="button" id="deviceNav">
+            <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
+            Device
+          </button>
           <button class="pointer" type="button" id="historyNav">
             <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>
             History
@@ -198,6 +202,18 @@
               <button class="pointer" id="allEvents" type="button">View history</button>
             </div>
             <div id="events"></div>
+          </section>
+        </section>
+        <section id="device" hidden>
+          <div class="row heading"><h1>Device</h1><span class="source" id="deviceSource"></span></div>
+          <div id="deviceState" role="status"></div>
+          <section class="sheet events">
+            <h2>UPS information</h2>
+            <dl class="facts" id="identity"></dl>
+          </section>
+          <section class="sheet events">
+            <h2>Electrical readings</h2>
+            <dl class="facts" id="electrical"></dl>
           </section>
         </section>
         <section id="archive" hidden>

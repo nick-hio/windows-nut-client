@@ -154,6 +154,7 @@ function show(data, requestedAt) {
     const [scale, unit] = units(key, value);
     $(key + "Value").textContent = value / scale + (unit === "%" ? "%" : " " + unit);
   }
+  if (page === "device") showDevice(data);
   if (page === "overview") renderHistory(data);
   if (page === "prefs") $("prefZone").onchange();
 }
@@ -355,6 +356,7 @@ function setPage(next) {
   if (lastStatus?.updates) showUpdates(lastStatus.updates);
   for (const [id, nav] of [
     ["overview", "home"],
+    ["device", "deviceNav"],
     ["archive", "historyNav"],
     ["configuration", "settings"],
     ["prefs", "preferences"],
@@ -363,6 +365,7 @@ function setPage(next) {
     if (page === id) $(nav).setAttribute("aria-current", "page");
     else $(nav).removeAttribute("aria-current");
   }
+  if (lastStatus && page === "device") showDevice(lastStatus);
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 }
 setPage("overview");
@@ -371,7 +374,7 @@ async function openView(next, archiveEnd) {
   const current = session,
     request = ++editorRequest;
   try {
-    const doc = next === "overview" ? null : next === "raw" ? edit : await api("config");
+    const doc = ["overview", "device"].includes(next) ? null : next === "raw" ? edit : await api("config");
     if (current !== session || request !== editorRequest) return;
     if (dirty && !confirm("Discard unsaved changes?")) return;
     if (next === "editor" || next === "raw") {
@@ -390,6 +393,7 @@ async function openView(next, archiveEnd) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
   }
 }
+$("deviceNav").onclick = () => openView("device");
 $("historyNav").onclick = () => openView("archive");
 $("allEvents").onclick = async () => {
   await openView("archive", $("allEvents").archiveEnd);
@@ -539,3 +543,51 @@ $("retentionForm").onsubmit = async (event) => {
   await save("retention");
   if (!dirty && page === "archive") await loadArchive();
 };
+
+function facts(id, fields) {
+  $(id).replaceChildren();
+  for (const [name, value] of fields) {
+    const field = document.createElement("div");
+    const label = document.createElement("dt");
+    const reading = document.createElement("dd");
+    label.textContent = name;
+    reading.textContent = value || "—";
+    field.append(label, reading);
+    $(id).append(field);
+  }
+}
+
+function showDevice(data) {
+  const v = data.variables ?? {};
+  $("deviceSource").textContent = data.ups + " @ " + data.host;
+  $("deviceState").textContent = data.nut_error || (data.state.sampled_at
+    ? "Updated " + formatDate(data.state.sampled_at) : "No current UPS data");
+  facts("identity", [
+    ["Manufacturer", v["device.mfr"] || v["ups.mfr"]],
+    ["Model", v["device.model"] || v["ups.model"]],
+    ["Serial number", v["device.serial"] || v["ups.serial"]],
+    ["Firmware", v["ups.firmware"]], ["Driver", v["driver.name"]],
+    ["Status", v["ups.status"]],
+  ]);
+  function measurement(key, unit) {
+    const raw = v[key]?.trim();
+    const n = Number(raw);
+    if (!raw || !Number.isFinite(n) || (unit !== "°C" && n < 0)) return;
+    return n + " " + unit;
+  }
+  const watts = measurement("ups.realpower", "W") ?? measurement("output.realpower", "W");
+  const rated = Number(v["ups.realpower.nominal"]);
+  const load = data.state.load_percent;
+  const estimate = rated > 0 && load != null ? rated * load / 100 : NaN;
+  facts("electrical", [
+    ["Input voltage", measurement("input.voltage", "V")],
+    ["Output voltage", measurement("output.voltage", "V")],
+    ["Battery voltage", measurement("battery.voltage", "V")],
+    ["Input frequency", measurement("input.frequency", "Hz")],
+    ["Output frequency", measurement("output.frequency", "Hz")],
+    ["Power", watts ?? (Number.isFinite(estimate) ? Math.round(estimate) + " W (estimated)" : null)],
+    ["UPS temperature", measurement("ups.temperature", "°C")],
+    ["Battery temperature", measurement("battery.temperature", "°C")],
+    ["Apparent power", measurement("ups.power", "VA")],
+  ]);
+}

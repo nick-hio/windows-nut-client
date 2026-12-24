@@ -1640,3 +1640,19 @@ summary:hover { color: var(--accent); }
   .entry .change { margin-left: auto; }
   .browse { gap: 6px; }
 }
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  gap: 18px;
+  margin: 18px 0 0;
+}
+.facts dt, #deviceState { font-size: 15px; color: var(--muted); }
+.facts dd { font-size: 19px; font-weight: 620; margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+.facts dd, .heading .source { overflow-wrap: anywhere; }
+@media (max-width: 930px) {
+  aside nav { display: grid; grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 600px) {
+  aside nav { grid-template-columns: repeat(2, 1fr); }
+}

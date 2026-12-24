@@ -132,6 +132,7 @@ impl Server {
         drop(live);
         let nut = &self.config.nut;
         json!({
+            "variables":sample.variables.as_ref(), "variables_truncated":sample.truncated,
             "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),

@@ -2,6 +2,7 @@ use crate::config::{Nut, Secrets};
 use anyhow::{Result, bail, ensure};
 use chrono::{SecondsFormat, Utc};
 use serde::Serialize;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -31,6 +32,11 @@ pub struct Sample {
     pub battery_percent: Option<f64>,
     pub runtime_seconds: Option<f64>,
     pub load_percent: Option<f64>,
+    // Private telemetry. Never serialize identifiers into the public power API.
+    #[serde(skip)]
+    pub variables: Arc<BTreeMap<String, String>>,
+    #[serde(skip)]
+    pub truncated: bool,
 }
 
 impl Sample {
@@ -113,6 +119,7 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
     let end = format!("END {query}");
     let prefix = format!("VAR {} ", nut.ups);
     let mut sample = Sample::default();
+    let mut capacity = 256 * 1024usize;
     let mut seen = std::collections::HashSet::new();
     for _ in 0..4096 {
         let response = line(&mut socket).await?;
@@ -145,12 +152,37 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
         match key {
             "ups.status" => {
                 sample.power = power(&value);
-                sample.status = Some(value);
+                sample.status = Some(value.clone());
             }
             "battery.charge" => sample.battery_percent = number(100.0),
             "battery.runtime" => sample.runtime_seconds = number(31536000.0),
             "ups.load" => sample.load_percent = number(1000.0),
             _ => {}
+        }
+        // Bound retained data independently of parsing the safety fields.
+        // Driver configuration can contain credentials (e.g. SNMP communities).
+        let lower = key.to_ascii_lowercase();
+        if lower.starts_with("driver.parameter.")
+            || [
+                "password",
+                "passwd",
+                "secret",
+                "token",
+                "community",
+                "credential",
+                "privkey",
+                "authkey",
+            ]
+            .iter()
+            .any(|word| lower.contains(word))
+        {
+            continue;
+        }
+        if let Some(left) = capacity.checked_sub(key.len() + value.len()) {
+            capacity = left;
+            Arc::make_mut(&mut sample.variables).insert(key.into(), value);
+        } else {
+            sample.truncated = true;
         }
     }
     bail!("Too many NUT variables")
@@ -177,13 +209,21 @@ mod tests {
                 socket.get_mut().write_all(b"OK\n").await.unwrap();
             }
             assert_eq!(line(&mut socket).await.unwrap(), "LIST VAR ups");
-            socket.get_mut().write_all(b"BEGIN LIST VAR ups\nVAR ups ups.status \"OB DISCHRG\"\nVAR ups battery.runtime \"102\"\nVAR ups battery.charge \"NaN\"\nEND LIST VAR ups\n").await.unwrap();
+            socket.get_mut().write_all(b"BEGIN LIST VAR ups\nVAR ups ups.status \"OB DISCHRG\"\nVAR ups battery.runtime \"102\"\nVAR ups battery.charge \"NaN\"\nVAR ups device.serial \"secret-id\"\nVAR ups input.voltage \"120.1\"\nVAR ups driver.parameter.community \"private\"\nEND LIST VAR ups\n").await.unwrap();
         });
         let sample = read(&nut, &Secrets::test()).await.unwrap();
         server.await.unwrap();
         assert_eq!(sample.power, Power::OnBattery);
         assert_eq!(sample.runtime_seconds, Some(102.0));
         assert_eq!(sample.battery_percent, None);
+        assert_eq!(sample.variables["device.serial"], "secret-id");
+        assert_eq!(sample.variables["input.voltage"], "120.1");
+        assert!(!sample.variables.contains_key("driver.parameter.community"));
+        assert!(
+            !serde_json::to_string(&sample)
+                .unwrap()
+                .contains("secret-id")
+        );
     }
 
     #[test]
