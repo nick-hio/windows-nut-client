@@ -45,9 +45,17 @@
             <svg aria-hidden="true"><use href="/icons.svg#layout-dashboard" /></svg>
             Overview
           </button>
+          <button class="pointer" type="button" id="deviceNav">
+            <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
+            Device
+          </button>
           <button class="pointer" type="button" id="historyNav">
             <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>
             History
+          </button>
+          <button class="pointer" type="button" id="diagnosticsNav">
+            <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>
+            Diagnostics
           </button>
           <button class="pointer" type="button" id="settings">
             <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>
@@ -73,7 +81,7 @@
             </div>
             <div class="display"><div></div></div>
           </div>
-          <h2>Shutdown rules</h2>
+          <h2 id="rulesTitle">Shutdown rules</h2>
           <div class="row rule charge" id="battery_belowSummary">
             <span>
               <svg aria-hidden="true"><use href="/icons.svg#battery-low" /></svg>
@@ -98,7 +106,7 @@
           <div class="row rule delay" id="delay_secondsSummary">
             <span>
               <svg aria-hidden="true"><use href="/icons.svg#hourglass" /></svg>
-              Shutdown delay
+              Action delay
             </span>
             <b id="delay_secondsValue"></b>
           </div>
@@ -132,6 +140,16 @@
         <div id="failure" role="alert"></div>
         <div id="warning" hidden>Open apps or signed-in users can block shutdown without forced closure.</div>
         <div id="notice" role="status"></div>
+        <section class="sheet countdown" id="countdown" hidden>
+          <div class="row">
+            <h2 id="countdownLabel"></h2>
+            <div class="row">
+              <button type="button" class="pointer" id="extend">Add 60 seconds</button>
+              <button type="button" class="pointer primary" id="expedite">Run now</button>
+            </div>
+          </div>
+          <progress id="remaining" aria-label="Countdown remaining"></progress>
+        </section>
         <section id="overview">
           <div class="row heading">
             <h1>Overview</h1>
@@ -200,6 +218,31 @@
             <div id="events"></div>
           </section>
         </section>
+        <section id="device" hidden>
+          <div class="row heading"><h1>Device</h1><span class="source" id="deviceSource"></span></div>
+          <div id="deviceState" role="status"></div>
+          <section class="sheet events">
+            <h2>UPS information</h2>
+            <dl class="facts" id="identity"></dl>
+          </section>
+          <section class="sheet events">
+            <h2>Electrical readings</h2>
+            <dl class="facts" id="electrical"></dl>
+          </section>
+          <section class="sheet events">
+            <div class="row">
+              <h2>Variables <span id="variableCount"></span></h2>
+              <input id="variableFilter" type="search" aria-label="Filter variables" placeholder="Filter names or values" />
+            </div>
+            <div id="variableDescription" role="status"></div>
+            <div class="tableWrap">
+              <table>
+                <thead><tr><th>Name</th><th>Value</th></tr></thead>
+                <tbody id="variables"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
         <section id="archive" hidden>
           <div class="row heading">
             <h1>History</h1>
@@ -244,6 +287,29 @@
             <div id="retentionMessage" role="status"></div>
           </form>
         </section>
+        <section id="diagnostics" hidden>
+          <div class="row heading">
+            <h1>Diagnostics</h1>
+            <div class="row">
+              <button class="pointer" type="button" id="refreshDiagnostics">
+                <svg aria-hidden="true"><use href="/icons.svg#refresh-cw" /></svg>Refresh
+              </button>
+              <button class="pointer primary" type="button" id="exportReport" disabled>Export redacted JSON</button>
+            </div>
+          </div>
+          <div role="status" id="diagnosticStatus"></div>
+          <section class="sheet events">
+            <h2>Connection</h2>
+            <dl class="facts" id="health"></dl>
+          </section>
+          <section class="sheet events">
+            <div class="row">
+              <h2>Monitor log <span id="logCount"></span></h2>
+              <input id="logFilter" type="search" aria-label="Filter log" placeholder="Filter log" />
+            </div>
+            <pre id="logLines" tabindex="0" aria-label="Latest log entries"></pre>
+          </section>
+        </section>
         <section id="configuration" hidden>
           <div class="row heading">
             <h1>Configuration</h1>
@@ -278,6 +344,10 @@
                 </span>
                 <input id="ups" type="text" maxlength="100" spellcheck="false" required />
               </label>
+              <div class="row discovery">
+                <button type="button" class="pointer" id="discover">Discover</button>
+                <select class="pointer" id="devices" aria-label="Discovered UPS devices" hidden></select>
+              </div>
               <label class="formrow">
                 <span class="row">
                   <svg aria-hidden="true"><use href="/icons.svg#refresh-cw" /></svg>
@@ -297,6 +367,10 @@
                   id="authenticate"
                   aria-label="Authentication"
                 />
+              </label>
+              <label class="formrow pointer">
+                <span><b>Register as secondary</b><span class="hint">Requires authentication. Inactive in dry run.</span></span>
+                <input type="checkbox" role="switch" class="switch pointer" id="secondary" />
               </label>
               <div role="status" id="result"></div>
               <footer class="actions">
@@ -349,6 +423,13 @@
                   id="power_api_enabled"
                   aria-label="Power API"
                 />
+              </label>
+            </div>
+            <h2 id="desktopTitle">Windows</h2>
+            <div class="settings sheet" id="desktopSettings">
+              <label class="formrow pointer">
+                <b>Tray notifications</b>
+                <input class="switch pointer" type="checkbox" role="switch" id="notifications" />
               </label>
             </div>
             <h2>Updates</h2>
@@ -415,11 +496,20 @@
             </span>
             <span>
               <b>Dry run</b>
-              <span class="hint">Report when this PC would shut down without turning it off.</span>
+              <span class="hint">Report the action without running it.</span>
             </span>
             <input type="checkbox" role="switch" class="switch pointer" id="dry_run" aria-label="Dry run" />
           </label>
         </div>
+        <label class="formrow reason">
+          On battery
+          <select class="pointer drop" id="powerAction">
+            <option value="shutdown">Shut down</option>
+            <option value="hibernate">Hibernate</option>
+            <option value="sleep">Sleep</option>
+          </select>
+        </label>
+        <p class="hint" id="suspendWarning" hidden>Monitoring pauses during sleep or hibernation. Sleep still uses power. Failed actions retry without switching to shutdown. Low battery, FSD and configured contact loss still request shutdown.</p>
         <label class="formrow reason" id="reasonRow" hidden>
           Shutdown reason
           <select class="pointer drop" id="reason"></select>
@@ -508,7 +598,7 @@
         <div class="criterion delay">
           <label class="fieldname" for="delay_seconds">
             <svg aria-hidden="true"><use href="/icons.svg#hourglass" /></svg>
-            <span>Shutdown delay</span>
+            <span>Action delay</span>
           </label>
           <div class="numfield">
             <input
@@ -528,7 +618,7 @@
               <svg aria-hidden="true"><use href="/icons.svg#unplug" /></svg>
               <span>
                 Lost contact on battery
-                <span class="hint">Bypasses the shutdown delay.</span>
+                <span class="hint">Bypasses the action delay.</span>
               </span>
             </label>
             <div class="numfield">

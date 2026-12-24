@@ -13,6 +13,8 @@ pub struct Config {
     pub power_api_enabled: bool,
     #[serde(default = "enabled")]
     pub keep_running_on_close: bool,
+    #[serde(default = "enabled")]
+    pub notifications: bool,
     pub shutdown: Shutdown,
     #[serde(default)]
     pub history_days: u32,
@@ -29,11 +31,24 @@ pub struct Nut {
     pub ups: String,
     #[serde(default)]
     pub authenticate: bool,
+    #[serde(default)]
+    pub secondary: bool,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Clone, Copy, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerAction {
+    #[default]
+    Shutdown,
+    Sleep,
+    Hibernate,
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Shutdown {
+    #[serde(default)]
+    pub action: PowerAction,
     #[serde(default = "enabled")]
     pub dry_run: bool,
     #[serde(default)]
@@ -140,7 +155,7 @@ impl Secrets {
     }
 }
 
-fn valid(value: &str, max: usize, extra: &str) -> bool {
+pub fn valid(value: &str, max: usize, extra: &str) -> bool {
     !value.is_empty()
         && value.len() <= max
         && value
@@ -164,6 +179,10 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     ensure!(
         host(&nut.host) && nut.port != 0 && valid(&nut.ups, 100, "_.-"),
         "Invalid NUT host, port or UPS name"
+    );
+    ensure!(
+        !nut.secondary || nut.authenticate,
+        "Secondary registration requires authentication"
     );
     if nut.authenticate {
         for key in ["NUT_USERNAME", "NUT_PASSWORD"] {

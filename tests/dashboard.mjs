@@ -22,7 +22,8 @@ function dashboard() {
       required: tag.includes("required"), disabled: false, hidden: tag.includes("hidden"),
       showModal() { this.open = true; },
       close() { this.open = false; },
-      replaceChildren() {}, append() {}, reportValidity() { return true; },
+      get rows() { return this.children; },
+      children: [], replaceChildren() { this.children = []; }, append(...nodes) { this.children.push(...nodes); }, reportValidity() { return true; },
       get valueAsNumber() { return Number(this.value); },
     };
   }
@@ -30,14 +31,14 @@ function dashboard() {
     ui[id].elements = Array.from(body.matchAll(/id="([^"]+)"/g), m => ui[m[1]]);
   }
   let poll, tick, now = 0;
-  const replies = [], writes = [];
+  const replies = [], writes = [], reads = [];
   runInNewContext(read("history.js") + "\n" + read("app.js"), {
     window: {}, structuredClone,
     document: {
       getElementById: (id) => ui[id],
       createElement: () => ({
         setAttribute() {},
-        append(input) { this.input = input; },
+        append(...nodes) { this.input = nodes[0]; this.lastElementChild = nodes.at(-1); this.cells = nodes; },
         prepend(input) { this.input = input; },
         get valueAsNumber() { return Number(this.value); },
       }),
@@ -53,13 +54,14 @@ function dashboard() {
     async fetch(path, options) {
       if (path === "/api/login") return { ok: true, json: () => options.body ? {token:"test"} : false };
       if (options.body) writes.push(JSON.parse(options.body));
+      else reads.push(path);
       const data = await replies.shift();
       if (!data) throw Error("Disconnected");
       return { ok: true, json: () => data };
     },
   });
   return {
-    ui, replies, writes,
+    ui, replies, writes, reads,
     async openYaml() {
       await ui.settings.onclick();
       await ui.editYaml.onclick();
@@ -338,16 +340,24 @@ test("connection test uses the draft, ignores obsolete results and cancel restor
   await ui.settings.onclick();
   ui.host.value = "candidate";
   ui.port.value = "3494";
+  assert.equal(ui.secondary.disabled, true);
   ui.authenticate.checked = true;
+  ui.authenticate.onchange();
+  assert.equal(ui.secondary.disabled, false);
   let complete;
   app.replies.push(new Promise(resolve => { complete = resolve; }));
   const test = ui.test.onclick();
-  assert.deepEqual(app.writes[0].config.nut, { ...nut, host: "candidate", port: 3494, authenticate: true });
+  assert.deepEqual(app.writes[0].config.nut, { ...nut, host: "candidate", port: 3494, authenticate: true, secondary: false });
   ui.host.value = "other";
   ui.connectionForm.oninput();
   complete({ connected: true });
   await test;
   assert.equal(ui.result.textContent, "");
+  ui.secondary.checked = true;
+  ui.authenticate.checked = false;
+  ui.authenticate.onchange();
+  assert.equal(ui.secondary.disabled, true);
+  assert.equal(ui.secondary.checked, false);
   ui.connectioncancel.onclick();
   assert.equal(ui.host.value, "saved");
   assert.equal(ui.authenticate.checked, false);
@@ -510,4 +520,169 @@ test("password setup counts Unicode characters consistently", async () => {
   await ui.login.onsubmit(submit);
   assert.equal(ui.dashboard.hidden, false);
   assert.equal(ui.error.textContent, "");
+});
+
+test("discovery uses the draft host and leaves manual entry available", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push(config, { tower: "Office" });
+  await app.ui.settings.onclick();
+  app.ui.host.value = "new.local";
+  app.ui.devices.focus = app.ui.ups.focus = () => {};
+  await app.ui.discover.onclick();
+  assert.equal(app.writes[0].config.nut.host, "new.local");
+  assert.equal(app.ui.devices.hidden, false);
+  app.ui.devices.value = "tower";
+  app.ui.devices.onchange();
+  assert.equal(app.ui.ups.value, "tower");
+  assert.equal(app.ui.ups.disabled, false);
+});
+
+test("countdown extension is bound to the displayed timer", async () => {
+  const app = dashboard();
+  const pending = { ...dry, action: "pending", state: {power:"on_battery"},
+    rules: { delay_seconds: 30, action: "sleep" }, controls: { id: 4, extended: false }, remaining_seconds: 27 };
+  await app.login(pending);
+  assert.equal(app.ui.countdown.hidden, false);
+  assert.equal(app.ui.countdownLabel.textContent, "Dry run · Sleep in 27s");
+  const extended = { ...pending, controls: { id: 4, extended: true }, remaining_seconds: 87 };
+  app.replies.push(extended, extended);
+  await app.ui.extend.onclick();
+  assert.deepEqual(app.writes[0], { id: 4, choice: "extend" });
+  assert.equal(app.ui.extend.disabled, true);
+  assert.equal(app.ui.remaining.value, 87);
+  app.replies.push(dry);
+  await app.poll();
+  assert.equal(app.ui.countdown.hidden, true);
+});
+
+test("diagnostics filter the log without changing the export snapshot", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push({ versions: ["upsd 2.8.2","1.3"], lines: ["UPS Online", "UPS Unknown: stale"], report: { generated_at: 1 } });
+  await app.ui.diagnosticsNav.onclick();
+  assert.equal(app.ui.exportReport.disabled, false);
+  app.ui.logFilter.value = "STALE";
+  app.ui.logFilter.oninput();
+  assert.equal(app.ui.logLines.textContent, "UPS Unknown: stale");
+  assert.equal(app.ui.logCount.textContent, "1 of 2");
+  await app.poll();
+  assert.equal(app.ui.exportReport.disabled, true);
+  assert.equal(app.ui.logLines.textContent, "");
+});
+
+test("active power labels follow the request through a failed poll", async () => {
+  const app = dashboard();
+  const live = { ...dry, dry_run: false, state: { power: "unknown" }, rules: { action: "sleep" } };
+  await app.login({ ...live, action: "sleep" });
+  assert.equal(app.ui.action.textContent, "Sleep requested");
+  app.replies.push({ ...live, state: { power: "on_battery" }, action: "shutdown" });
+  await app.poll();
+  assert.equal(app.ui.action.textContent, "Shutdown requested");
+  app.replies.push({ ...live, action: "local_error" });
+  await app.poll();
+  assert.equal(app.ui.action.textContent, "Power action failed");
+});
+
+test("leaving Device clears an unfinished variable description", async () => {
+  const app = dashboard();
+  await app.login({ ...dry, state:{power:"online",sampled_at:"2026-12-24T00:00:00Z"} });
+  app.replies.push({ ...dry, variables: {} });
+  await app.ui.deviceNav.onclick();
+  app.ui.variableDescription.textContent = "ups.load · Loading…";
+  await app.ui.home.onclick();
+  app.replies.push({ ...dry, variables: {} });
+  await app.ui.deviceNav.onclick();
+  assert.equal(app.ui.variableDescription.textContent, "");
+});
+
+test("Device refresh preserves unchanged serial text and updates a changed reading", async () => {
+  const app = dashboard();
+  const data = { ...dry, state: { power: "online", sampled_at: "2026-12-24T00:00:00Z" } };
+  await app.login(data);
+  app.replies.push({ ...data, variables: {} });
+  await app.ui.deviceNav.onclick();
+  const serial = app.ui.identity.children[2].lastElementChild;
+  let writes = 0, text = serial.textContent;
+  Object.defineProperty(serial, "textContent", {
+    get() { return text; },
+    set(value) { writes++; text = value; },
+  });
+  app.replies.push(data);
+  await app.poll();
+  assert.equal(app.ui.identity.children[2].lastElementChild, serial);
+  assert.equal(writes, 0);
+  app.replies.push({ ...data, secondary: true, dry_run: false, registration: "Registered" });
+  await app.poll();
+  assert.equal(app.ui.identity.children[6].lastElementChild.textContent, "Registered");
+});
+
+test("Device ignores late filter input after a disconnect", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push({ ...dry, variables: {} });
+  await app.ui.deviceNav.onclick();
+  await app.poll();
+  assert.doesNotThrow(() => app.ui.variableFilter.oninput());
+  await app.ui.refreshDiagnostics.onclick();
+});
+
+test("Device requests variables immediately and ignores an older summary", async () => {
+  const app = dashboard();
+  await app.login();
+  let release;
+  app.replies.push(new Promise(resolve => { release = resolve; }));
+  const older = app.poll();
+  assert.equal(app.reads.at(-1), "/api/status");
+  const details = { ...dry, variables: { "ups.serial": "tower-7" } };
+  app.replies.push(details);
+  await app.ui.deviceNav.onclick();
+  assert.equal(app.reads.at(-1), "/api/status?variables=true");
+  release(dry);
+  await older;
+  assert.equal(app.ui.identity.children[2].lastElementChild.textContent, "tower-7");
+  assert.equal(app.ui.variables.rows[0].cells[1].textContent, "tower-7");
+  app.replies.push(details);
+  await app.poll();
+  assert.equal(app.reads.at(-1), "/api/status?variables=true");
+  await app.ui.home.onclick();
+  app.replies.push(dry);
+  await app.poll();
+  assert.equal(app.reads.at(-1), "/api/status");
+});
+
+test("Device keeps its snapshot during a countdown change and clears unavailable readings", async () => {
+  const app = dashboard();
+  const pending = { ...dry, action: "pending", state: { power: "on_battery", sampled_at: 1000 },
+    controls: { id: 4, extended: false }, remaining_seconds: 27 };
+  await app.login(pending);
+  app.replies.push({ ...pending, variables: { "ups.serial": "tower-7" } });
+  await app.ui.deviceNav.onclick();
+  const extended = { ...pending, controls: { id: 4, extended: true }, remaining_seconds: 87 };
+  let release;
+  app.replies.push(extended, new Promise(resolve => { release = resolve; }));
+  const change = app.ui.extend.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.ui.remaining.value, 87);
+  app.ui.variableFilter.value = "serial";
+  app.ui.variableFilter.oninput();
+  assert.equal(app.ui.variableCount.textContent, "1");
+  assert.equal(app.ui.identity.children[2].lastElementChild.textContent, "tower-7");
+  release({ ...dry, state: { power: "unknown" }, variables: {} });
+  await change;
+  assert.equal(app.ui.variableCount.textContent, "0");
+  assert.equal(app.ui.identity.children[2].lastElementChild.textContent, "—");
+});
+
+test("Device never uses a previous UPS snapshot for a new source", async () => {
+  const app = dashboard();
+  await app.login();
+  const data = { ...dry, ups: "tower", state: { power: "online", sampled_at: 1000 } };
+  app.replies.push({ ...data, variables: { "ups.serial": "tower-7" } });
+  await app.ui.deviceNav.onclick();
+  assert.equal(app.ui.variableCount.textContent, "1");
+  app.replies.push({ ...data, ups: "rack", variables: null });
+  await app.poll();
+  assert.equal(app.ui.variableCount.textContent, "0");
+  assert.equal(app.ui.identity.children[2].lastElementChild.textContent, "—");
 });

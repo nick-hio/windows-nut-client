@@ -2,6 +2,7 @@ mod auth;
 mod config;
 #[cfg(all(windows, not(feature = "test-recorder")))]
 mod desktop;
+mod diagnostics;
 mod history;
 mod hooks;
 mod log;
@@ -10,8 +11,13 @@ mod nut;
 #[cfg(windows)]
 mod ready;
 mod reasons;
+mod secondary;
 #[cfg(windows)]
 mod service;
+#[cfg(all(windows, not(feature = "test-recorder")))]
+mod suspend;
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+mod tray;
 mod updates;
 
 use anyhow::{Context, Result};
@@ -40,6 +46,9 @@ use tokio::{net::TcpListener, sync::Mutex as AsyncMutex, task::JoinHandle};
 #[derive(Parser)]
 #[command(about = "Monitor a UPS and serve the Windows NUT Client dashboard ")]
 struct Args {
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    #[arg(long, hide=true, exclusive=true, value_parser=["sleep","hibernate"])]
+    suspend_helper: Option<String>,
     /// YAML file (default: config.yaml beside this executable)
     #[arg(long)]
     config: Option<PathBuf>,
@@ -122,17 +131,22 @@ impl Server {
             .collect()
     }
 
-    fn status(&self) -> Value {
+    fn status(&self, include_variables: bool) -> Value {
         let live = self.live.lock().unwrap();
         let sample = live.current(&self.config);
         let decision = live.decision(&self.config);
         let history = live.history.snapshot();
+        let controls = live.controls(&self.config);
+        let registration = live.registration.clone();
         let error = live.error.clone();
         let shutdown_error = live.shutdown_error.clone();
         drop(live);
         let nut = &self.config.nut;
         json!({
-            "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host, "ups":nut.ups,
+            "controls":controls, "registration":registration, "secondary":nut.secondary,
+            "variables":include_variables.then_some(sample.variables.as_ref()),
+            "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,
+            "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host,"port":nut.port, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
             "remaining_seconds":decision.remaining_seconds,"shutdown_error":shutdown_error
@@ -159,10 +173,52 @@ async fn power(State(app): State<Shared>) -> Result<Json<nut::Sample>, StatusCod
     Ok(Json(server.live.lock().unwrap().current(&server.config)))
 }
 
-async fn status(State(app): State<Shared>, headers: HeaderMap) -> Reply {
+#[derive(Deserialize)]
+struct StatusOptions {
+    #[serde(default)]
+    variables: bool,
+}
+
+async fn status(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    axum::extract::Query(options): axum::extract::Query<StatusOptions>,
+) -> Reply {
     let server = app.lock().await;
     server.authorize(&headers)?;
-    Ok(Json(server.status()))
+    Ok(Json(server.status(options.variables)))
+}
+
+#[derive(Deserialize)]
+struct CountdownChange {
+    id: u64,
+    choice: monitor::Choice,
+}
+
+async fn countdown(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(change): Json<CountdownChange>,
+) -> Reply {
+    let server = app.lock().await;
+    server.authorize(&headers)?;
+    let message = match change.choice {
+        monitor::Choice::Extend => "Extended countdown by 60 seconds",
+        monitor::Choice::Now => "Requested immediate action after UPS confirmation",
+    };
+    if !server
+        .live
+        .lock()
+        .unwrap()
+        .choose(&server.config, change.id, change.choice)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "Countdown changed or no longer active".into(),
+        ));
+    }
+    log::record(server.path.parent().unwrap(), message);
+    Ok(Json(server.status(false)))
 }
 
 async fn load(State(app): State<Shared>, headers: HeaderMap) -> Reply {
@@ -201,6 +257,44 @@ impl Edit {
     }
 }
 
+async fn probe<T: serde::Serialize>(operation: impl Future<Output = Result<T>>) -> Reply {
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), operation)
+        .await
+        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "NUT timed out".into()))?
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(json!(result)))
+}
+
+async fn discover(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(mut edit): Json<Edit>,
+) -> Reply {
+    let secrets = {
+        let server = app.lock().await;
+        server.authorize(&headers)?;
+        server.secrets.clone()
+    };
+    // Discovery needs only the proposed endpoint and authentication.
+    if let Some(config) = &mut edit.config {
+        config.nut.ups = "unused".into();
+    }
+    let (_, config) = edit.parse(&secrets)?;
+    probe(nut::discover(&config.nut, &secrets)).await
+}
+
+async fn description(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(key): Json<String>,
+) -> Reply {
+    let server = app.lock().await;
+    server.authorize(&headers)?;
+    let (config, secrets) = (server.config.clone(), server.secrets.clone());
+    drop(server);
+    probe(nut::description(&config.nut, &secrets, &key)).await
+}
+
 async fn test_connection(
     State(app): State<Shared>,
     headers: HeaderMap,
@@ -237,6 +331,18 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
         return Err((StatusCode::CONFLICT, "Restarting for update".into()));
     }
     let (raw, config) = edit.parse(&server.secrets)?;
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    if config.shutdown.action == config::PowerAction::Hibernate
+        && !config.shutdown.dry_run
+        && (server.config.shutdown.dry_run
+            || server.config.shutdown.action != config.shutdown.action)
+        && !suspend::hibernate_available()
+    {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Hibernation unavailable. Check powercfg /a or choose another action.".into(),
+        ));
+    }
     let io_error = |_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -289,7 +395,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     }
     // Return the actual decision, including any preserved pending countdown.
     let mut saved = server.document();
-    saved.0["status"] = server.status();
+    saved.0["status"] = server.status(false);
     Ok(saved)
 }
 
@@ -386,6 +492,8 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
             "/lucide-LICENSE.txt",
             asset!("lucide-LICENSE.txt", "text/plain"),
         )
+        .route("/api/discover", axum::routing::put(discover))
+        .route("/api/description", axum::routing::put(description))
         .route("/api/test-connection", axum::routing::put(test_connection))
         .route("/api/power", get(power))
         .route(
@@ -398,8 +506,10 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
         )
         .route("/api/logout", axum::routing::put(auth::logout))
         .route("/api/login", get(auth::setup).put(auth::login))
+        .route("/api/diagnostics", get(diagnostics::read))
         .route("/api/history", get(archive))
         .route("/api/update", axum::routing::put(updates::request))
+        .route("/api/countdown", axum::routing::put(countdown))
         .route("/api/status", get(status))
         .route("/api/config", get(load).put(save))
         .layer(middleware::from_fn_with_state(host, headers))
@@ -424,6 +534,10 @@ fn run_until_exit(monitor: impl Future<Output = Result<()>>) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    if let Some(mode) = &args.suspend_helper {
+        return suspend::run(mode == "hibernate");
+    }
     #[cfg(windows)]
     if let Some(staged) = &args.finish_update {
         let result = updates::finish(&args, staged);
@@ -578,7 +692,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         });
     }
     updates::start(server.clone());
-    let app = router(server, host);
+    let app = router(server.clone(), host);
     let listening = async {
         tokio::select! {
             result=listen(host,port,fallback,dir,app)=>result,
@@ -588,7 +702,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     log::record(dir, "Monitoring started");
     #[cfg(all(windows, not(feature = "test-recorder")))]
     if !args.no_window && !args.service && desktop::interactive() {
-        let exit = desktop::launch(dir);
+        let exit = desktop::launch(dir, &server);
         tokio::select! {
             Ok(()) = exit => return Ok(()),
             result = listening => return result,

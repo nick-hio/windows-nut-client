@@ -72,9 +72,11 @@ const labels = {
   pending: "Pending",
   awaiting_metric: "Awaiting UPS reading",
   shutdown: "Shutdown requested",
+  sleep: "Sleep requested",
+  hibernate: "Hibernation requested",
   dry_run: "Would shut down",
   sent: "Sent",
-  local_error: "Shutdown failed",
+  local_error: "Power action failed",
 };
 async function api(path, body) {
   if (!token && path !== "login") throw Error("Sign in again.");
@@ -97,6 +99,16 @@ function updateCountdown() {
   const seconds = Math.ceil((deadline - performance.now()) / 1000);
   const label = lastStatus.state.power === "unknown" ? "Contact loss" : "Pending";
   $("action").textContent = seconds > 0 ? label + " · " + seconds + "s" : "Awaiting next poll";
+  if (lastStatus.controls) {
+    const action = lastStatus.rules.action ?? "shutdown";
+    const label = { shutdown: "Shutdown", hibernate: "Hibernate", sleep: "Sleep" }[action];
+    $("countdownLabel").textContent = (lastStatus.dry_run ? "Dry run · " : "") + label +
+      (seconds > 0 ? " in " + seconds + "s" : " · Awaiting next poll");
+    $("remaining").max = lastStatus.rules.delay_seconds + (lastStatus.controls.extended ? 60 : 0);
+    $("remaining").value = Math.max(0, seconds);
+    $("extend").disabled = seconds <= 0 || changingCountdown || lastStatus.controls.extended;
+    $("expedite").disabled = seconds <= 0 || changingCountdown;
+  }
   if (seconds <= 0) clearInterval(countdown);
 }
 function show(data, requestedAt) {
@@ -141,11 +153,17 @@ function show(data, requestedAt) {
       $(id).append(suffix);
     }
   }
+  const ordinary = data.rules.action ?? "shutdown";
+  $("rulesTitle").textContent = ({sleep:"Sleep", hibernate:"Hibernate", shutdown:"Shutdown"})[ordinary] + " rules";
   $("mode").textContent = data.dry_run ? "Dry run" : "Live";
   $("mode").classList.toggle("live", !data.dry_run);
+  $("countdown").hidden = !data.controls;
   if (data.action === "pending") updateCountdown();
   else $("action").textContent = labels[data.action];
-  $("failure").textContent = data.shutdown_error ? "Last shutdown failed · " + data.shutdown_error : "";
+  if (state.power === "on_battery" && ordinary !== "shutdown" && data.action === "dry_run") {
+    $("action").textContent = "Would " + ordinary;
+  }
+  $("failure").textContent = data.shutdown_error ? "Power action failed · " + data.shutdown_error : "";
   $("warning").hidden = data.dry_run || data.force;
   $("forceSummary").hidden = !data.force;
   for (const key of criteria) {
@@ -154,21 +172,57 @@ function show(data, requestedAt) {
     const [scale, unit] = units(key, value);
     $(key + "Value").textContent = value / scale + (unit === "%" ? "%" : " " + unit);
   }
+  if (page === "device") showDevice(data);
+  if (page === "diagnostics") {
+    showHealth(data);
+    if (!diagnostics && !$("diagnosticStatus").textContent) loadDiagnostics();
+  }
   if (page === "overview") renderHistory(data);
   if (page === "prefs") $("prefZone").onchange();
 }
+let changingCountdown = false;
+async function changeCountdown(choice) {
+  const current = session, controls = lastStatus?.controls;
+  if (!controls || changingCountdown) return;
+  if (choice === "now" && !lastStatus.dry_run &&
+      !confirm("Request " + lastStatus.rules.action + " now if the UPS still qualifies?")) return;
+  changingCountdown = true;
+  updateCountdown();
+  try {
+    const start = performance.now();
+    const data = await api("countdown", { id: controls.id, choice });
+    if (current === session && controls.id === lastStatus?.controls?.id) {
+      show(data, start);
+      $("notice").textContent = "";
+    }
+  } catch (error) {
+    if (current === session) $("notice").textContent = error.message;
+  } finally {
+    changingCountdown = false;
+    if (current === session) await refresh();
+  }
+}
+$("extend").onclick = () => changeCountdown("extend");
+$("expedite").onclick = () => changeCountdown("now");
+
+function fetchStatus() {
+  return api(page === "device" ? "status?variables=true" : "status");
+}
+
 async function refresh() {
   clearTimeout(timer);
   const request = ++statusRequest;
   const requestedAt = performance.now();
   try {
-    const data = await api("status");
+    const data = await fetchStatus();
     if (request !== statusRequest) return;
     show(data, requestedAt);
     timer = setTimeout(refresh, 3000);
   } catch {
     if (request !== statusRequest) return;
     session++;
+    clearDiagnostics();
+    clearDeviceReading();
     clearInterval(countdown);
     token = undefined;
     lastStatus = undefined;
@@ -200,7 +254,7 @@ $("login").onsubmit = async (event) => {
     do {
       request = ++statusRequest;
       requestedAt = performance.now();
-      data = await api("status");
+      data = await fetchStatus();
       if (current !== session) return;
     } while (request !== statusRequest);
     $("error").textContent = "";
@@ -282,6 +336,11 @@ function units(key, value) {
 }
 function fillRules(config) {
   const rules = config.shutdown;
+  $("powerAction").value = rules.action ?? "shutdown";
+  $("powerAction").onchange = () => {
+    $("suspendWarning").hidden = $("powerAction").value === "shutdown";
+  };
+  $("powerAction").onchange();
   $("reason").replaceChildren();
   $("reason").add(new Option("Windows default", ""));
   for (const [code, label] of Object.entries(edit.reasons ?? {}))
@@ -316,6 +375,11 @@ function fillRules(config) {
   }
 }
 
+$("authenticate").onchange = () => {
+  $("secondary").disabled = !$("authenticate").checked;
+  if ($("secondary").disabled) $("secondary").checked = false;
+};
+
 function fillPage(doc) {
   edit = doc;
   dirty = false;
@@ -325,6 +389,8 @@ function fillPage(doc) {
     for (const key of ["host", "port", "ups"]) $(key).value = doc.config.nut[key];
     $("poll_seconds").value = doc.config.poll_seconds;
     $("authenticate").checked = doc.config.nut.authenticate;
+    $("secondary").checked = doc.config.nut.secondary ?? false;
+    $("authenticate").onchange();
     $("preview").replaceChildren();
     for (const [index, line] of doc.yaml.trimEnd().split("\n").entries()) {
       const row = document.createElement("span");
@@ -340,6 +406,8 @@ function fillPage(doc) {
     $("history_days").value = doc.config.history_days || "";
     $("retentionMessage").textContent = "Leave blank to keep all history.";
   } else if (page === "prefs") {
+    $("desktopTitle").hidden = $("desktopSettings").hidden = !doc.desktop;
+    $("notifications").checked = doc.config.notifications;
     $("power_api_enabled").checked = doc.config.power_api_enabled;
     $("autoUpdate").checked = doc.config.updates?.enabled ?? false;
     $("weekday").value = doc.config.updates?.day ?? 0;
@@ -351,10 +419,13 @@ function fillPage(doc) {
   }
 }
 function setPage(next) {
+  if (page === "device" && next !== page) clearDeviceReading();
   page = next;
   if (lastStatus?.updates) showUpdates(lastStatus.updates);
   for (const [id, nav] of [
     ["overview", "home"],
+    ["device", "deviceNav"],
+    ["diagnostics", "diagnosticsNav"],
     ["archive", "historyNav"],
     ["configuration", "settings"],
     ["prefs", "preferences"],
@@ -363,6 +434,7 @@ function setPage(next) {
     if (page === id) $(nav).setAttribute("aria-current", "page");
     else $(nav).removeAttribute("aria-current");
   }
+  if (lastStatus && page === "device") showDevice(lastStatus);
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 }
 setPage("overview");
@@ -371,7 +443,7 @@ async function openView(next, archiveEnd) {
   const current = session,
     request = ++editorRequest;
   try {
-    const doc = next === "overview" ? null : next === "raw" ? edit : await api("config");
+    const doc = ["overview", "device", "diagnostics"].includes(next) ? null : next === "raw" ? edit : await api("config");
     if (current !== session || request !== editorRequest) return;
     if (dirty && !confirm("Discard unsaved changes?")) return;
     if (next === "editor" || next === "raw") {
@@ -384,12 +456,16 @@ async function openView(next, archiveEnd) {
     } else {
       setPage(next);
       fillPage(doc);
+      if (next === "device") await refresh();
+      if (next === "diagnostics") await loadDiagnostics();
       if (next === "archive") await loadArchive(archiveEnd);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
   }
 }
+$("diagnosticsNav").onclick = () => openView("diagnostics");
+$("deviceNav").onclick = () => openView("device");
 $("historyNav").onclick = () => openView("archive");
 $("allEvents").onclick = async () => {
   await openView("archive", $("allEvents").archiveEnd);
@@ -416,13 +492,50 @@ function resetProbe() {
   $("result").className = "";
   $("result").textContent = "";
   $("test").disabled = false;
+  $("discover").disabled = false;
+  $("devices").hidden = true;
 }
 $("port").onblur = () => {
   if ($("port").value === "") $("port").value = "3493";
 };
+$("discover").onclick = async () => {
+  if (!$("host").reportValidity() || !$("port").reportValidity()) return;
+  resetProbe();
+  const request = probeRequest;
+  $("discover").disabled = true;
+  $("result").textContent = "Searching…";
+  try {
+    const body = draft("connection");
+    body.config.poll_seconds = edit.config.poll_seconds;
+    body.config.nut.secondary = false;
+    const devices = await api("discover", body);
+    if (request !== probeRequest) return;
+    const entries = Object.entries(devices);
+    const list = $("devices");
+    list.replaceChildren();
+    list.add(new Option("Select a UPS", ""));
+    for (const [name, description] of entries)
+      list.add(new Option(description ? name + " · " + description : name, name));
+    list.hidden = !entries.length;
+    $("result").textContent = entries.length ? "" : "No devices found. Enter the UPS name manually.";
+    if (entries.length) list.focus();
+  } catch (error) {
+    if (request === probeRequest) $("result").textContent = error.message;
+  } finally {
+    if (request === probeRequest) $("discover").disabled = false;
+  }
+};
+$("devices").onchange = () => {
+  if (!$("devices").value) return;
+  $("ups").value = $("devices").value;
+  dirty = true;
+  resetProbe();
+  $("ups").focus();
+};
 $("test").onclick = async () => {
   if (!$("connectionForm").reportValidity()) return;
-  const request = ++probeRequest;
+  resetProbe();
+  const request = probeRequest;
   $("test").disabled = true;
   $("result").className = "";
   $("result").textContent = "Testing…";
@@ -445,6 +558,7 @@ function draft(kind) {
   const { revision, config } = structuredClone(edit);
   if (kind === "raw") return { revision, yaml: $("yaml").value };
   if (kind === "editor") {
+    if ("action" in config.shutdown) config.shutdown.action = $("powerAction").value;
     if ("reason" in config.shutdown) config.shutdown.reason = $("reason").value || null;
     for (const key of ["dry_run", "force"]) config.shutdown[key] = $(key).checked;
     for (const key of criteria) {
@@ -457,11 +571,13 @@ function draft(kind) {
     if (config.updates) config.updates = {
       enabled: $("autoUpdate").checked, day: Number($("weekday").value), time: $("updateTime").value || config.updates.time,
     };
+    if (edit.desktop) config.notifications = $("notifications").checked;
     config.power_api_enabled = $("power_api_enabled").checked;
   } else {
     for (const key of ["host", "ups"]) config.nut[key] = $(key).value;
     config.nut.port = $("port").value === "" ? 3493 : $("port").valueAsNumber;
     config.nut.authenticate = $("authenticate").checked;
+    config.nut.secondary = $("secondary").checked;
     config.poll_seconds = $("poll_seconds").valueAsNumber;
   }
   return { revision, config };
@@ -477,7 +593,8 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
     if (!saving) return save(kind);
   };
   if (kind === "connection" || kind === "prefs") {
-    $(kind + "Form").oninput = () => {
+    $(kind + "Form").oninput = (event) => {
+      if (event?.target === $("devices")) return;
       dirty = true;
       resetProbe();
     };
@@ -538,4 +655,175 @@ $("retentionForm").onsubmit = async (event) => {
   if (days && !confirm("Permanently delete readings older than " + days + " days for all UPS sources?")) return;
   await save("retention");
   if (!dirty && page === "archive") await loadArchive();
+};
+
+function facts(id, fields) {
+  const list = $(id);
+  fields.forEach(([name, value], index) => {
+    let field = list.children[index];
+    if (!field) {
+      field = document.createElement("div");
+      const label = document.createElement("dt");
+      label.textContent = name;
+      field.append(label, document.createElement("dd"));
+      list.append(field);
+    }
+    const reading = field.lastElementChild;
+    const text = value || "—";
+    if (reading.textContent !== text) reading.textContent = text;
+  });
+}
+
+function registrationStatus(data) {
+  if (!data.secondary) return "Off";
+  return data.dry_run ? "Inactive in dry run" : data.registration || "Connecting…";
+}
+
+function showDevice(data) {
+  const source = JSON.stringify([data.host, data.ups, data.port]);
+  if (source !== variableSource || !data.state.sampled_at) {
+    variableSource = source;
+    clearDeviceReading();
+  }
+  // Save and countdown replies are summaries. Keep the last detailed
+  // reading and its own timestamp until the immediate refresh arrives.
+  if (data.variables || !deviceReading) deviceReading = data;
+  const v = deviceReading.variables ?? {};
+  renderVariables(deviceReading);
+  $("deviceSource").textContent = data.ups + " @ " + data.host;
+  $("deviceState").textContent = deviceReading.nut_error || (deviceReading.state.sampled_at
+    ? "Updated " + formatDate(deviceReading.state.sampled_at) : "No current UPS data");
+  facts("identity", [
+    ["Manufacturer", v["device.mfr"] || v["ups.mfr"]],
+    ["Model", v["device.model"] || v["ups.model"]],
+    ["Serial number", v["device.serial"] || v["ups.serial"]],
+    ["Firmware", v["ups.firmware"]], ["Driver", v["driver.name"]],
+    ["Status", v["ups.status"]],
+    ["Secondary", registrationStatus(data)],
+  ]);
+  function measurement(key, unit) {
+    const raw = v[key]?.trim();
+    const n = Number(raw);
+    if (!raw || !Number.isFinite(n) || (unit !== "°C" && n < 0)) return;
+    return n + " " + unit;
+  }
+  const watts = measurement("ups.realpower", "W") ?? measurement("output.realpower", "W");
+  const rated = Number(v["ups.realpower.nominal"]);
+  const load = deviceReading.state.load_percent;
+  const estimate = rated > 0 && load != null ? rated * load / 100 : NaN;
+  facts("electrical", [
+    ["Input voltage", measurement("input.voltage", "V")],
+    ["Output voltage", measurement("output.voltage", "V")],
+    ["Battery voltage", measurement("battery.voltage", "V")],
+    ["Input frequency", measurement("input.frequency", "Hz")],
+    ["Output frequency", measurement("output.frequency", "Hz")],
+    ["Power", watts ?? (Number.isFinite(estimate) ? Math.round(estimate) + " W (estimated)" : null)],
+    ["UPS temperature", measurement("ups.temperature", "°C")],
+    ["Battery temperature", measurement("battery.temperature", "°C")],
+    ["Apparent power", measurement("ups.power", "VA")],
+  ]);
+}
+
+let descriptionRequest = 0, variableSource, variableRows, deviceReading;
+function clearDeviceReading() {
+  deviceReading = undefined;
+  descriptionRequest++;
+  $("variableDescription").textContent = "";
+}
+function renderVariables(data) {
+  const filter = $("variableFilter").value.trim().toLowerCase();
+  const entries = Object.entries(data.variables ?? {}).filter(([key, value]) =>
+    (key + " " + value).toLowerCase().includes(filter));
+  $("variableCount").textContent = entries.length + (data.variables_truncated ? " (partial)" : "");
+  const keys = JSON.stringify(entries.map(([key]) => key));
+  const table = $("variables");
+  if (keys !== variableRows) {
+    variableRows = keys;
+    table.replaceChildren();
+    for (const [key] of entries) {
+      const row = document.createElement("tr");
+      const name = document.createElement("td");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "pointer";
+      button.textContent = key;
+      button.title = "Read description";
+      button.onclick = async () => {
+        const request = ++descriptionRequest, current = session;
+        const target = $("variableDescription");
+        target.textContent = key + " · Loading…";
+        let message;
+        try { message = await api("description", key); }
+        catch (error) { message = error.message; }
+        if (request === descriptionRequest && current === session && page === "device")
+          target.textContent = key + " · " + message;
+      };
+      name.append(button);
+      row.append(name, document.createElement("td"));
+      table.append(row);
+    }
+  }
+  entries.forEach(([, value], index) => {
+    const cell = table.rows[index].cells[1];
+    if (cell.textContent !== value) cell.textContent = value;
+  });
+}
+$("variableFilter").oninput = () => { if (deviceReading) renderVariables(deviceReading); };
+
+let diagnostics, diagnosticRequest = 0, diagnosticSource;
+function clearDiagnostics() {
+  diagnosticRequest++;
+  diagnostics = undefined;
+  $("exportReport").disabled = true;
+  $("logLines").textContent = $("logCount").textContent = "";
+  $("diagnosticStatus").textContent = "";
+}
+function showHealth(data) {
+  const source = JSON.stringify([data.host, data.port, data.ups]);
+  if (source !== diagnosticSource) {
+    clearDiagnostics();
+    diagnosticSource = source;
+  }
+  const [server, protocol] = diagnostics?.versions ?? [];
+  facts("health", [
+    ["NUT server", server], ["Protocol", protocol], ["Secondary", registrationStatus(data)],
+    ["UPS", data.ups + " @ " + data.host], ["Variables", String(data.variable_count ?? 0)],
+    ["Last reading", data.state.sampled_at && formatDate(data.state.sampled_at)],
+    ["Connection error", data.nut_error], ["Power action error", data.shutdown_error],
+  ]);
+}
+function filterLog() {
+  const filter = $("logFilter").value.toLowerCase();
+  const entries = diagnostics?.lines?.filter(line => line.toLowerCase().includes(filter));
+  $("logCount").textContent = entries ? entries.length + " of " + diagnostics.lines.length : "";
+  $("logLines").textContent = entries ? entries.join("\n") || "No matching entries" : "Log unavailable";
+}
+async function loadDiagnostics() {
+  clearDiagnostics();
+  if (!lastStatus) return;
+  showHealth(lastStatus);
+  const request = diagnosticRequest;
+  $("diagnosticStatus").textContent = "Reading diagnostics…";
+  try {
+    const result = await api("diagnostics");
+    if (request !== diagnosticRequest || page !== "diagnostics") return;
+    diagnostics = result;
+    $("diagnosticStatus").textContent = "Snapshot · " + formatDate(result.report.generated_at);
+    $("exportReport").disabled = false;
+    showHealth(lastStatus);
+    filterLog();
+  } catch (error) {
+    if (request === diagnosticRequest) $("diagnosticStatus").textContent = error.message;
+  }
+}
+$("refreshDiagnostics").onclick = loadDiagnostics;
+$("logFilter").oninput = filterLog;
+$("exportReport").onclick = () => {
+  if (!diagnostics) return;
+  const link = document.createElement("a");
+  const file = new Blob([JSON.stringify(diagnostics.report, null, 2)], { type: "application/json" });
+  link.href = URL.createObjectURL(file);
+  link.download = "wnc-diagnostics.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };

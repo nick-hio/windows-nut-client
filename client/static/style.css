@@ -271,6 +271,8 @@ nav button[aria-current] {
   font-weight: 680;
 }
 aside nav {
+  position: relative;
+  z-index: 1;
   align-items: stretch;
   flex-direction: column;
 }
@@ -1160,6 +1162,14 @@ button:disabled {
   margin-block: 0;
   margin-right: 0;
 }
+.formrow:has(.switch:disabled),
+.formrow .switch:disabled {
+  cursor: not-allowed;
+}
+.formrow .switch:disabled {
+  opacity: 0.5;
+  box-shadow: none;
+}
 .switch:checked {
   justify-content: flex-end;
   background: var(--accent);
@@ -1639,4 +1649,55 @@ summary:hover { color: var(--accent); }
   .entry { gap: 9px; }
   .entry .change { margin-left: auto; }
   .browse { gap: 6px; }
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  gap: 18px;
+  margin: 18px 0 0;
+}
+#editor .formrow.reason { min-height: 60px; }
+#suspendWarning { color: var(--warn); line-height: 1.4; margin-top: 0; }
+.facts dt, #deviceState { font-size: 15px; color: var(--muted); }
+.facts dd { font-size: 19px; font-weight: 620; margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+.facts dd, .heading .source { overflow-wrap: anywhere; }
+@media (max-width: 930px) {
+  aside nav { display: grid; grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 600px) {
+  aside nav { grid-template-columns: repeat(2, 1fr); }
+}
+.discovery { flex-wrap: wrap; padding-block: 8px; }
+.discovery select { min-width: 0; max-width: 100%; flex: 1 1 160px; }
+#variableCount, #variableDescription { color: var(--muted); font-size: 15px; overflow-wrap: anywhere; }
+#variableFilter { max-width: 100%; width: 250px; margin: 0; }
+#variables button {
+  color: var(--accent);
+  font-family: inherit;
+  padding: 0;
+  min-height: 26px;
+  border: none;
+  text-align: left;
+  background: none;
+}
+#variables button:hover { text-decoration: underline; }
+#variables td, #variables button { overflow-wrap: anywhere; white-space: normal; }
+#variables td { width: 50%; }
+.countdown { padding: 18px 22px; margin-bottom: 20px; background: var(--warnbg); color: var(--warn); }
+.countdown .row { flex-wrap: wrap; }
+.countdown progress { display: block; width: 100%; accent-color: var(--warn); margin-top: 12px; height: 10px; }
+#diagnosticStatus, #logCount { color: var(--muted); font-size: 15px; }
+#diagnostics .row { flex-wrap: wrap; }
+#logFilter { max-width: 100%; width: 235px; margin: 0; }
+#logLines {
+  font: 14px/1.75 "JetBrains Mono", monospace;
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 16px;
+  max-height: 46vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-bottom: 0;
 }

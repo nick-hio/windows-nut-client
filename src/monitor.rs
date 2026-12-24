@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, Secrets, Shutdown},
+    config::{Config, PowerAction, Secrets, Shutdown},
     hooks::{Event, Hooks},
     log,
     nut::{self, Power, Sample},
@@ -24,6 +24,8 @@ pub enum Action {
     AwaitingMetric,
     DryRun,
     Shutdown,
+    Sleep,
+    Hibernate,
     Sent,
     LocalError,
 }
@@ -34,8 +36,9 @@ pub struct Decision {
     pub remaining_seconds: Option<f64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Urgency {
+    Suspend,
     Normal,
     LowBattery,
     ForcedShutdown,
@@ -51,6 +54,19 @@ impl From<Power> for Urgency {
     }
 }
 
+impl Urgency {
+    fn for_sample(rules: &Shutdown, power: Power) -> Self {
+        if power == Power::OnBattery && rules.action != PowerAction::Shutdown {
+            Self::Suspend
+        } else {
+            Self::from(power)
+        }
+    }
+    fn suppresses(self, rules: &Shutdown, next: Self) -> bool {
+        self >= next || rules.force
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Request {
     level: Urgency,
@@ -62,11 +78,14 @@ struct Request {
 struct Countdown {
     start: Instant,
     confirmed: Instant,
+    extended_from: Option<Instant>,
 }
 
 #[derive(Default)]
 struct Thresholds {
     continuous_since: Option<Instant>,
+    // Preserve the deadline granted to the user across overlapping timers.
+    extended_from: Option<Instant>,
     charge: Option<Countdown>,
     runtime: Option<Countdown>,
     duration: Option<Countdown>,
@@ -79,6 +98,29 @@ impl Thresholds {
                 *timer = None;
             }
         }
+    }
+
+    fn extend(&mut self, start: Instant) {
+        // Bind a new grant to the timers that contributed at the click.
+        // A returning grant can affect the shared deadline but must not
+        // be copied to timers that joined later.
+        let (Some(since), None) = (self.continuous_since, self.extended_from) else {
+            return;
+        };
+        self.extended_from = Some(start);
+        for timer in [&mut self.charge, &mut self.runtime, &mut self.duration]
+            .into_iter()
+            .flatten()
+        {
+            if timer.confirmed >= since {
+                timer.extended_from = Some(start);
+            }
+        }
+    }
+
+    fn end_run(&mut self) {
+        self.continuous_since = None;
+        self.extended_from = None;
     }
 
     fn waiting_action(&self) -> Action {
@@ -118,8 +160,10 @@ impl Thresholds {
                     let active = timer.get_or_insert(Countdown {
                         start: now,
                         confirmed: now,
+                        extended_from: None,
                     });
                     active.confirmed = now;
+                    self.extended_from = self.extended_from.max(active.extended_from);
                     earliest = Some(earliest.map_or(active.start, |t| t.min(active.start)));
                 }
                 Some(false) => *timer = None,
@@ -130,26 +174,78 @@ impl Thresholds {
         // The shared delay applies only while every poll qualifies. A gap
         // ends this run, but a returning metric can resume its own timer.
         let Some(first) = earliest else {
-            self.continuous_since = None;
+            self.end_run();
             return None;
         };
         Some(first.min(*self.continuous_since.get_or_insert(now)))
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Shortcut {
+    None,
+    Requested,
+    Confirming,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct Control {
+    id: u64,
+    #[serde(skip)]
+    start: Instant,
+    extended: bool,
+    #[serde(skip)]
+    shortcut: Shortcut,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    Extend,
+    Now,
+}
+
+impl Control {
+    fn new(start: Instant) -> Self {
+        // The setup token can outlive the process. Use a fresh ID across
+        // restarts and keep it within JavaScript's 53-bit integer range.
+        // Zero disables interactive controls without stopping monitoring.
+        let id = getrandom::u64().unwrap_or_default() >> 11;
+        Self {
+            id,
+            start,
+            extended: false,
+            shortcut: Shortcut::None,
+        }
+    }
+}
+
+// Windows may report success on either side of the actual sleep.
+#[derive(Default)]
+struct Resume {
+    last_wake: Option<u64>,
+    // A poll gap is provisional until Windows accepts the request.
+    paused_at: Option<Instant>,
+}
+
 #[derive(Default)]
 struct Rule {
+    control: Option<Control>,
     since: Option<Instant>,
     last_battery: Option<Instant>,
     thresholds: Thresholds,
     missed_poll: bool,
-    sent: Option<(Urgency, Instant)>,
+    // A later emergency shutdown must not shorten the quiet period
+    // before the next ordinary countdown can start.
+    suspend_until: Option<Instant>,
+    shutdown_sent: Option<(Urgency, Instant)>,
     retry: Option<(Urgency, Instant)>,
     queued: Option<Request>,
 }
 
 impl Rule {
     fn clear_timers(&mut self) {
+        self.control = None;
         self.since = None;
         self.thresholds = Thresholds::default();
         self.last_battery = None;
@@ -157,12 +253,24 @@ impl Rule {
         self.queued = None;
     }
 
-    fn evaluate(&mut self, rules: &Shutdown, state: &Sample, now: Instant) -> Decision {
+    fn evaluate_sample(
+        &mut self,
+        rules: &Shutdown,
+        state: &Sample,
+        now: Instant,
+        paused_at: Option<Instant>,
+    ) -> Decision {
         use Action::*;
         // Windows may accept a request and subsequently cancel it. Require
         // the current policy to qualify again before repeating the request.
-        if self.sent.is_some_and(|(_, until)| now >= until) {
-            self.sent = None;
+        if self.shutdown_sent.is_some_and(|(_, until)| now >= until) {
+            self.shutdown_sent = None;
+        }
+        if self.suspend_until.is_some_and(|until| now >= until) {
+            self.suspend_until = None;
+        }
+        if let Some(control) = self.control.filter(|c| c.extended) {
+            self.thresholds.extend(control.start);
         }
         let previous_miss = self.missed_poll;
         self.missed_poll = state.power == Power::Unknown;
@@ -178,13 +286,16 @@ impl Rule {
             Power::Unknown => {
                 // Missing telemetry never satisfies an ordinary threshold. Only
                 // an explicit loss policy can act after a confirmed outage.
-                self.thresholds.continuous_since = None;
+                self.thresholds.end_run();
                 let Some((limit, last)) = rules.contact_loss_seconds.zip(self.last_battery) else {
                     return Decision::action(self.thresholds.waiting_action());
                 };
-                if self.sent.is_some() {
+                if self.shutdown_sent.is_some() {
                     return Decision::action(Sent);
                 }
+                // While the helper is pending, a pause can defer an old
+                // deadline but cannot restore expired outage history.
+                let last = paused_at.map_or(last, |pause| last.max(pause));
                 let left = limit as f64 - now.duration_since(last).as_secs_f64();
                 // One slow request can exceed a short configured limit.
                 if !previous_miss && left <= 0.0 {
@@ -199,22 +310,50 @@ impl Rule {
                 self.last_battery = Some(now);
             }
         }
-        let level = Urgency::from(state.power);
-        let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
-        let pending = self.thresholds.update(rules, state, elapsed, now);
+        let level = Urgency::for_sample(rules, state.power);
+        // The helper can return on wake. Do not consume another ordinary
+        // countdown during duplicate suppression. Emergencies still escalate.
+        let pending = if self.suspend_until.is_some() {
+            if level == Urgency::Suspend {
+                return Decision::action(Sent);
+            }
+            None
+        } else {
+            let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
+            self.thresholds.update(rules, state, elapsed, now)
+        };
         if self
-            .sent
-            .is_some_and(|(sent, _)| rules.force || sent >= level)
+            .shutdown_sent
+            .is_some_and(|(sent, _)| sent.suppresses(rules, level))
         {
             return Decision::action(Sent);
         }
-        if level != Urgency::Normal {
+        if level > Urgency::Normal {
             return self.request(rules, level, now, 0.0);
         }
         let Some(start) = pending else {
             return Decision::action(self.thresholds.waiting_action());
         };
-        let left = rules.delay_seconds as f64 - now.duration_since(start).as_secs_f64();
+        let control = self.control.get_or_insert_with(|| Control::new(start));
+        // A returning metric may change the earliest timer without
+        // interrupting the current, continuously qualifying countdown.
+        control.start = start;
+        control.extended = self.thresholds.extended_from.is_some();
+        let delay = rules.delay_seconds as f64;
+        let mut left = delay - now.duration_since(start).as_secs_f64();
+        if let Some(granted) = self.thresholds.extended_from {
+            left = left.max(delay + 60. - now.duration_since(granted).as_secs_f64());
+        }
+        match control.shortcut {
+            Shortcut::None => {}
+            Shortcut::Requested => {
+                return Decision {
+                    action: Action::Pending,
+                    remaining_seconds: Some(0.),
+                };
+            }
+            Shortcut::Confirming => left = 0.,
+        }
         self.request(rules, level, now, left)
     }
 
@@ -273,7 +412,12 @@ async fn dispatch<'a, F: Future<Output = Result<std::process::ExitStatus, String
     if status.success() {
         return Ok(());
     }
-    if reason.is_none() || !live.lock().unwrap().still_qualifies(config) {
+    if reason.is_none()
+        || !live
+            .lock()
+            .unwrap()
+            .still_qualifies(config, Urgency::Normal)
+    {
         return Err(status.to_string());
     }
     // The first command may have spanned several polls. Only the current
@@ -332,6 +476,54 @@ async fn run_command(
     Ok(std::process::ExitStatus::default())
 }
 
+async fn suspend_pc(action: PowerAction, _dir: &Path) -> CommandResult {
+    let mode = match action {
+        PowerAction::Sleep => "sleep",
+        PowerAction::Hibernate => "hibernate",
+        PowerAction::Shutdown => unreachable!(),
+    };
+    #[cfg(feature = "test-recorder")]
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(_dir.join("requests.txt"))
+            .map_err(|e| e.to_string())?;
+        writeln!(file, "{mode}").map_err(|e| e.to_string())
+    }
+    #[cfg(all(not(feature = "test-recorder"), windows))]
+    {
+        let output = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+            .args(["--suspend-helper", mode])
+            .creation_flags(0x08000000)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|e| e.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let error = String::from_utf8_lossy(&output.stderr);
+            let detail = error
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim_start_matches("Error: ")
+                .trim();
+            if detail.is_empty() {
+                Err(format!(
+                    "Windows rejected {mode}. Check power support and shutdown rights."
+                ))
+            } else {
+                Err(format!("{mode}: {detail}"))
+            }
+        }
+    }
+    #[cfg(all(not(feature = "test-recorder"), not(windows)))]
+    Err(format!("{mode} requires Windows"))
+}
+
 #[derive(Default)]
 pub struct Live {
     pub hooks: Hooks,
@@ -339,8 +531,13 @@ pub struct Live {
     pub sample: Sample,
     pub error: Option<String>,
     pub shutdown_error: Option<String>,
+    pub registration: String,
+    control: Option<Control>,
+    wake: Arc<tokio::sync::Notify>,
+    release: Option<tokio::sync::watch::Sender<bool>>,
     decision: Decision,
-    qualifying: Option<(SystemTime, Instant)>,
+    qualifying: Option<Request>,
+    resume: Option<Resume>,
     latest_decision: Decision,
     checked: Option<SystemTime>,
     observed: Option<Instant>,
@@ -365,17 +562,29 @@ impl Live {
         }
     }
 
-    fn fresh(&self, config: &Config) -> bool {
+    pub(crate) fn fresh(&self, config: &Config) -> bool {
         self.checked
             .zip(self.observed)
             .is_some_and(|(at, observed)| fresh(at, observed, config))
     }
 
-    fn still_qualifies(&self, config: &Config) -> bool {
+    fn still_qualifies(&self, config: &Config, level: Urgency) -> bool {
         self.fresh(config)
-            && self
-                .qualifying
-                .is_some_and(|(at, observed)| fresh(at, observed, config))
+            && self.qualifying.is_some_and(|latest| {
+                (latest.level == Urgency::Suspend) == (level == Urgency::Suspend)
+                    && fresh(latest.acquired, latest.observed, config)
+            })
+    }
+
+    fn dispatch_level(&self, config: &Config, request: Request) -> Option<Urgency> {
+        if !self.still_qualifies(config, request.level) {
+            return None;
+        }
+        // A fresh emergency independently authorizes shutdown even if
+        // the original request expired during the before-shutdown hook.
+        let level = self.qualifying?.level;
+        (level > Urgency::Normal || fresh(request.acquired, request.observed, config))
+            .then_some(level)
     }
 
     pub fn current(&self, config: &Config) -> Sample {
@@ -383,6 +592,47 @@ impl Live {
             self.sample.clone()
         } else {
             Sample::default()
+        }
+    }
+
+    pub fn controls(&self, config: &Config) -> Option<Control> {
+        let decision = self.decision(config);
+        self.control.filter(|c| {
+            c.id != 0
+                && c.shortcut == Shortcut::None
+                && self.sample.power == Power::OnBattery
+                && decision.action == Action::Pending
+                && decision.remaining_seconds.is_some_and(|s| s > 0.)
+        })
+    }
+
+    pub fn choose(&mut self, config: &Config, id: u64, choice: Choice) -> bool {
+        let Some(mut control) = self.controls(config).filter(|c| c.id == id) else {
+            return false;
+        };
+        match choice {
+            Choice::Extend if control.extended => return false,
+            Choice::Extend => {
+                control.extended = true;
+                *self.decision.remaining_seconds.as_mut().unwrap() += 60.;
+            }
+            Choice::Now => {
+                control.shortcut = Shortcut::Requested;
+                self.decision.remaining_seconds = Some(0.);
+                self.wake.notify_one();
+            }
+        }
+        self.control = Some(control);
+        true
+    }
+
+    fn begin_poll(&mut self) {
+        // A response already in flight when Run now was clicked can
+        // revoke the request or escalate it, but cannot confirm it.
+        if let Some(control) = &mut self.control
+            && control.shortcut == Shortcut::Requested
+        {
+            control.shortcut = Shortcut::Confirming;
         }
     }
 
@@ -419,24 +669,41 @@ pub async fn read(config: &Config, secrets: &Secrets) -> Reading {
 
 pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live: Arc<Mutex<Live>>) {
     let hooks = live.lock().unwrap().hooks.clone();
-    drive(
+    let monitor = drive(
         &config,
         &dir,
         &live,
         || read(&config, &secrets),
-        || async {
-            hooks.fire(&dir, Event::Shutdown);
-            let result = dispatch(&config, &dir, &live, |reason| {
-                run_command(&config.shutdown, &dir, reason)
-            })
-            .await;
-            if result.is_ok() {
-                hooks.fire(&dir, Event::AfterShutdown);
-            }
-            result
-        },
-    )
-    .await
+        |level| execute(&config, &dir, &live, &hooks, level),
+    );
+    if config.nut.secondary && !config.shutdown.dry_run {
+        let (release, released) = tokio::sync::watch::channel(false);
+        live.lock().unwrap().release = Some(release);
+        tokio::join!(
+            monitor,
+            crate::secondary::run(&config.nut, &secrets, &dir, &live, released)
+        );
+    } else {
+        monitor.await
+    }
+}
+
+async fn execute(
+    config: &Config,
+    dir: &Path,
+    live: &Mutex<Live>,
+    hooks: &Hooks,
+    level: Urgency,
+) -> CommandResult {
+    hooks.fire(dir, Event::Shutdown);
+    if level == Urgency::Suspend {
+        suspend_pc(config.shutdown.action, dir).await
+    } else {
+        dispatch(config, dir, live, |reason| {
+            run_command(&config.shutdown, dir, reason)
+        })
+        .await
+    }
 }
 
 type CommandResult = Result<(), String>;
@@ -448,18 +715,21 @@ async fn drive<R, D>(
     dir: &Path,
     live: &Mutex<Live>,
     mut poll: impl FnMut() -> R,
-    send: impl Fn() -> D,
+    send: impl Fn(Urgency) -> D,
 ) where
     R: Future<Output = Reading>,
     D: Future<Output = CommandResult>,
 {
+    let wake = live.lock().unwrap().wake.clone();
     let mut rule = Rule::default();
     let mut command: Option<std::pin::Pin<Box<_>>> = None;
+    let mut in_flight = None;
     let mut wait = Duration::ZERO;
     loop {
         let pause = wait;
         let next = async {
-            sleep(pause).await;
+            tokio::select! { _ = sleep(pause) => {}, _ = wake.notified() => {} }
+            live.lock().unwrap().begin_poll();
             poll().await
         };
         tokio::pin!(next);
@@ -470,9 +740,11 @@ async fn drive<R, D>(
                 reading = &mut next => break reading,
                 result = async { command.as_mut().unwrap().await }, if command.is_some() => {
                     command = None;
+                    in_flight = None;
                     match result {
                         Some((level, result)) => {
                             if let Some(request) = rule.finish(config, dir, live, level, result) {
+                                in_flight = Some(request.level);
                                 command = Some(Box::pin(attempt(config, dir, live, request, &send)));
                             }
                         }
@@ -481,7 +753,8 @@ async fn drive<R, D>(
                             state.decision=state.latest_decision.clone();
                             if state.decision.action==Action::Shutdown {state.decision=Decision::default();}
                             rule.queued=None;
-                            log::record(dir, "Cancelled shutdown because the reading expired or no longer qualifies");
+                            state.resume = None;
+                            log::record(dir, "Cancelled power action because the reading expired or no longer qualifies");
                         }
                     }
                 }
@@ -491,9 +764,10 @@ async fn drive<R, D>(
         wait = Duration::from_secs(config.poll_seconds);
         if matches!(&reading, Ok(s) if s.mains_restored()) {
             command = None;
+            in_flight = None;
         }
-        if let Some(request) = rule.observe(config, dir, live, reading, acquired, command.is_some())
-        {
+        if let Some(request) = rule.observe(config, dir, live, reading, acquired, in_flight) {
+            in_flight = Some(request.level);
             command = Some(Box::pin(attempt(config, dir, live, request, &send)));
         }
     }
@@ -504,12 +778,12 @@ async fn attempt<F: Future<Output = CommandResult>>(
     dir: &Path,
     live: &Mutex<Live>,
     request: Request,
-    send: impl FnOnce() -> F,
+    send: impl FnOnce(Urgency) -> F,
 ) -> Option<(Urgency, CommandResult)> {
-    if !live.lock().unwrap().fresh(config) || !fresh(request.acquired, request.observed, config) {
-        return None;
-    }
-    let hooks = live.lock().unwrap().hooks.clone();
+    let (mut level, hooks) = {
+        let state = live.lock().unwrap();
+        (state.dispatch_level(config, request)?, state.hooks.clone())
+    };
     if hooks.has(Event::BeforeShutdown) {
         if timeout(
             Duration::from_secs(2),
@@ -520,21 +794,78 @@ async fn attempt<F: Future<Output = CommandResult>>(
         {
             log::record(dir, "Before-shutdown hooks timed out");
         }
-        let state = live.lock().unwrap();
-        if !state.still_qualifies(config) || !fresh(request.acquired, request.observed, config) {
+        level = live.lock().unwrap().dispatch_level(config, request)?;
+    }
+    if level == Urgency::Suspend {
+        let mut state = live.lock().unwrap();
+        if state.current(config).power != Power::OnBattery {
             return None;
         }
+        // A pause during a before hook is not a wake from our own suspend.
+        state.resume = Some(Resume {
+            last_wake: wake_time(),
+            paused_at: None,
+        });
     }
-    let result = timeout(COMMAND_TIMEOUT, send())
-        .await
-        .unwrap_or_else(|_| Err("command timed out".into()));
-    if result.is_err() && !live.lock().unwrap().still_qualifies(config) {
-        return None;
+    let command = send(level);
+    tokio::pin!(command);
+    let result = if level == Urgency::Suspend {
+        // The first timer can expire during sleep. Start the final grace
+        // period only when the monitor is running again, so Windows can
+        // report the actual result. Emergencies still preempt the helper.
+        match timeout(Duration::from_secs(28), &mut command).await {
+            Ok(result) => Ok(result),
+            Err(_) => timeout(Duration::from_secs(2), command).await,
+        }
+    } else {
+        timeout(COMMAND_TIMEOUT, command).await
     }
-    Some((request.level, result))
+    .unwrap_or_else(|_| Err("command timed out".into()));
+    // Once dispatched, retain the outcome and its retry delay even if a
+    // newer sample now qualifies for a different action.
+    Some((level, result))
+}
+
+fn wake_time() -> Option<u64> {
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    {
+        crate::suspend::last_wake()
+    }
+    #[cfg(any(not(windows), feature = "test-recorder"))]
+    {
+        None
+    }
 }
 
 impl Rule {
+    fn check_resume(
+        &mut self,
+        state: &mut Live,
+        config: &Config,
+        now: Instant,
+        wake_time: impl FnOnce() -> Option<u64>,
+    ) {
+        let stale = !state.fresh(config);
+        let Some(watch) = &mut state.resume else {
+            return;
+        };
+        let wake = wake_time();
+        let resumed = wake
+            .zip(watch.last_wake)
+            .is_some_and(|(new, old)| new != old);
+        watch.last_wake = wake.or(watch.last_wake);
+        if resumed || (stale && self.suspend_until.is_some()) {
+            state.resume = None;
+            self.clear_timers();
+            self.last_battery = Some(now);
+            self.suspend_until = Some(now + Duration::from_secs(120));
+        } else if stale {
+            // The helper can still reject this request. Let the normal
+            // continuity rules expire outage history and ordinary timers.
+            watch.paused_at = Some(now);
+        }
+    }
+
     fn observe(
         &mut self,
         config: &Config,
@@ -542,7 +873,7 @@ impl Rule {
         live: &Mutex<Live>,
         reading: Reading,
         acquired: SystemTime,
-        running: bool,
+        in_flight: Option<Urgency>,
     ) -> Option<Request> {
         let (sample, error) = match reading {
             Ok(sample) => (sample, None),
@@ -550,15 +881,19 @@ impl Rule {
         };
         let now = Instant::now();
         let mut state = live.lock().unwrap();
+        self.control = state.control;
         // Bridge intermittent outages for one minute or three slow poll
         // intervals, whichever is longer. Never extend telemetry freshness.
         // Contact loss has its own timer based on the last confirmed outage.
         let continuity = Duration::from_secs(60.max(3 * (config.poll_seconds + 8)));
-        // A late poll or wall-clock adjustment can invalidate the old
-        // reading without ending a confirmed outage. A long pause in
-        // monitoring invalidates even the opt-in loss-of-contact rule.
+        // A failed poll can finish on wake before the suspend helper.
+        // Defer the loss deadline until we know whether sleep succeeded.
+        self.check_resume(&mut state, config, now, wake_time);
+        // A successful suspend can restart the loss interval more recently
+        // than the last poll. It never refreshes the telemetry itself.
         if state
             .observed
+            .max(self.last_battery)
             .is_some_and(|last| now.duration_since(last) > continuity)
         {
             if self.last_battery.is_some() {
@@ -581,18 +916,41 @@ impl Rule {
         if sample.mains_restored() {
             state.shutdown_error = None;
         }
-        let mut decision = self.evaluate(&config.shutdown, &sample, now);
-        state.latest_decision = decision.clone();
-        // A failed poll during a before hook cannot retract a fresh
-        // confirmed request. A newer valid poll can, including calibration.
-        if !running || sample.power != Power::Unknown {
-            state.qualifying = (decision.action == Action::Shutdown).then_some((acquired, now));
+        let paused_at = state.resume.as_ref().and_then(|watch| watch.paused_at);
+        let mut decision = self.evaluate_sample(&config.shutdown, &sample, now, paused_at);
+        if self.shutdown_sent.is_none()
+            && let Some(tx) = &state.release
+        {
+            tx.send_if_modified(std::mem::take);
         }
+        // A gap ends the shared countdown and invalidates both controls.
+        // Only the individual threshold timers can resume their extensions.
+        if self.thresholds.continuous_since.is_none() {
+            self.control = None;
+        }
+        state.control = self.control;
+        state.latest_decision = decision.clone();
         let request = Request {
-            level: Urgency::from(sample.power),
+            level: Urgency::for_sample(&config.shutdown, sample.power),
             acquired,
             observed: now,
         };
+        // A qualifying shutdown, including loss of contact, replaces an
+        // in-flight suspend immediately. The caller drops the old future.
+        let preempt = in_flight == Some(Urgency::Suspend)
+            && request.level != Urgency::Suspend
+            && decision.action == Action::Shutdown;
+        let running = in_flight.is_some() && !preempt;
+        // Missing telemetry revokes ordinary authorization during a hook
+        // or reason retry. Only a fresh emergency survives a failed poll.
+        let keep_emergency = running
+            && sample.power == Power::Unknown
+            && state.qualifying.is_some_and(|r| {
+                r.level > Urgency::Normal && fresh(r.acquired, r.observed, config)
+            });
+        if !keep_emergency {
+            state.qualifying = (decision.action == Action::Shutdown).then_some(request);
+        }
         if running {
             // Preserve a brief urgent signal across failed polls. A newer
             // valid reading supersedes it, including calibration or recovery.
@@ -604,6 +962,26 @@ impl Rule {
             decision = Decision::action(Action::Shutdown);
         }
         let launch = !running && decision.action == Action::Shutdown;
+        // Display the operation that is actually running, even when the
+        // next sample is missing or the UPS has changed state.
+        let active_level = if running {
+            in_flight
+        } else {
+            Some(request.level)
+        };
+        if launch
+            || matches!(sample.power, Power::Online | Power::Calibrating)
+            || (!running && self.suspend_until.is_none())
+        {
+            state.resume = None;
+        }
+        if decision.action == Action::Shutdown && active_level == Some(Urgency::Suspend) {
+            decision.action = match config.shutdown.action {
+                PowerAction::Sleep => Action::Sleep,
+                PowerAction::Hibernate => Action::Hibernate,
+                PowerAction::Shutdown => Action::Shutdown,
+            };
+        }
         if state.sample.power != sample.power
             || state.error != error
             || state.decision.action != decision.action
@@ -645,19 +1023,77 @@ impl Rule {
         level: Urgency,
         result: CommandResult,
     ) -> Option<Request> {
-        let escalate = result.is_err() || !config.shutdown.force;
+        let escalate = result.is_err() || !config.shutdown.force || level == Urgency::Suspend;
         let mut state = live.lock().unwrap();
+        if level == Urgency::Suspend {
+            self.check_resume(&mut state, config, Instant::now(), wake_time);
+            // A wake may clear Run now before the next poll reads Live.
+            state.control = self.control;
+            if result.is_err() {
+                state.resume = None;
+            }
+        }
+        // A changed Windows wake timestamp confirms a sleep even when
+        // the helper misses its deadline. A polling gap alone does not.
+        let woke = level == Urgency::Suspend && self.suspend_until.is_some();
+        let result = if woke { Ok(()) } else { result };
         state.decision = Decision::action(match result {
             Ok(()) => {
-                self.sent = Some((level, Instant::now() + Duration::from_secs(120)));
+                state.hooks.fire(dir, Event::AfterShutdown);
+                if !woke {
+                    let until = Instant::now() + Duration::from_secs(120);
+                    if level == Urgency::Suspend {
+                        self.suspend_until = Some(until);
+                    } else {
+                        self.shutdown_sent = Some((level, until));
+                    }
+                }
                 self.retry = None;
+                // Run now authorizes only the accepted request. A cancelled
+                // shutdown must qualify under the configured delay again.
+                self.control = None;
+                state.control = None;
+                if level == Urgency::Suspend {
+                    // Discard ordinary timers even if a battery poll ran
+                    // after wake but before the helper reported success.
+                    self.since = None;
+                    self.thresholds = Thresholds::default();
+                    if let Some(watch) = &state.resume {
+                        if let Some(pause) = watch.paused_at {
+                            // An accepted request explains the gap. Preserve
+                            // newer battery readings and post-gap failures.
+                            self.last_battery = self.last_battery.max(Some(pause));
+                            self.missed_poll &= state.observed.is_some_and(|at| at >= pause);
+                            state.resume = None;
+                        } else {
+                            self.last_battery = Some(Instant::now());
+                            self.missed_poll = false;
+                        }
+                    }
+                }
+                // A suspend helper can finish on wake. The PC still needs
+                // its login if it comes back on battery.
+                if level != Urgency::Suspend
+                    && let Some(tx) = &state.release
+                {
+                    tx.send_replace(true);
+                }
                 state.shutdown_error = None;
-                log::record(dir, "Shutdown command succeeded");
+                log::record(
+                    dir,
+                    if woke {
+                        "Windows confirmed resume after suspend"
+                    } else if level == Urgency::Suspend {
+                        "Suspend command succeeded"
+                    } else {
+                        "Shutdown command succeeded"
+                    },
+                );
                 Action::Sent
             }
             Err(err) => {
                 self.retry = Some((level, Instant::now() + Duration::from_secs(30)));
-                log::record(dir, format_args!("Shutdown failed: {err}"));
+                log::record(dir, format_args!("Power action failed: {err}"));
                 state.shutdown_error = Some(err);
                 Action::LocalError
             }

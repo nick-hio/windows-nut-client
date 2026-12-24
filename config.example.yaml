@@ -3,6 +3,7 @@ nut:
   port: 3493
   ups: ups
   authenticate: false
+  secondary: false
 poll_seconds: 5
 power_api_enabled: true
 history_days: 0
@@ -11,7 +12,9 @@ updates:
   day: 0
   time: "03:00"
 keep_running_on_close: true
+notifications: true
 shutdown:
+  action: shutdown
   dry_run: true
   reason: null
   force: false

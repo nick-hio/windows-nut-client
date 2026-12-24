@@ -119,6 +119,18 @@ try {
     # The API normalizes line endings, so compare the file itself before and after.
     $configHash = (Get-FileHash "$root/config.yaml").Hash
     $probe = @{revision=$doc.revision; config=$doc.config}
+    Expect-Http diagnostics 401
+    Expect-Http discover 401 @{} $probe
+    Expect-Http discover 200 $auth $probe
+    Wait-State online idle
+    Expect-Http 'status?variables=true' 401
+    $overview = Invoke-RestMethod "$base/api/status" -Headers $auth
+    $details = Invoke-RestMethod "$base/api/status?variables=true" -Headers $auth
+    if ($overview.variables -or $overview.variable_count -ne @($details.variables.PSObject.Properties).Count) { throw 'Incorrect variable summary' }
+    if ($details.variables.'input.voltage' -ne '121.4' -or $details.variables.'ups.serial' -ne 'private-serial') { throw 'Missing UPS details' }
+    $diag = Invoke-RestMethod "$base/api/diagnostics" -Headers $auth
+    if ($diag.versions[1] -ne '1.3' -or !$diag.lines.Count) { throw 'Diagnostics unavailable' }
+    if (($diag.report | ConvertTo-Json -Depth 8) -match "private-serial|127\.0\.0\.1|$admin") { throw 'Unredacted support data' }
     Expect-Http test-connection 401 @{} $probe
     Expect-Http test-connection 200 $auth $probe
     $probe.config.nut.ups = 'other'
@@ -223,6 +235,27 @@ try {
     Set-Sample OB_LB
     Wait-State low_battery sent -Live
     if (@(Get-Content "$root/requests.txt").Count -ne 4) { throw 'Mains recovery during calibration ignored' }
+    foreach ($action in 'sleep','hibernate') {
+        Set-Sample OL
+        Wait-State online idle -Live
+        $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
+        $saved.config.shutdown.action = $action
+        $saved.config.shutdown.delay_seconds = 120
+        Expect-Http config 200 $auth @{revision=$saved.revision; config=$saved.config}
+        Set-Sample OB
+        Wait-State on_battery pending -Live
+        $id = (Invoke-RestMethod "$base/api/status" -Headers $auth).controls.id
+        Expect-Http countdown 401 @{} @{id=$id; choice='extend'}
+        Expect-Http countdown 200 $auth @{id=$id; choice='extend'}
+        Expect-Http countdown 409 $auth @{id=$id; choice='extend'}
+        Expect-Http countdown 200 $auth @{id=$id; choice='now'}
+        Wait-State on_battery sent -Live
+        if ((Get-Content "$root/requests.txt")[-1] -ne $action) { throw "Expected $action" }
+        Set-Sample FSD
+        Wait-State forced_shutdown sent -Live
+        if ((Get-Content "$root/requests.txt")[-1] -ne '/s /t 0') { throw 'Emergency did not escalate to shutdown' }
+        Expect-Http countdown 409 $auth @{id=$id; choice='now'}
+    }
     Set-Sample OL
     $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
     Expect-Http config 200 $auth @{revision=$saved.revision; yaml=$doc.yaml}
@@ -233,6 +266,16 @@ try {
     $history = Invoke-RestMethod "$base/api/history" -Headers $auth
     if ($history.history.power -notcontains 'low_battery') { throw 'Lost SQLite history on restart' }
     Expect-Http history 401
+    # The setup token survives restart. Neither action from the first
+    # countdown in the old process may control the new first countdown.
+    Set-Sample OB
+    Wait-State on_battery pending
+    $currentId = (Invoke-RestMethod "$base/api/status" -Headers $auth).controls.id
+    Expect-Http countdown 409 $auth @{id=$before.controls.id; choice='extend'}
+    Expect-Http countdown 409 $auth @{id=$before.controls.id; choice='now'}
+    Expect-Http countdown 200 $auth @{id=$currentId; choice='extend'}
+    Set-Sample OL
+    Wait-State online idle
     $first = @{password='integration-first-password';code=$admin}
     $session = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body ($first | ConvertTo-Json)
     Expect-Http status 401 $auth
