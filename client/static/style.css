@@ -1162,6 +1162,14 @@ button:disabled {
   margin-block: 0;
   margin-right: 0;
 }
+.formrow:has(.switch:disabled),
+.formrow .switch:disabled {
+  cursor: not-allowed;
+}
+.formrow .switch:disabled {
+  opacity: 0.5;
+  box-shadow: none;
+}
 .switch:checked {
   justify-content: flex-end;
   background: var(--accent);

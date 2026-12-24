@@ -41,7 +41,7 @@ The client reads [NUT variables](https://networkupstools.org/docs/developer-guid
 
 ### Secondary registration
 
-Leave `nut.secondary` off for read-only monitoring. To join coordinated shutdowns, give the account `upsmon secondary` permission on the NUT server. Set `nut.authenticate` and `nut.secondary` to `true`. Verify the installation before enabling live actions. Dry run, discovery and connection tests never register.
+Leave `nut.secondary` off for read-only monitoring. To join coordinated shutdowns, give the account `upsmon secondary` permission on the NUT server. Set `nut.authenticate` and `nut.secondary` to `true`. Turning off **Authentication** in the dashboard also clears **Register as secondary**. Verify the installation before enabling live actions. Dry run, discovery and connection tests never register.
 
 In live mode WNC opens a separate [NUT LOGIN session](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html#_login). It checks the connection every 15 seconds and retries after five seconds on failure. Check **Device** or **Diagnostics** for registration errors. Polling continues independently. Without registration, the primary may cut power before this PC stops.
 
@@ -69,14 +69,13 @@ The monitor uses [SetSuspendState](https://learn.microsoft.com/en-us/windows/win
 
 ### Ordinary countdowns
 
-- Signed-in users can extend a current ordinary countdown once by 60 seconds or request an immediate poll to skip the remaining delay. A returning metric cannot shorten the extended deadline. A poll that starts after **Run now** must confirm the ordinary countdown still qualifies. An earlier reply can cancel the countdown or report an emergency. An accepted request consumes **Run now**. A failed attempt uses the 30-second retry interval while the same countdown still qualifies. Missing readings revoke the shortcut.
-- After a successful suspend, the next ordinary delay starts from fresh readings after the two-minute duplicate suppression window. A change in the [Windows wake timestamp](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-callntpowerinformation) confirms resume even if the helper times out. A stale countdown, missing data or a contact-loss timer cannot authorize either control.
-
 - On battery (`OB`), the first active trigger starts the delay. As long as every poll confirms at least one trigger, the countdown continues even when the trigger changes. Shutdown requires a fresh qualifying reading. Allow for polling, network delays and the time Windows needs to shut down.
 - The monitor remembers low charge and low runtime independently. Each expires after 60 seconds or `3 × (poll_seconds + 8)` seconds since its last confirmation, whichever is longer. A reading above its threshold clears that trigger immediately. Restored mains clears both.
 - If no trigger can be confirmed because a reading is missing, the dashboard shows **Awaiting UPS reading** while the timer is retained. A gap ends the shared countdown. Each returning trigger resumes from its own first qualifying reading. A new trigger starts its own delay even when it appears alongside a returning one. After a gap, a new trigger alone does not inherit another trigger’s extension. A valid `OB` still confirms contact. For unreliable metrics, consider a time-on-battery rule.
 - A failed poll reports `unknown`. It cannot trigger ordinary shutdown. Duplicate status, charge, runtime or load fields invalidate the sample. An extended gap without battery confirmation restarts the ordinary timers. Repeated gaps longer than the interval above can prevent ordinary shutdown.
 - The monitor logs and clears outage history if the gap between completed polls exceeds the same interval, except when resuming from a suspension the monitor requested. These intervals use a monotonic clock. Cached readings and shutdown requests must pass both wall-clock and monotonic age checks.
+- Signed-in users can extend a current ordinary countdown once by 60 seconds or request an immediate poll to skip the remaining delay. A returning metric cannot shorten the extended deadline. A poll that starts after **Run now** must confirm the ordinary countdown still qualifies. An earlier reply can cancel the countdown or report an emergency. An accepted request consumes **Run now**. A failed attempt uses the 30-second retry interval while the same countdown still qualifies. Missing readings revoke the shortcut, including during a before-shutdown hook. A stale countdown, missing data or a contact-loss timer cannot authorize either control.
+- After a successful suspend, the next ordinary delay starts from fresh readings after the two-minute duplicate suppression window. A change in the [Windows wake timestamp](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-callntpowerinformation) confirms resume even if the helper times out.
 
 ### Urgent requests and retries
 
@@ -116,4 +115,4 @@ Use an absolute executable path and separate arguments. Repeat an event for mult
 
 - The six [power states](README.md#read-ups-power-from-another-app) fire on the first sample and on transitions. `pending` fires when a countdown starts. **These hooks run even in dry run.**
 - Live power actions, including sleep and hibernation, use the existing hooks at `before_shutdown`, `shutdown` (dispatch) and `after_shutdown` (Windows accepted the request). Before hooks cannot have a delay. They share a two-second budget while polling continues. Other commands have 30 seconds. A shutdown may terminate them earlier.
-- Hook failures are logged. They cannot veto a shutdown. Only run trusted programs. Test with harmless scripts first.
+- Each retry runs the before and dispatch hooks again. Use commands that are safe to repeat. Hook failures are logged. They cannot veto a shutdown. Only run trusted programs. Test with harmless scripts first.

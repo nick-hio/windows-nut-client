@@ -467,19 +467,30 @@ async fn suspend_pc(action: PowerAction, _dir: &Path) -> CommandResult {
     }
     #[cfg(all(not(feature = "test-recorder"), windows))]
     {
-        let status = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        let output = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .args(["--suspend-helper", mode])
             .creation_flags(0x08000000)
             .kill_on_drop(true)
-            .status()
+            .output()
             .await
             .map_err(|e| e.to_string())?;
-        if status.success() {
+        if output.status.success() {
             Ok(())
         } else {
-            Err(format!(
-                "Windows rejected {mode}. Check power support and shutdown rights."
-            ))
+            let error = String::from_utf8_lossy(&output.stderr);
+            let detail = error
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim_start_matches("Error: ")
+                .trim();
+            if detail.is_empty() {
+                Err(format!(
+                    "Windows rejected {mode}. Check power support and shutdown rights."
+                ))
+            } else {
+                Err(format!("{mode}: {detail}"))
+            }
         }
     }
     #[cfg(all(not(feature = "test-recorder"), not(windows)))]
@@ -645,18 +656,14 @@ async fn execute(
     level: Urgency,
 ) -> CommandResult {
     hooks.fire(dir, Event::Shutdown);
-    let result = if level == Urgency::Suspend {
+    if level == Urgency::Suspend {
         suspend_pc(config.shutdown.action, dir).await
     } else {
         dispatch(config, dir, live, |reason| {
             run_command(&config.shutdown, dir, reason)
         })
         .await
-    };
-    if result.is_ok() {
-        hooks.fire(dir, Event::AfterShutdown);
     }
-    result
 }
 
 type CommandResult = Result<(), String>;
@@ -772,14 +779,8 @@ async fn attempt<F: Future<Output = CommandResult>>(
         timeout(COMMAND_TIMEOUT, command).await
     }
     .unwrap_or_else(|_| Err("command timed out".into()));
-    // A dispatched suspend must record its result and retry delay even
-    // if telemetry disappeared while Windows was processing it.
-    if level != Urgency::Suspend
-        && result.is_err()
-        && !live.lock().unwrap().still_qualifies(config, level)
-    {
-        return None;
-    }
+    // Once dispatched, retain the outcome and its retry delay even if a
+    // newer sample now qualifies for a different action.
     Some((level, result))
 }
 
@@ -894,9 +895,14 @@ impl Rule {
             && request.level != Urgency::Suspend
             && decision.action == Action::Shutdown;
         let running = in_flight.is_some() && !preempt;
-        // A failed poll during a before hook cannot retract a fresh
-        // confirmed request. A newer valid poll can, including calibration.
-        if !running || sample.power != Power::Unknown {
+        // Missing telemetry revokes ordinary authorization during a hook
+        // or reason retry. Only a fresh emergency survives a failed poll.
+        let keep_emergency = running
+            && sample.power == Power::Unknown
+            && state.qualifying.is_some_and(|r| {
+                r.level > Urgency::Normal && fresh(r.acquired, r.observed, config)
+            });
+        if !keep_emergency {
             state.qualifying = (decision.action == Action::Shutdown).then_some(request);
         }
         if running {
@@ -988,17 +994,20 @@ impl Rule {
         let result = if woke { Ok(()) } else { result };
         state.decision = Decision::action(match result {
             Ok(()) => {
-                self.sent = Some((level, Instant::now() + Duration::from_secs(120)));
+                state.hooks.fire(dir, Event::AfterShutdown);
+                if !woke {
+                    self.sent = Some((level, Instant::now() + Duration::from_secs(120)));
+                }
                 self.retry = None;
                 // Run now authorizes only the accepted request. A cancelled
                 // shutdown must qualify under the configured delay again.
                 self.control = None;
                 state.control = None;
-                if level == Urgency::Suspend {
+                if level == Urgency::Suspend && self.resume.is_some() {
+                    // If a poll already observed the wake, keep its loss
+                    // deadline and any missed polls since then.
                     self.since = None;
                     self.thresholds = Thresholds::default();
-                    // Give the network a full loss interval to reconnect on
-                    // wake without forgetting a confirmed outage.
                     self.last_battery = self.last_battery.map(|_| Instant::now());
                     self.missed_poll = false;
                 }

@@ -2069,3 +2069,139 @@ async fn a_late_helper_timeout_cannot_reuse_run_now_after_wake() {
         assert_eq!(state.shutdown_error.is_none(), confirmed);
     }
 }
+
+#[tokio::test]
+async fn failed_poll_during_before_hook_revokes_run_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.delay_seconds = 600;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.dry_run = false;
+    std::fs::write(
+        dir.path().join("hooks.yaml"),
+        format!(
+            "- event: before_shutdown\n  program: '{}'\n  args: ['--list']",
+            std::env::current_exe().unwrap().display()
+        ),
+    )
+    .unwrap();
+    let live = Mutex::new(Live {
+        hooks: Hooks::load(dir.path()).unwrap(),
+        ..Default::default()
+    });
+    let mut rule = Rule::default();
+    let poll = |rule: &mut Rule| {
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(Power::OnBattery),
+            SystemTime::now(),
+            None,
+        )
+    };
+    assert!(poll(&mut rule).is_none());
+    {
+        let mut state = live.lock().unwrap();
+        let id = state.controls(&config).unwrap().id;
+        assert!(state.choose(&config, id, Choice::Now));
+        state.begin_poll();
+    }
+    let request = poll(&mut rule).unwrap();
+    let invoke = attempt(&config, dir.path(), &live, request, |_| async {
+        panic!("Run now dispatched after connection loss");
+    });
+    let missing = async {
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            Err("offline".into()),
+            SystemTime::now(),
+            Some(request.level),
+        );
+    };
+    let (result, ()) = tokio::join!(biased;invoke,missing);
+    assert!(result.is_none());
+    assert!(poll(&mut rule).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_failure_backs_off_even_if_the_ups_now_qualifies_for_sleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    config.shutdown.action = PowerAction::Sleep;
+    let live = Mutex::new(Live::default());
+    let mut first = true;
+    let poll = || {
+        std::future::ready(sample(if std::mem::take(&mut first) {
+            Power::LowBattery
+        } else {
+            Power::OnBattery
+        }))
+    };
+    let sent = std::cell::RefCell::new(Vec::new());
+    let send = |level| {
+        sent.borrow_mut().push(level);
+        async {
+            sleep(Duration::from_millis(1500)).await;
+            Err("failed".into())
+        }
+    };
+    let worker = drive(&config, dir.path(), &live, poll, send);
+    tokio::pin!(worker);
+    let _ = timeout(Duration::from_secs(31), &mut worker).await;
+    assert_eq!(*sent.borrow(), [Urgency::LowBattery]);
+    assert!(live.lock().unwrap().shutdown_error.is_some());
+    let _ = timeout(Duration::from_secs(2), &mut worker).await;
+    assert_eq!(*sent.borrow(), [Urgency::LowBattery, Urgency::Suspend]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_suspend_result_does_not_restart_the_loss_interval_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.contact_loss_seconds = Some(30);
+    config.shutdown.action = PowerAction::Sleep;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let poll = |rule: &mut Rule, reading, running| {
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            reading,
+            SystemTime::now(),
+            running,
+        )
+    };
+    let request = poll(&mut rule, sample(Power::OnBattery), None).unwrap();
+    rule.resume = Some(Resume {
+        last_wake: Some(10),
+    });
+    rule.check_resume(Some(11), false, Instant::now());
+    for _ in 0..4 {
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(poll(&mut rule, Err("offline".into()), Some(request.level)).is_none());
+    }
+    rule.finish(
+        &config,
+        dir.path(),
+        &live,
+        request.level,
+        Err("command timed out".into()),
+    );
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert_eq!(
+        poll(&mut rule, Err("offline".into()), None).map(|r| r.level),
+        Some(Urgency::Normal)
+    );
+}

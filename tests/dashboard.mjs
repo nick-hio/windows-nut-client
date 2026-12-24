@@ -338,7 +338,10 @@ test("connection test uses the draft, ignores obsolete results and cancel restor
   await ui.settings.onclick();
   ui.host.value = "candidate";
   ui.port.value = "3494";
+  assert.equal(ui.secondary.disabled, true);
   ui.authenticate.checked = true;
+  ui.authenticate.onchange();
+  assert.equal(ui.secondary.disabled, false);
   let complete;
   app.replies.push(new Promise(resolve => { complete = resolve; }));
   const test = ui.test.onclick();
@@ -348,6 +351,11 @@ test("connection test uses the draft, ignores obsolete results and cancel restor
   complete({ connected: true });
   await test;
   assert.equal(ui.result.textContent, "");
+  ui.secondary.checked = true;
+  ui.authenticate.checked = false;
+  ui.authenticate.onchange();
+  assert.equal(ui.secondary.disabled, true);
+  assert.equal(ui.secondary.checked, false);
   ui.connectioncancel.onclick();
   assert.equal(ui.host.value, "saved");
   assert.equal(ui.authenticate.checked, false);

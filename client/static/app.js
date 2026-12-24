@@ -371,6 +371,11 @@ function fillRules(config) {
   }
 }
 
+$("authenticate").onchange = () => {
+  $("secondary").disabled = !$("authenticate").checked;
+  if ($("secondary").disabled) $("secondary").checked = false;
+};
+
 function fillPage(doc) {
   edit = doc;
   dirty = false;
@@ -381,6 +386,7 @@ function fillPage(doc) {
     $("poll_seconds").value = doc.config.poll_seconds;
     $("authenticate").checked = doc.config.nut.authenticate;
     $("secondary").checked = doc.config.nut.secondary ?? false;
+    $("authenticate").onchange();
     $("preview").replaceChildren();
     for (const [index, line] of doc.yaml.trimEnd().split("\n").entries()) {
       const row = document.createElement("span");
