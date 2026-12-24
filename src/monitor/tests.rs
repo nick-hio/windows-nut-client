@@ -1940,3 +1940,132 @@ async fn contact_loss_survives_early_success_or_late_timeout_on_resume() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_suspend_timeout_while_disconnected_still_backs_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.action = PowerAction::Sleep;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    config.shutdown.dry_run = false;
+    let live = Mutex::new(Live::default());
+    let start = Instant::now();
+    let poll = || {
+        std::future::ready(if (1..35).contains(&start.elapsed().as_secs()) {
+            Err("offline".into())
+        } else {
+            sample(Power::OnBattery)
+        })
+    };
+    let sent = std::cell::RefCell::new(Vec::new());
+    let send = |level| {
+        assert_eq!(level, Urgency::Suspend);
+        sent.borrow_mut().push(start.elapsed().as_secs());
+        std::future::pending()
+    };
+    let _ = timeout(
+        Duration::from_secs(65),
+        drive(&config, dir.path(), &live, poll, send),
+    )
+    .await;
+    let times = sent.into_inner();
+    assert_eq!(times.len(), 2);
+    assert!(times[1] >= 60, "retried too soon at {times:?}");
+    assert!(live.lock().unwrap().shutdown_error.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn extension_does_not_follow_an_unrelated_trigger_after_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = example();
+    for charge in [Some(90.), None] {
+        let mut rule = Rule::default();
+        let live = Mutex::new(Live::default());
+        for (index, (battery_percent, runtime_seconds)) in
+            [(Some(10.), None), (None, None), (charge, Some(90.))]
+                .into_iter()
+                .enumerate()
+        {
+            rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                Ok(Sample {
+                    power: Power::OnBattery,
+                    battery_percent,
+                    runtime_seconds,
+                    ..Default::default()
+                }),
+                SystemTime::now(),
+                None,
+            );
+            if index == 0 {
+                let mut state = live.lock().unwrap();
+                let id = state.controls(&config).unwrap().id;
+                assert!(state.choose(&config, id, Choice::Extend));
+            }
+            if index == 2 {
+                let state = live.lock().unwrap();
+                assert_eq!(state.decision(&config).remaining_seconds, Some(60.));
+                assert!(!state.controls(&config).unwrap().extended);
+            }
+            tokio::time::advance(Duration::from_secs(5)).await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_helper_timeout_cannot_reuse_run_now_after_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.action = PowerAction::Hibernate;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 600;
+    config.shutdown.dry_run = false;
+    for confirmed in [false, true] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let poll = |rule: &mut Rule| {
+            live.lock().unwrap().begin_poll();
+            rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                sample(Power::OnBattery),
+                SystemTime::now(),
+                None,
+            )
+        };
+        assert!(poll(&mut rule).is_none());
+        let id = live.lock().unwrap().controls(&config).unwrap().id;
+        assert!(live.lock().unwrap().choose(&config, id, Choice::Now));
+        let request = poll(&mut rule).unwrap();
+        tokio::time::advance(Duration::from_secs(600)).await;
+        if confirmed {
+            rule.resume = Some(Resume {
+                last_wake: Some(10),
+            });
+            rule.check_resume(Some(11), false, Instant::now());
+        }
+        rule.finish(
+            &config,
+            dir.path(),
+            &live,
+            request.level,
+            Err("command timed out".into()),
+        );
+        for _ in 0..=24 {
+            assert!(poll(&mut rule).is_none());
+            tokio::time::advance(Duration::from_secs(5)).await;
+        }
+        let state = live.lock().unwrap();
+        assert_eq!(
+            state.decision.remaining_seconds,
+            Some(if confirmed { 600. } else { 480. })
+        );
+        assert_ne!(state.controls(&config).unwrap().id, id);
+        assert_eq!(state.shutdown_error.is_none(), confirmed);
+    }
+}

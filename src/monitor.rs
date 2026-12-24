@@ -78,6 +78,7 @@ struct Request {
 struct Countdown {
     start: Instant,
     confirmed: Instant,
+    extended_from: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -99,12 +100,20 @@ impl Thresholds {
         }
     }
 
-    fn remember_extension(&mut self, control: Option<Control>) {
-        if self.waiting_action() == Action::Idle {
-            self.extended_from = None;
-        } else if let Some(c) = control.filter(|c| c.extended) {
-            self.extended_from.get_or_insert(c.start);
+    fn end_run(&mut self) {
+        // Only timers that contributed to this uninterrupted countdown
+        // may resume its extension. New triggers get their own delay.
+        if let Some(since) = self.continuous_since.take() {
+            for timer in [&mut self.charge, &mut self.runtime, &mut self.duration]
+                .into_iter()
+                .flatten()
+            {
+                if timer.confirmed >= since {
+                    timer.extended_from = self.extended_from;
+                }
+            }
         }
+        self.extended_from = None;
     }
 
     fn waiting_action(&self) -> Action {
@@ -144,8 +153,10 @@ impl Thresholds {
                     let active = timer.get_or_insert(Countdown {
                         start: now,
                         confirmed: now,
+                        extended_from: None,
                     });
                     active.confirmed = now;
+                    self.extended_from = self.extended_from.max(active.extended_from);
                     earliest = Some(earliest.map_or(active.start, |t| t.min(active.start)));
                 }
                 Some(false) => *timer = None,
@@ -156,7 +167,7 @@ impl Thresholds {
         // The shared delay applies only while every poll qualifies. A gap
         // ends this run, but a returning metric can resume its own timer.
         let Some(first) = earliest else {
-            self.continuous_since = None;
+            self.end_run();
             return None;
         };
         Some(first.min(*self.continuous_since.get_or_insert(now)))
@@ -236,6 +247,11 @@ impl Rule {
         if self.sent.is_some_and(|(_, until)| now >= until) {
             self.sent = None;
         }
+        if self.thresholds.continuous_since.is_some()
+            && let Some(control) = self.control.filter(|c| c.extended)
+        {
+            self.thresholds.extended_from.get_or_insert(control.start);
+        }
         let previous_miss = self.missed_poll;
         self.missed_poll = state.power == Power::Unknown;
         match state.power {
@@ -250,7 +266,7 @@ impl Rule {
             Power::Unknown => {
                 // Missing telemetry never satisfies an ordinary threshold. Only
                 // an explicit loss policy can act after a confirmed outage.
-                self.thresholds.continuous_since = None;
+                self.thresholds.end_run();
                 let Some((limit, last)) = rules.contact_loss_seconds.zip(self.last_battery) else {
                     return Decision::action(self.thresholds.waiting_action());
                 };
@@ -278,7 +294,6 @@ impl Rule {
             return Decision::action(Sent);
         }
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
-        self.thresholds.remember_extension(self.control);
         let pending = self.thresholds.update(rules, state, elapsed, now);
         if self
             .sent
@@ -757,15 +772,13 @@ async fn attempt<F: Future<Output = CommandResult>>(
         timeout(COMMAND_TIMEOUT, command).await
     }
     .unwrap_or_else(|_| Err("command timed out".into()));
-    if result.is_err() {
-        let state = live.lock().unwrap();
-        // A helper timeout during a polling gap may itself be the first
-        // result after wake. Let finish restart the contact-loss interval.
-        if !(state.still_qualifies(config, level)
-            || level == Urgency::Suspend && !state.fresh(config))
-        {
-            return None;
-        }
+    // A dispatched suspend must record its result and retry delay even
+    // if telemetry disappeared while Windows was processing it.
+    if level != Urgency::Suspend
+        && result.is_err()
+        && !live.lock().unwrap().still_qualifies(config, level)
+    {
+        return None;
     }
     Some((level, result))
 }
@@ -793,7 +806,7 @@ impl Rule {
         if self.last_battery.is_some() && (resumed || stale) {
             self.clear_timers();
             self.last_battery = Some(now);
-            if matches!(self.sent, Some((Urgency::Suspend, _))) {
+            if resumed || matches!(self.sent, Some((Urgency::Suspend, _))) {
                 self.sent = Some((Urgency::Suspend, now + Duration::from_secs(120)));
             }
         }
@@ -963,10 +976,16 @@ impl Rule {
         let mut state = live.lock().unwrap();
         if level == Urgency::Suspend {
             self.check_resume(wake_time(), !state.fresh(config), Instant::now());
+            // A wake may clear Run now before the next poll reads Live.
+            state.control = self.control;
             if result.is_err() {
                 self.resume = None;
             }
         }
+        // A changed Windows wake timestamp confirms a sleep even when
+        // the helper misses its deadline. A polling gap alone does not.
+        let woke = level == Urgency::Suspend && matches!(self.sent, Some((Urgency::Suspend, _)));
+        let result = if woke { Ok(()) } else { result };
         state.decision = Decision::action(match result {
             Ok(()) => {
                 self.sent = Some((level, Instant::now() + Duration::from_secs(120)));
@@ -993,7 +1012,9 @@ impl Rule {
                 state.shutdown_error = None;
                 log::record(
                     dir,
-                    if level == Urgency::Suspend {
+                    if woke {
+                        "Windows confirmed resume after suspend"
+                    } else if level == Urgency::Suspend {
                         "Suspend command succeeded"
                     } else {
                         "Shutdown command succeeded"

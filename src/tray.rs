@@ -40,7 +40,7 @@ impl Tray {
         // through calibration until the UPS confirms mains power.
         let outage = match sample.power {
             OnBattery | LowBattery | ForcedShutdown => true,
-            Calibrating if !mains_restored => previous.is_some_and(|p| p.outage),
+            Calibrating | Unknown if !mains_restored => previous.is_some_and(|p| p.outage),
             _ => false,
         };
         Self {
@@ -96,7 +96,7 @@ impl Tray {
                     return Some("UPS readings unavailable. Contact loss countdown started.");
                 }
                 Unknown => return Some("UPS readings unavailable. Check the connection."),
-                Online if last == Some(Unknown) => {
+                Online | Calibrating if self.mains_restored && last == Some(Unknown) => {
                     return Some("UPS connection restored. Power is online.");
                 }
                 _ => {}
@@ -194,6 +194,11 @@ fn tray_transitions() {
     let lost = Tray::new(&Sample::default(), Action::Idle, None);
     assert!(lost.alert(Some(falling)).is_some());
     assert!(lost.alert(Some(lost)).is_none());
+    let disconnected = Tray::new(&Sample::default(), Action::Idle, Some(falling));
+    assert_eq!(
+        restored.alert(Some(disconnected)),
+        Some("Mains power restored.")
+    );
 }
 
 #[test]
