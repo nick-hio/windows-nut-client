@@ -54,12 +54,19 @@ async fn session(n: &Nut, secrets: &Secrets, dir: &Path, live: &Mutex<Live>) -> 
         .map_err(|_| anyhow::anyhow!("Secondary heartbeat timed out"))??;
         // LOGIN already succeeded. A server can restrict NUMLOGINS or
         // reject it while the driver is offline and still be connected.
+        // Error codes can be followed by optional server details.
+        let code = reply
+            .strip_prefix("ERR ")
+            .and_then(|s| s.split_ascii_whitespace().next());
         if matches!(
-            reply.as_str(),
-            "ERR DATA-STALE"
-                | "ERR DRIVER-NOT-CONNECTED"
-                | "ERR UNKNOWN-COMMAND"
-                | "ERR ACCESS-DENIED"
+            code,
+            Some(
+                "DATA-STALE"
+                    | "DRIVER-NOT-CONNECTED"
+                    | "UNKNOWN-COMMAND"
+                    | "INVALID-ARGUMENT"
+                    | "ACCESS-DENIED"
+            )
         ) {
             continue;
         }
@@ -135,6 +142,8 @@ async fn reconnect_and_release() {
             Some("ERR DRIVER-NOT-CONNECTED\n"),
             Some("ERR UNKNOWN-COMMAND\n"),
             Some("ERR ACCESS-DENIED\n"),
+            Some("ERR ACCESS-DENIED policy\n"),
+            Some("ERR INVALID-ARGUMENT\n"),
             Some("NUMLOGINS ups 2\n"),
         ] {
             let mut socket = BufReader::new(listener.accept().await.unwrap().0);
@@ -175,7 +184,7 @@ async fn reconnect_and_release() {
         drop(tx);
     };
     tokio::time::pause();
-    timeout(Duration::from_secs(180), async {
+    timeout(Duration::from_secs(240), async {
         tokio::join!(run(&n, &secrets, dir.path(), &live, rx), test);
     })
     .await
