@@ -212,8 +212,11 @@ impl Control {
 }
 
 // Windows may report success on either side of the actual sleep.
+#[derive(Default)]
 struct Resume {
     last_wake: Option<u64>,
+    // A poll gap is provisional until Windows accepts the request.
+    paused_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -238,7 +241,13 @@ impl Rule {
         self.queued = None;
     }
 
-    fn evaluate(&mut self, rules: &Shutdown, state: &Sample, now: Instant) -> Decision {
+    fn evaluate_sample(
+        &mut self,
+        rules: &Shutdown,
+        state: &Sample,
+        now: Instant,
+        paused_at: Option<Instant>,
+    ) -> Decision {
         use Action::*;
         // Windows may accept a request and subsequently cancel it. Require
         // the current policy to qualify again before repeating the request.
@@ -271,6 +280,9 @@ impl Rule {
                 if self.sent.is_some_and(|(sent, _)| sent >= Urgency::Normal) {
                     return Decision::action(Sent);
                 }
+                // While the helper is pending, a pause can defer an old
+                // deadline but cannot restore expired outage history.
+                let last = paused_at.map_or(last, |pause| last.max(pause));
                 let left = limit as f64 - now.duration_since(last).as_secs_f64();
                 // One slow request can exceed a short configured limit.
                 if !previous_miss && left <= 0.0 {
@@ -773,6 +785,7 @@ async fn attempt<F: Future<Output = CommandResult>>(
         // A pause during a before hook is not a wake from our own suspend.
         state.resume = Some(Resume {
             last_wake: wake_time(),
+            paused_at: None,
         });
     }
     let command = send(level);
@@ -813,6 +826,7 @@ impl Rule {
         now: Instant,
         wake_time: impl FnOnce() -> Option<u64>,
     ) {
+        let stale = !state.fresh(config);
         let Some(watch) = &mut state.resume else {
             return;
         };
@@ -821,13 +835,16 @@ impl Rule {
             .zip(watch.last_wake)
             .is_some_and(|(new, old)| new != old);
         watch.last_wake = wake.or(watch.last_wake);
-        if self.last_battery.is_some() && (resumed || !state.fresh(config)) {
+        if resumed || (stale && matches!(self.sent, Some((Urgency::Suspend, _)))) {
             state.resume = None;
             self.clear_timers();
             self.last_battery = Some(now);
-            if resumed || matches!(self.sent, Some((Urgency::Suspend, _))) {
-                self.sent = Some((Urgency::Suspend, now + Duration::from_secs(120)));
-            }
+            self.sent = Some((Urgency::Suspend, now + Duration::from_secs(120)));
+        } else if stale {
+            // The helper can still reject this request. Let the normal
+            // continuity rules expire outage history and ordinary timers.
+            watch.paused_at = Some(now);
+            self.missed_poll = false;
         }
     }
 
@@ -882,7 +899,8 @@ impl Rule {
         if sample.mains_restored() {
             state.shutdown_error = None;
         }
-        let mut decision = self.evaluate(&config.shutdown, &sample, now);
+        let paused_at = state.resume.as_ref().and_then(|watch| watch.paused_at);
+        let mut decision = self.evaluate_sample(&config.shutdown, &sample, now, paused_at);
         if self.sent.is_none()
             && let Some(tx) = &state.release
         {
@@ -940,7 +958,7 @@ impl Rule {
             Some(request.level)
         };
         if launch
-            || self.last_battery.is_none()
+            || matches!(sample.power, Power::Online | Power::Calibrating)
             || (!running && !matches!(self.sent, Some((Urgency::Suspend, _))))
         {
             state.resume = None;
@@ -1023,10 +1041,16 @@ impl Rule {
                     // after wake but before the helper reported success.
                     self.since = None;
                     self.thresholds = Thresholds::default();
-                    if state.resume.is_some() {
-                        // Keep any loss deadline already started on wake.
-                        self.last_battery = self.last_battery.map(|_| Instant::now());
-                        self.missed_poll = false;
+                    if let Some(watch) = &state.resume {
+                        if let Some(pause) = watch.paused_at {
+                            // An accepted request explains the gap. Preserve
+                            // newer battery readings and post-gap failures.
+                            self.last_battery = self.last_battery.max(Some(pause));
+                            state.resume = None;
+                        } else {
+                            self.last_battery = Some(Instant::now());
+                            self.missed_poll = false;
+                        }
                     }
                 }
                 // A suspend helper can finish on wake. The PC still needs

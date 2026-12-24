@@ -8,6 +8,10 @@ fn example() -> Config {
 // Single-step the same evaluation, dispatch guard and completion paths
 // used by drive. Only the supplied mock can execute.
 impl Rule {
+    fn evaluate(&mut self, rules: &Shutdown, state: &Sample, now: Instant) -> Decision {
+        self.evaluate_sample(rules, state, now, None)
+    }
+
     async fn apply<F: Future<Output = CommandResult>>(
         &mut self,
         config: &Config,
@@ -1890,6 +1894,7 @@ fn short_wake_separates_failures_but_a_stalled_suspend_does_not() {
             observed: Some(start),
             resume: Some(Resume {
                 last_wake: Some(10),
+                paused_at: None,
             }),
             ..Default::default()
         };
@@ -1919,7 +1924,7 @@ async fn contact_loss_survives_early_success_or_late_timeout_on_resume() {
     config.shutdown.on_battery_seconds = Some(0);
     config.shutdown.delay_seconds = 0;
     config.shutdown.dry_run = false;
-    for early in [false, true] {
+    for (early, woke) in [(true, false), (false, true), (false, false)] {
         let live = Mutex::new(Live::default());
         let mut rule = Rule::default();
         let poll = |rule: &mut Rule, reading| {
@@ -1940,9 +1945,14 @@ async fn contact_loss_survives_early_success_or_late_timeout_on_resume() {
                 _ = tokio::time::advance(Duration::from_secs(600)) => {}
             }
         }
-        if let Some((level, result)) = command.await {
-            rule.finish(&config, dir.path(), &live, level, result);
+        let (level, result) = command.await.unwrap();
+        assert_eq!(result.is_ok(), early);
+        if woke {
+            let mut state = live.lock().unwrap();
+            state.resume.as_mut().unwrap().last_wake = Some(10);
+            rule.check_resume(&mut state, &config, Instant::now(), || Some(11));
         }
+        rule.finish(&config, dir.path(), &live, level, result);
         if early {
             tokio::time::advance(Duration::from_secs(600)).await;
         }
@@ -1952,8 +1962,8 @@ async fn contact_loss_survives_early_success_or_late_timeout_on_resume() {
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(
             poll(&mut rule, Err("offline".into())).map(|r| r.level),
-            Some(Urgency::Normal),
-            "early={early}"
+            (early || woke).then_some(Urgency::Normal),
+            "early={early}, woke={woke}"
         );
     }
 }
@@ -2061,6 +2071,7 @@ async fn a_late_helper_timeout_cannot_reuse_run_now_after_wake() {
         let request = poll(&mut rule).unwrap();
         live.lock().unwrap().resume = Some(Resume {
             last_wake: confirmed.then_some(10),
+            paused_at: None,
         });
         tokio::time::advance(Duration::from_secs(600)).await;
         if confirmed {
@@ -2206,6 +2217,7 @@ async fn late_suspend_result_does_not_restart_the_loss_interval_twice() {
         let mut state = live.lock().unwrap();
         state.resume = Some(Resume {
             last_wake: Some(10),
+            paused_at: None,
         });
         rule.check_resume(&mut state, &config, Instant::now(), || Some(11));
     }
@@ -2338,7 +2350,7 @@ async fn poll_before_suspend_success_does_not_start_the_next_countdown() {
     let request = poll(&mut rule, None).unwrap();
     // No wake timestamp. A fresh battery poll wins the race with a
     // successful helper after the cached telemetry has expired.
-    live.lock().unwrap().resume = Some(Resume { last_wake: None });
+    live.lock().unwrap().resume = Some(Resume::default());
     tokio::time::advance(Duration::from_secs(600)).await;
     assert!(poll(&mut rule, Some(request.level)).is_none());
     rule.finish(&config, dir.path(), &live, request.level, Ok(()));
@@ -2349,4 +2361,86 @@ async fn poll_before_suspend_success_does_not_start_the_next_countdown() {
     let state = live.lock().unwrap();
     assert_eq!(state.decision.remaining_seconds, Some(60.));
     assert!(state.controls(&config).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_suspend_does_not_restore_an_outage_after_a_long_poll_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.action = PowerAction::Sleep;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    config.shutdown.contact_loss_seconds = Some(30);
+    for poll_first in [false, true] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let poll = |rule: &mut Rule, reading, running| {
+            rule.observe(
+                &config,
+                dir.path(),
+                &live,
+                reading,
+                SystemTime::now(),
+                running,
+            )
+        };
+        let request = poll(&mut rule, sample(Power::OnBattery), None).unwrap();
+        let outcome = attempt(&config, dir.path(), &live, request, |_| async {
+            Err("rejected".into())
+        })
+        .await
+        .unwrap();
+        tokio::time::advance(Duration::from_secs(65)).await;
+        if poll_first {
+            assert!(poll(&mut rule, Err("offline".into()), Some(request.level)).is_none());
+        }
+        rule.finish(&config, dir.path(), &live, outcome.0, outcome.1);
+        for _ in 0..=31 {
+            assert!(poll(&mut rule, Err("offline".into()), None).is_none());
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        assert!(rule.last_battery.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_suspend_after_a_short_pause_keeps_the_run_now_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.action = PowerAction::Hibernate;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 600;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let poll = |rule: &mut Rule| {
+        live.lock().unwrap().begin_poll();
+        rule.observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(Power::OnBattery),
+            SystemTime::now(),
+            None,
+        )
+    };
+    assert!(poll(&mut rule).is_none());
+    let id = live.lock().unwrap().controls(&config).unwrap().id;
+    assert!(live.lock().unwrap().choose(&config, id, Choice::Now));
+    let request = poll(&mut rule).unwrap();
+    let (level, result) = attempt(&config, dir.path(), &live, request, |_| async {
+        sleep(Duration::from_secs(10)).await;
+        Err("rejected".into())
+    })
+    .await
+    .unwrap();
+    rule.finish(&config, dir.path(), &live, level, result);
+    for _ in 0..30 {
+        assert!(poll(&mut rule).is_none());
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    assert_eq!(poll(&mut rule).map(|r| r.level), Some(Urgency::Suspend));
 }

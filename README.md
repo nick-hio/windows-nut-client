@@ -116,7 +116,7 @@ Change the time zone on **Overview**, or preview it in **Preferences** and selec
 
 The monitor validates each configuration save and backs up the previous file as `config.yaml.bak`. Saving connection settings, rules or app preferences through the forms removes YAML comments. Use **Edit YAML** to keep comments.
 
-Changing the NUT connection, poll interval or shutdown rules resets shutdown timers. Changes to update, history and power API preferences take effect immediately and preserve timers. Restart the monitor after editing files directly.
+Changing the NUT connection, poll interval or shutdown rules resets shutdown timers. Changes to update, history, tray notification and power API preferences take effect immediately and preserve timers. Restart the monitor after editing files directly.
 
 ## Read UPS power from another app
 

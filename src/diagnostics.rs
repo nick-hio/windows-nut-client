@@ -76,7 +76,7 @@ fn report(config: &Config, live: &Live) -> Value {
         "runtime_seconds":sample.runtime_seconds, "load_percent":sample.load_percent,
         "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,
         "poll_seconds":config.poll_seconds, "secondary":config.nut.secondary,
-        "registered":live.registration=="Registered",
+        "registered":live.registration==crate::secondary::REGISTERED,
         "dry_run":config.shutdown.dry_run, "ordinary_action":config.shutdown.action,
         "decision":live.decision(config), "read_error":live.error.is_some(),
         "action_error":live.shutdown_error.is_some(),
@@ -134,4 +134,6 @@ fn bounded_log_and_allowlisted_report() {
     live.registration = "sensitive login".into();
     let data = report(&config, &live).to_string();
     assert!(!data.contains("sensitive") && !data.contains(&config.nut.host));
+    live.registration = crate::secondary::REGISTERED.into();
+    assert_eq!(report(&config, &live)["registered"], true);
 }

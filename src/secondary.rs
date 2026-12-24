@@ -25,6 +25,7 @@ impl Drop for Login {
     }
 }
 
+pub const REGISTERED: &str = "Registered";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 async fn session(n: &Nut, secrets: &Secrets, dir: &Path, live: &Mutex<Live>) -> Result<()> {
@@ -38,7 +39,7 @@ async fn session(n: &Nut, secrets: &Secrets, dir: &Path, live: &Mutex<Live>) -> 
     })
     .await
     .map_err(|_| anyhow::anyhow!("Secondary login timed out"))??;
-    status(dir, live, "Registered");
+    status(dir, live, REGISTERED);
     let count = format!("NUMLOGINS {}", n.ups);
     loop {
         tokio::select! {

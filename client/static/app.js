@@ -759,7 +759,7 @@ function renderVariables(data) {
     if (cell.textContent !== value) cell.textContent = value;
   });
 }
-$("variableFilter").oninput = () => renderVariables(lastStatus);
+$("variableFilter").oninput = () => { if (lastStatus) renderVariables(lastStatus); };
 
 let diagnostics, diagnosticRequest = 0, diagnosticSource;
 function clearDiagnostics() {
@@ -791,6 +791,7 @@ function filterLog() {
 }
 async function loadDiagnostics() {
   clearDiagnostics();
+  if (!lastStatus) return;
   showHealth(lastStatus);
   const request = diagnosticRequest;
   $("diagnosticStatus").textContent = "Reading diagnostics…";

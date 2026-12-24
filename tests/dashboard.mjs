@@ -611,3 +611,12 @@ test("Device refresh preserves unchanged serial text and updates a changed readi
   await app.poll();
   assert.equal(app.ui.identity.children[6].lastElementChild.textContent, "Registered");
 });
+
+test("Device ignores late filter input after a disconnect", async () => {
+  const app = dashboard();
+  await app.login();
+  await app.ui.deviceNav.onclick();
+  await app.poll();
+  assert.doesNotThrow(() => app.ui.variableFilter.oninput());
+  await app.ui.refreshDiagnostics.onclick();
+});
