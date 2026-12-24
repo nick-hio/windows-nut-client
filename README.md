@@ -1,6 +1,6 @@
 # Windows NUT Client
 
-Monitor a UPS through a Network UPS Tools (NUT) server. Each Windows PC can use its own shutdown rules, even when several PCs share one UPS. The client can shut down only the PC running it.
+Monitor a UPS through a Network UPS Tools (NUT) server. Each Windows PC can use its own shutdown rules, even when several PCs share one UPS. Each client controls only its own PC.
 
 ![Overview with simulated UPS readings, a 12-minute outage and power restored](docs/overview.png)
 
@@ -28,6 +28,7 @@ The installer copies the executable to a new `%ProgramFiles%\WindowsNUTClient` f
 
 Open `wnc.exe` and select **Open dashboard**. You can also move the executable to a private, writable folder before launch.
 
+- The tray battery shows charge and power state. Hover for status and runtime. A gray cross means readings are unavailable. Turn off Windows alerts in **Preferences** under **Tray notifications**. Windows notification settings can suppress alerts.
 - Closing the app window keeps monitoring active by default. Click the app icon in the notification area to reopen it.
 - To stop monitoring, right-click the icon and choose **Exit**. Check **Show hidden icons** if needed.
 
@@ -41,12 +42,23 @@ If NUT requires a login, add `NUT_USERNAME` and `NUT_PASSWORD` to `.env` and res
 
 1. Open the [local dashboard](http://127.0.0.1:8080/). Use your chosen port if you changed it.
 2. Paste the value after `WNC_ADMIN_TOKEN=` into **Setup token**. Create a password of 12 to 256 characters. Select **Open dashboard**.
-3. Open **Configuration**. Enter the **NUT server** address and **UPS name**.
+3. Open **Configuration**. Enter the **NUT server** address.
 4. Check the port (default `3493`) and poll interval (default 5 seconds). Turn on **Authentication** if required.
-5. Select **Test connection**. This reads the UPS once with the proposed settings. It leaves the saved configuration and running monitor unchanged.
-6. After **Connection successful**, select **Save changes**. Check the readings on **Overview**.
+5. Select **Discover** and choose a UPS, or type the **UPS name**. Discovery uses the connection fields on screen. It does not scan the network.
+6. Select **Test connection**. This reads the UPS once with the proposed settings. It leaves the saved configuration and running monitor unchanged.
+7. After **Connection successful**, select **Save changes**. Check the readings on **Overview**.
+
+For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#secondary-registration). **Test connection** checks read access only. Check **Device** for the actual registration status.
 
 ![Configuration showing a successful connection test and the saved YAML for a simulated UPS](docs/configuration.png)
+
+### Inspect the UPS
+
+Open **Device** for identification, electrical readings and status flags. Missing readings show a dash. When measured watts are unavailable, the client can display an estimate using nominal watts and load. Estimates never trigger a power action.
+
+Filter **Variables** by name or value. Select a name to request its description. The list follows the latest valid poll. Driver parameters and common credential fields are omitted. A partial list means the 256 KiB display limit was reached.
+
+Open **Diagnostics** to see current errors, NUT server and protocol versions when available, and the latest 250 entries from the last 64 KiB of `monitor.log`. Select **Refresh** to update the log, versions and export snapshot. Logs and variables may identify your system. **Export redacted JSON** downloads only version, time, status, numeric readings, counts and monitoring flags. It excludes raw logs, server replies, device names, addresses and credentials.
 
 ### Recover a lost password
 
@@ -57,6 +69,10 @@ The setup token can administer the API until you set a password. After setup, WN
 ## Set shutdown rules
 
 Select **Edit rules** under **This PC**. Choose a shutdown reason from the codes Windows reports, or keep the system default. See [power event commands](CONFIGURATION.md#power-event-commands) for local scripts. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
+
+Choose **Shut down**, **Hibernate** or **Sleep** for ordinary battery rules. Windows must support the chosen action. Monitoring pauses while the PC is suspended. Sleep still consumes power and can lose unsaved work if the UPS runs out. Low battery, forced shutdown and configured contact loss always request shutdown while the monitor is running.
+
+During an ordinary countdown, **Add 60 seconds** extends it once. **Run now** skips the remaining delay if the UPS still qualifies on the next check. Restored mains cancels a pending request. Both controls respect dry run.
 
 With the initial settings, either threshold starts a 60-second delay while the UPS runs on battery.
 

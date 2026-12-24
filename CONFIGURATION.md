@@ -24,6 +24,8 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 | `nut.port` | `3493` | TCP port, 1–65535 |
 | `nut.ups` | Required | UPS identifier on the server, 1–100 letters, digits, dots, underscores or hyphens |
 | `nut.authenticate` | `false` | Send `NUT_USERNAME` and `NUT_PASSWORD` before reading variables |
+| `nut.secondary` | `false` | Register with NUT in live mode. Requires authentication. |
+| `notifications` | `true` | Request Windows tray notifications for power changes, connection loss, recovery and pending actions in desktop mode. |
 | `poll_seconds` | `5` | Seconds between a completed NUT read and the next poll, 1–60 |
 | `keep_running_on_close` | `true` | Hide the Windows app window in the taskbar tray on close. Set to `false` to stop the monitor on close. Applies only to direct desktop launches. |
 | `power_api_enabled` | `true` | Allow reachable clients to read `/api/power` without a token. When disabled, reads return HTTP 404. |
@@ -37,12 +39,21 @@ The five-second poll timeout includes DNS, connection attempts and reading the r
 
 The client reads [NUT variables](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html) over plain TCP. Restrict this traffic to a trusted network or tunnel. Authentication does not encrypt it. Use a read-only account where needed. Protect dashboard access like access to the configuration files. An administrator can redirect the server connection and enable shutdown.
 
+### Secondary registration
+
+Leave `nut.secondary` off for read-only monitoring. To join coordinated shutdowns, give the account `upsmon secondary` permission on the NUT server. Set `nut.authenticate` and `nut.secondary` to `true`. Verify the installation before enabling live actions. Dry run, discovery and connection tests never register.
+
+In live mode WNC opens a separate [NUT LOGIN session](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html#_login). It checks the connection every 15 seconds and retries after five seconds on failure. Check **Device** or **Diagnostics** for registration errors. Polling continues independently. Without registration, the primary may cut power before this PC stops.
+
+A failed command keeps the login. After Windows accepts a request, WNC releases the login and retries registration on mains recovery or when duplicate suppression expires. A normal exit or configuration restart also closes the connection. The primary can time out. A disconnect does not prove Windows finished shutting down. Allow time for a poll, hooks and Windows shutdown. Prefer shutdown for coordinated installations because a suspended PC cannot process a later FSD.
+
 ## Local shutdown
 
 Set these properties under `shutdown`. Use [config.example.yaml](config.example.yaml) as a starting point.
 
 | Property | Default | Meaning |
 | --- | --- | --- |
+| `action` | `shutdown` | Ordinary battery action. Choose `shutdown`, `hibernate` or `sleep`. |
 | `dry_run` | `true` | Report the shutdown decision without sending a shutdown command |
 | `reason` | `null` | Optional quoted `shutdown.exe /d` code from this machine’s `shutdown.exe /?` list. For example, `"6:12"` for a power environment failure if available. |
 | `force` | `false` | Force applications to close during shutdown. Unsaved work can be lost. |
@@ -54,7 +65,11 @@ Set these properties under `shutdown`. Use [config.example.yaml](config.example.
 
 The ordinary thresholds and delay accept integer seconds from 0 to 604800. A null threshold disables that trigger. The example explicitly sets 25% and 300 seconds.
 
+The monitor uses [SetSuspendState](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-setsuspendstate) for sleep and hibernation. It needs shutdown rights and Windows support for that power state. A rejected action is logged and retried. Wake events stay enabled. Monitoring pauses during suspension. Sleep draws power and can lose work if power fails. Shutdown reasons and forced app closure apply only to shutdown. Emergency and contact-loss requests still use shutdown.
+
 ### Ordinary countdowns
+
+- Signed-in users can extend a current ordinary countdown once by 60 seconds or request an immediate poll to skip the remaining delay. The active trigger must still qualify. A stale countdown, missing data or a contact-loss timer cannot authorize either control.
 
 - On battery (`OB`), the first active trigger starts the delay. As long as every poll confirms at least one trigger, the countdown continues even when the trigger changes. Shutdown requires a fresh qualifying reading. Allow for polling, network delays and the time Windows needs to shut down.
 - The monitor remembers low charge and low runtime independently. Each expires after 60 seconds or `3 × (poll_seconds + 8)` seconds since its last confirmation, whichever is longer. A reading above its threshold clears that trigger immediately. Restored mains clears both.
@@ -78,7 +93,7 @@ If the server or switch may shut down before the PC, consider `contact_loss_seco
 
 - After confirmed battery power, low battery or forced shutdown, a failed poll checks the time since that last confirmation. The dashboard labels this countdown **Contact loss**. When both requirements are met, the PC requests shutdown without another delay. Failed polls include missing, stale and invalid replies. When enabled, the power API continues to report `unknown`.
 - Startup, restored mains power, calibration, a gap between completed poll attempts longer than the continuity limit above, and a monitoring restart clear the outage history. A lost connection alone after an online reading cannot cause shutdown. A valid battery reading starts the loss interval over.
-- A network failure can mask restored mains power. With this option enabled the PC may still shut down. This client polls NUT without registering as a secondary. The primary does not wait for it. A short `FSD` signal may fall between polls. Allow time for polling and shutdown before the primary cuts power. Use a stable server address and keep the network powered. If the PC never observes the outage it cannot infer one.
+- A network failure can mask restored mains power. With this option enabled the PC may still shut down. By default, the primary does not wait for WNC. See [secondary registration](#secondary-registration). A short `FSD` signal may fall between polls. Allow time for polling and shutdown before the primary cuts power. Use a stable server address and keep the network powered. If the PC never observes the outage it cannot infer one.
 
 ## Power event commands
 
@@ -99,5 +114,5 @@ Create `hooks.yaml` beside the configuration. Protect it and the scripts with th
 Use an absolute executable path and separate arguments. Repeat an event for multiple commands. Configure up to 64 entries. WNC allows 64 running or delayed commands in total. It logs and skips excess commands without blocking monitoring. No shell expansion is applied. Set `after_seconds` from 0 to 3600 to delay a command after detection. Delayed commands run even if the state changes again. Restarting cancels pending work.
 
 - The six [power states](README.md#read-ups-power-from-another-app) fire on the first sample and on transitions. `pending` fires when a countdown starts. **These hooks run even in dry run.**
-- Live shutdown hooks run at `before_shutdown`, `shutdown` (dispatch) and `after_shutdown` (Windows accepted the request). Before hooks cannot have a delay. They share a two-second budget while polling continues. Other commands have 30 seconds. A shutdown may terminate them earlier.
+- Live power actions, including sleep and hibernation, use the existing hooks at `before_shutdown`, `shutdown` (dispatch) and `after_shutdown` (Windows accepted the request). Before hooks cannot have a delay. They share a two-second budget while polling continues. Other commands have 30 seconds. A shutdown may terminate them earlier.
 - Hook failures are logged. They cannot veto a shutdown. Only run trusted programs. Test with harmless scripts first.
