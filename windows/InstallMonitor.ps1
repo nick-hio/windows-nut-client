@@ -3,6 +3,7 @@
 param(
     [string]$Binary,
     [ValidateRange(0, 65535)][int]$Port = 8080,
+    [ValidateRange(0, 65535)][int]$PreferredPort,
     [string]$FromConfig,
     [string]$ConfigHash,
     [int]$DesktopProcess,
@@ -34,6 +35,26 @@ if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "Missing executabl
 $Binary = (Resolve-Path -LiteralPath $Binary).ProviderPath
 if ($FromConfig) { $FromConfig = (Resolve-Path -LiteralPath $FromConfig).ProviderPath }
 
+$fixedPort = $PSBoundParameters.ContainsKey('Port')
+$lines = @()
+if ($FromConfig) {
+    $folders = @((Split-Path -Parent $Binary), (Split-Path -Parent $FromConfig)) | Select-Object -Unique
+    $lines = @(foreach ($folder in $folders) {
+        $file = Join-Path $folder '.env'
+        if (Test-Path -LiteralPath $file) {
+            [IO.File]::ReadAllLines($file) | Where-Object { $_ -match '^\s*(WNC_HOST|WNC_PORT|NUT_USERNAME|NUT_PASSWORD)\s*=' }
+        }
+    })
+    # Desktop passes its original preference, even if it had to fall back.
+    # Manual migration uses the source .env unless -Port pins an override.
+    if ($ReadyEvent -or $fixedPort) {
+        $lines = @($lines | Where-Object { $_ -notmatch '^\s*WNC_PORT\s*=' })
+    }
+    if ($PSBoundParameters.ContainsKey('PreferredPort')) {
+        $lines += "WNC_PORT=$PreferredPort"
+    }
+}
+
 function Copy-MonitorSettings {
     # Never install desktop hooks as SYSTEM, or carry over the password seed.
     $yaml = Join-Path $dir 'config.yaml'
@@ -46,16 +67,10 @@ function Copy-MonitorSettings {
         throw 'Both legacy and current password files exist. Resolve dashboard access before switching.'
     }
     Copy-Item -LiteralPath "$FromConfig.$suffix" -Destination (Join-Path $dir "config.yaml.$suffix") -Force
-    $folders = @((Split-Path -Parent $Binary), (Split-Path -Parent $FromConfig)) | Select-Object -Unique
-    $lines = foreach ($folder in $folders) {
-        $file = Join-Path $folder '.env'
-        if (Test-Path -LiteralPath $file) {
-            [IO.File]::ReadAllLines($file) | Where-Object { $_ -match '^\s*(WNC_HOST|NUT_USERNAME|NUT_PASSWORD)\s*=' }
-        }
-    }
     [IO.File]::WriteAllLines((Join-Path $dir '.env'), [string[]]@($lines))
     # Validate without personal environment overrides, as the service will run.
     $check = [Diagnostics.ProcessStartInfo]::new($exe, '--check')
+    if ($fixedPort) { $check.Arguments += " --port $Port" }
     if ($ReadyEvent) { $check.Arguments += ' --check-service' }
     $check.UseShellExecute = $false
     foreach ($key in 'NUT_USERNAME','NUT_PASSWORD','WNC_ADMIN_TOKEN','WNC_HOST','WNC_PORT') {
@@ -72,24 +87,23 @@ if ($ReadyEvent) {
     if ($desktop.Path -ne $Binary -or !$FromConfig) { throw 'Desktop monitor changed. Try again.' }
     $ready = [Threading.EventWaitHandle]::OpenExisting($ReadyEvent, [Security.AccessControl.EventWaitHandleRights]'Modify, Synchronize')
 }
-if (!$PSBoundParameters.ContainsKey('Port') -and $env:WNC_PORT) {
-    $Port = [int]$env:WNC_PORT
-}
-$probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
-try {
-    if (!$ReadyEvent -and ($PSBoundParameters.ContainsKey('Port') -or !$env:WNC_PORT)) {
+$canFallBack = [Environment]::GetEnvironmentVariable('WNC_PORT', 'Machine') -or ($lines -match '^\s*WNC_PORT\s*=.+')
+if (!$ReadyEvent -and ($fixedPort -or !$canFallBack)) {
+    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
+    try {
         $probe.ExclusiveAddressUse = $true
         $probe.Start()
+    } catch {
+        throw "Cannot bind 127.0.0.1:$Port. Select another -Port."
+    } finally {
+        $probe.Stop()
     }
-} catch {
-    throw "Cannot bind 127.0.0.1:$Port. Select another -Port."
-} finally {
-    $probe.Stop()
 }
 
 # Use a fresh folder under Program Files. Protect it before writing any monitor files.
 New-Item -ItemType Directory -Path $dir | Out-Null
 $service = $null
+$registered = $false
 $started = $false
 try {
     & "$env:SystemRoot\System32\icacls.exe" $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
@@ -111,13 +125,16 @@ try {
         & $exe --seed-service (Split-Path -Parent $Binary)
         if ($LASTEXITCODE) { throw 'Cannot initialize dashboard access' }
     }
-    if (!$PSBoundParameters.ContainsKey('Port')) {
+    if (!$fixedPort) {
         $serviceArgs = '--service'
     } else {
         $serviceArgs = "--service --port $Port"
     }
     # A reboot mid-handoff must never activate the preliminary snapshot.
-    $service = New-Service -Name $name -BinaryPathName ('"{0}" {1}' -f $exe,$serviceArgs) -StartupType Manual
+    New-Service -Name $name -BinaryPathName ('"{0}" {1}' -f $exe,$serviceArgs) -StartupType Manual | Out-Null
+    $registered = $true
+    # Windows PowerShell 5.1 disposes the controller returned by New-Service.
+    $service = [System.ServiceProcess.ServiceController]::new($name)
     & "$env:SystemRoot\System32\sc.exe" failure $name reset= 86400 actions= restart/5000/restart/15000/restart/60000
     if ($LASTEXITCODE) { throw 'Cannot configure service recovery' }
     & "$env:SystemRoot\System32\sc.exe" failureflag $name 1
@@ -157,17 +174,18 @@ try {
             return
         }
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Dashboard unavailable on port $Port. Check monitor.log and system environment variables."
+    throw "Dashboard unavailable. Check monitor.log and system environment variables."
 } catch {
     # A port conflict must not tear down the only running UPS monitor.
     if ($started) { throw }
-    if ($service) {
+    if ($registered) {
         Stop-Service -Name $name -ErrorAction Continue
         & "$env:SystemRoot\System32\sc.exe" delete $name
     }
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue
     throw
 } finally {
+    if ($service) { $service.Dispose() }
     if ($authLock) { $authLock.Dispose() }
     if ($yamlLock) { $yamlLock.Dispose() }
     if ($ready) { $ready.Dispose() }

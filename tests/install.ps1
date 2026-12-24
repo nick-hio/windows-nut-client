@@ -67,6 +67,7 @@ try {
     $oldId = $desktop.Id
     $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
     $arguments = $arguments.Replace("--install-service $oldId ", "--install-service $($desktop.Id) ")
+    $arguments = $arguments.Replace("--port $port ", "--preferred-port $port ")
     $installer = Start-WncProcess $arguments
     if (!$event.WaitOne(60000)) { throw 'Installer did not retry the handoff' }
     foreach ($file in $config,"$config.auth.sqlite3") {
@@ -88,6 +89,7 @@ $dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 try {
     $service = Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'"
     if ($service.State -ne 'Running' -or $service.StartMode -ne 'Auto' -or $service.StartName -ne 'LocalSystem') { throw 'Unexpected service state' }
+    if ($service.PathName -match '--port' -or (Get-Content -LiteralPath "$dir/.env") -notcontains "WNC_PORT=$port") { throw 'Port preference was lost or pinned' }
     $duplicate = Start-WncProcess ('--no-window --config "{0}" --port 0' -f $config)
     if (!$duplicate.WaitForExit(5000)) { $duplicate.Kill(); throw 'Desktop started alongside the service' }
     if ($duplicate.ExitCode -ne 1) { throw 'Desktop did not reject a second monitor' }
@@ -95,6 +97,20 @@ try {
     if ($LASTEXITCODE) { throw 'Service blocked offline validation' }
     $key = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WindowsNUTMonitor'
     if (!$key.FailureActionsOnNonCrashFailures) { throw 'No startup failure recovery' }
+    # A busy preferred port should fall back for this launch only.
+    Stop-Service WindowsNUTMonitor
+    $busy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+    try {
+        $busy.Start()
+        Start-Service WindowsNUTMonitor
+        $instance = Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'"
+        for ($i=0; $i -lt 20; $i++) {
+            $fallback = Get-NetTCPConnection -OwningProcess $instance.ProcessId -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($fallback) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (!$fallback -or $fallback.LocalPort -eq $port) { throw 'Service did not select a free port' }
+    } finally { $busy.Stop() }
     Restart-Service WindowsNUTMonitor
     $tokenFile = Join-Path $dir 'config.yaml.auth.sqlite3'
     for ($i=0; $i -lt 30 -and !(Test-Path $tokenFile); $i++) { Start-Sleep 1 }

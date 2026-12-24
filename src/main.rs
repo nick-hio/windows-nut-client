@@ -49,11 +49,19 @@ struct Args {
     #[arg(long, hide=true, exclusive=true, value_parser=["sleep","hibernate"])]
     suspend_helper: Option<String>,
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    #[arg(long, hide = true, requires_all = ["config", "port", "ready_event", "config_hash"])]
+    #[arg(long, hide = true, requires_all = ["config", "ready_event", "config_hash"])]
     install_service: Option<u32>,
     #[cfg(all(windows, not(feature = "test-recorder")))]
     #[arg(long, hide = true, requires = "install_service")]
     config_hash: Option<String>,
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    #[arg(
+        long,
+        hide = true,
+        requires = "install_service",
+        conflicts_with = "port"
+    )]
+    preferred_port: Option<u16>,
     #[cfg(windows)]
     #[arg(long, hide = true, exclusive = true)]
     seed_service: Option<PathBuf>,
@@ -667,13 +675,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     }
     .parse()
     .context("Invalid WNC_HOST")?;
-    let configured = secrets.get("WNC_PORT");
-    let fallback = args.port.is_none() && !configured.is_empty();
-    let port = if fallback {
-        configured.parse().context("Invalid WNC_PORT")?
-    } else {
-        args.port.unwrap_or(8080)
-    };
+    let port = DashboardPort::new(args.port, secrets.get("WNC_PORT"))?;
     let hooks = match hooks::Hooks::load(dir) {
         Ok(hooks) => hooks,
         Err(err) if args.check => return Err(err),
@@ -778,7 +780,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let app = router(server.clone(), host);
     let listening = async {
         tokio::select! {
-            result=listen(host,port,fallback,dir,app)=>result,
+            result=listen(host,port,dir,app)=>result,
             _=restarting.changed()=>Ok(())
         }
     };
@@ -794,19 +796,67 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     listening.await
 }
 
+// A fallback chosen for this launch must never become a service setting.
+#[derive(Clone, Copy)]
+enum DashboardPort {
+    Default,
+    Fixed(u16),
+    Preferred(u16),
+}
+
+impl DashboardPort {
+    fn new(explicit: Option<u16>, configured: &str) -> Result<Self> {
+        Ok(match explicit {
+            Some(port) => Self::Fixed(port),
+            None if configured.is_empty() => Self::Default,
+            None => Self::Preferred(configured.parse().context("Invalid WNC_PORT")?),
+        })
+    }
+
+    #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+    fn installer_args(self) -> String {
+        match self {
+            Self::Default => String::new(),
+            Self::Fixed(port) => format!("--port {port}"),
+            Self::Preferred(port) => format!("--preferred-port {port}"),
+        }
+    }
+}
+
+#[test]
+fn service_preserves_port_policy() {
+    for (explicit, configured, expected) in [
+        (None, "", ""),
+        (None, "8081", "--preferred-port 8081"),
+        (None, "0", "--preferred-port 0"),
+        (Some(0), "8081", "--port 0"),
+        (Some(8082), "invalid", "--port 8082"),
+    ] {
+        assert_eq!(
+            DashboardPort::new(explicit, configured)
+                .unwrap()
+                .installer_args(),
+            expected
+        );
+    }
+}
+
 async fn listen(
     host: std::net::IpAddr,
-    mut port: u16,
-    fallback: bool,
+    requested: DashboardPort,
     dir: &std::path::Path,
     app: Router,
 ) -> Result<()> {
+    let mut port = match requested {
+        DashboardPort::Default => 8080,
+        DashboardPort::Fixed(n) | DashboardPort::Preferred(n) => n,
+    };
     let mut reported = false;
     let listener = loop {
         match TcpListener::bind((host, port)).await {
             Ok(listener) => break listener,
             Err(err)
-                if fallback
+                if matches!(requested, DashboardPort::Preferred(_))
                     && port != 0
                     && matches!(
                         err.kind(),
@@ -836,7 +886,7 @@ async fn listen(
         format_args!("Dashboard listening on http://{}/", listener.local_addr()?),
     );
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    desktop::dashboard_ready(listener.local_addr()?, port);
+    desktop::dashboard_ready(listener.local_addr()?, requested);
     axum::serve(listener, app).await?;
     Ok(())
 }

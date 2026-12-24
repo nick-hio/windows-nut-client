@@ -39,7 +39,8 @@ thread_local! {
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 // Keep the requested port separate so a temporary OS assignment never
 // becomes the service's fixed port at the next boot.
-static ADDRESS: std::sync::OnceLock<(std::net::SocketAddr, u16)> = std::sync::OnceLock::new();
+static ADDRESS: std::sync::OnceLock<(std::net::SocketAddr, crate::DashboardPort)> =
+    std::sync::OnceLock::new();
 static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -92,7 +93,7 @@ pub fn set_keep_running(keep: bool) {
     KEEP_RUNNING.store(keep, Relaxed);
 }
 
-pub fn dashboard_ready(mut address: std::net::SocketAddr, port: u16) {
+pub fn dashboard_ready(mut address: std::net::SocketAddr, port: crate::DashboardPort) {
     if address.ip().is_unspecified() {
         address.set_ip(if address.is_ipv4() {
             std::net::Ipv4Addr::LOCALHOST.into()
@@ -275,10 +276,10 @@ fn install(window: HWND) -> anyhow::Result<()> {
         (server.path.clone(), hash)
     };
     let args = format!(
-        r#"--install-service {} --config "{}" --config-hash {config_hash} --port {} --ready-event {}"#,
+        r#"--install-service {} --config "{}" --config-hash {config_hash} {} --ready-event {}"#,
         std::process::id(),
         config.display(),
-        port,
+        port.installer_args(),
         event.name
     );
     let args: Vec<_> = args.encode_utf16().chain([0]).collect();
@@ -355,14 +356,32 @@ pub fn run_installer(args: &crate::Args, pid: u32) -> anyhow::Result<()> {
     );
     let shell = std::path::PathBuf::from(std::ffi::OsString::from_wide(&system[..len]))
         .join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let command = "$ports = @{}; \
+        if ($env:WNC_INSTALL_PORT) { $ports.Port = $env:WNC_INSTALL_PORT }; \
+        if ($env:WNC_PREFERRED_PORT) { $ports.PreferredPort = $env:WNC_PREFERRED_PORT }; \
+        & ([scriptblock]::Create($env:WNC_INSTALL_SCRIPT)) @ports \
+        -Binary $env:WNC_BINARY -FromConfig $env:WNC_CONFIG \
+        -ConfigHash $env:WNC_CONFIG_HASH -DesktopProcess $env:WNC_DESKTOP \
+        -ReadyEvent $env:WNC_EVENT -ShowResult:($env:WNC_SHOW -eq 'true')";
     let status = std::process::Command::new(shell)
-        .args(["-NoProfile", "-NonInteractive", "-Command",
-            "& ([scriptblock]::Create($env:WNC_INSTALL_SCRIPT)) -Binary $env:WNC_BINARY -FromConfig $env:WNC_CONFIG -ConfigHash $env:WNC_CONFIG_HASH -Port $env:WNC_INSTALL_PORT -DesktopProcess $env:WNC_DESKTOP -ReadyEvent $env:WNC_EVENT -ShowResult:($env:WNC_SHOW -eq 'true')"])
-        .env("WNC_INSTALL_SCRIPT", include_str!("../windows/InstallMonitor.ps1"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", command])
+        .env(
+            "WNC_INSTALL_SCRIPT",
+            include_str!("../windows/InstallMonitor.ps1"),
+        )
         .env("WNC_BINARY", std::env::current_exe()?)
         .env("WNC_CONFIG", args.config.as_ref().unwrap())
         .env("WNC_CONFIG_HASH", args.config_hash.as_ref().unwrap())
-        .env("WNC_INSTALL_PORT", args.port.unwrap().to_string())
+        .env(
+            "WNC_INSTALL_PORT",
+            args.port.map(|p| p.to_string()).unwrap_or_default(),
+        )
+        .env(
+            "WNC_PREFERRED_PORT",
+            args.preferred_port
+                .map(|p| p.to_string())
+                .unwrap_or_default(),
+        )
         .env("WNC_DESKTOP", pid.to_string())
         .env("WNC_EVENT", args.ready_event.as_ref().unwrap())
         .env("WNC_SHOW", (!args.no_window).to_string())
