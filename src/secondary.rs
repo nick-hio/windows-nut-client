@@ -52,11 +52,14 @@ async fn session(n: &Nut, secrets: &Secrets, dir: &Path, live: &Mutex<Live>) -> 
         )
         .await
         .map_err(|_| anyhow::anyhow!("Secondary heartbeat timed out"))??;
-        // upsd can reject NUMLOGINS while the driver is offline. Its
-        // response still proves this authenticated connection is alive.
+        // LOGIN already succeeded. A server can restrict NUMLOGINS or
+        // reject it while the driver is offline and still be connected.
         if matches!(
             reply.as_str(),
-            "ERR DATA-STALE" | "ERR DRIVER-NOT-CONNECTED"
+            "ERR DATA-STALE"
+                | "ERR DRIVER-NOT-CONNECTED"
+                | "ERR UNKNOWN-COMMAND"
+                | "ERR ACCESS-DENIED"
         ) {
             continue;
         }
@@ -95,7 +98,12 @@ pub async fn run(
         }
         tokio::select! {
             biased;
-            _ = released.changed() => continue,
+            changed = released.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                continue;
+            }
             Err(error) = session(n,secrets,dir,live) => {
                 status(dir,live,&error.to_string());
             }
@@ -122,7 +130,13 @@ async fn reconnect_and_release() {
     let live = Mutex::new(Live::default());
     let (tx, rx) = watch::channel(false);
     let test = async {
-        for attempt in 0..3 {
+        for reply in [
+            None,
+            Some("ERR DRIVER-NOT-CONNECTED\n"),
+            Some("ERR UNKNOWN-COMMAND\n"),
+            Some("ERR ACCESS-DENIED\n"),
+            Some("NUMLOGINS ups 2\n"),
+        ] {
             let mut socket = BufReader::new(listener.accept().await.unwrap().0);
             for expected in [r#"USERNAME "monitor""#, r#"PASSWORD "a\"b""#, "LOGIN ups"] {
                 let mut command = String::new();
@@ -133,23 +147,18 @@ async fn reconnect_and_release() {
             while live.lock().unwrap().registration != "Registered" {
                 sleep(Duration::from_millis(10)).await;
             }
-            if attempt == 0 {
+            let Some(reply) = reply else {
                 drop(socket);
                 while live.lock().unwrap().registration == "Registered" {
                     sleep(Duration::from_millis(10)).await;
                 }
                 tokio::time::advance(TIMEOUT).await;
                 continue;
-            }
+            };
             tokio::time::advance(Duration::from_secs(16)).await;
             let mut command = String::new();
             socket.read_line(&mut command).await.unwrap();
             assert_eq!(command, "GET NUMLOGINS ups\n");
-            let reply = if attempt == 1 {
-                "ERR DRIVER-NOT-CONNECTED\n"
-            } else {
-                "NUMLOGINS ups 2\n"
-            };
             socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
             // The next heartbeat proves the first reply was consumed.
             // Closing with unread bytes can reset TCP on Windows, hiding
@@ -163,11 +172,12 @@ async fn reconnect_and_release() {
             assert_eq!(command, "LOGOUT\n");
             tx.send_replace(false);
         }
+        drop(tx);
     };
     tokio::time::pause();
-    tokio::select! {
-        _ = run(&n,&secrets,dir.path(),&live,rx) => panic!("registration stopped"),
-        _ = test => {},
-        _ = sleep(Duration::from_secs(100)) => panic!("registration stalled"),
-    }
+    timeout(Duration::from_secs(180), async {
+        tokio::join!(run(&n, &secrets, dir.path(), &live, rx), test);
+    })
+    .await
+    .expect("registration stalled");
 }
