@@ -18,7 +18,9 @@ impl Rule {
         send: impl FnOnce() -> F,
     ) {
         if let Some(request) = self.observe(config, dir, live, reading, acquired, false) {
-            let (level, result) = attempt(config, dir, live, request, send).await.unwrap();
+            let (level, result) = attempt(config, dir, live, request, |_| send())
+                .await
+                .unwrap();
             self.finish(config, dir, live, level, result);
         }
     }
@@ -128,7 +130,7 @@ async fn in_flight_escalation_respects_recovery_calibration_and_force() {
             sleep(Duration::from_millis(2500)).await;
             if fail { Err("failed".into()) } else { Ok(()) }
         };
-        let worker = drive(&config, dir.path(), &live, poll, send);
+        let worker = drive(&config, dir.path(), &live, poll, |_| send());
         assert!(timeout(Duration::from_secs(6), worker).await.is_err());
         assert_eq!(
             calls.get(),
@@ -165,7 +167,7 @@ async fn retries_after_command_and_nut_timeouts_without_pausing_polls() {
     };
     // Samples at 0,10,20,... Shutdown at 20 times out at 27. First
     // eligible fresh failed poll after the 30s retry delay is at 60.
-    let worker = drive(&config, dir.path(), &live, poll, send);
+    let worker = drive(&config, dir.path(), &live, poll, |_| send());
     tokio::pin!(worker);
     assert!(timeout(Duration::from_secs(58), &mut worker).await.is_err());
     assert_eq!(polls.get(), 7);
@@ -275,7 +277,7 @@ async fn repeating_timeouts_require_confirmation_without_starving_countdowns() {
             assert!(sent.replace(Some(start.elapsed().as_secs())).is_none());
             Ok(())
         };
-        let worker = drive(&config, dir.path(), &live, poll, send);
+        let worker = drive(&config, dir.path(), &live, poll, |_| send());
         assert!(timeout(Duration::from_secs(100), worker).await.is_err());
         assert_eq!(sent.get(), Some(expected));
     }
@@ -747,7 +749,7 @@ async fn pause_before_dispatch_discards_decision() {
             acquired: SystemTime::now(),
             observed: Instant::now(),
         },
-        || async { panic!("expired shutdown") },
+        |_| async { panic!("expired shutdown") },
     )
     .await;
     assert!(result.is_none());
@@ -943,7 +945,7 @@ async fn wall_clock_rollback_cannot_revive_telemetry_or_queued_commands() {
         Power::OnBattery
     );
     assert!(
-        attempt(&config, dir.path(), &live, request, || async {
+        attempt(&config, dir.path(), &live, request, |_| async {
             panic!("expired command")
         })
         .await
@@ -1135,7 +1137,7 @@ async fn mains_recovery_cancels_a_running_command_before_it_completes() {
         sleep(Duration::from_secs(2)).await;
         panic!("command continued after recovery");
     };
-    let worker = drive(&config, dir.path(), &live, poll, send);
+    let worker = drive(&config, dir.path(), &live, poll, |_| send());
     assert!(timeout(Duration::from_secs(4), worker).await.is_err());
     assert!(started.get());
     assert_eq!(live.lock().unwrap().decision.action, Action::Idle);
@@ -1249,7 +1251,7 @@ async fn before_hook_preserves_fresh_fsd_across_contact_loss_but_respects_calibr
             )
             .unwrap();
         let mut ran = false;
-        let invoke = attempt(&config, dir.path(), &live, request, || async {
+        let invoke = attempt(&config, dir.path(), &live, request, |_| async {
             ran = true;
             Ok(())
         });
@@ -1350,4 +1352,41 @@ fn only_accepted_requests_release_the_secondary_until_recovery() {
         false,
     );
     assert!(!*released.borrow());
+}
+
+#[tokio::test(start_paused = true)]
+async fn suspend_is_only_for_ordinary_battery_and_never_blocks_emergencies() {
+    use std::cell::RefCell;
+    let dir = tempfile::tempdir().unwrap();
+    for action in [PowerAction::Sleep, PowerAction::Hibernate] {
+        for stall in [true, false] {
+            let mut config = example();
+            config.poll_seconds = 1;
+            config.shutdown.action = action;
+            config.shutdown.force = true;
+            config.shutdown.dry_run = false;
+            config.shutdown.on_battery_seconds = Some(0);
+            config.shutdown.delay_seconds = 0;
+            let live = Mutex::new(Live::default());
+            let mut readings = [Power::OnBattery, Power::LowBattery].into_iter();
+            let sent = RefCell::new(Vec::new());
+            let poll =
+                || std::future::ready(sample(readings.next().unwrap_or(Power::ForcedShutdown)));
+            let send = |level| {
+                sent.borrow_mut().push(level);
+                async move {
+                    if stall && level == Urgency::Suspend {
+                        sleep(Duration::from_secs(10)).await;
+                    }
+                    Ok(())
+                }
+            };
+            let _ = timeout(
+                Duration::from_secs(3),
+                drive(&config, dir.path(), &live, poll, send),
+            )
+            .await;
+            assert_eq!(*sent.borrow(), [Urgency::Suspend, Urgency::LowBattery]);
+        }
+    }
 }

@@ -14,6 +14,7 @@ updates:
 keep_running_on_close: true
 notifications: true
 shutdown:
+  action: shutdown
   dry_run: true
   reason: null
   force: false

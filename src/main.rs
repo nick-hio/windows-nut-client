@@ -13,6 +13,8 @@ mod reasons;
 mod secondary;
 #[cfg(windows)]
 mod service;
+#[cfg(all(windows, not(feature = "test-recorder")))]
+mod suspend;
 #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
 mod tray;
 mod updates;
@@ -43,6 +45,9 @@ use tokio::{net::TcpListener, sync::Mutex as AsyncMutex, task::JoinHandle};
 #[derive(Parser)]
 #[command(about = "Monitor a UPS and serve the Windows NUT Client dashboard ")]
 struct Args {
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    #[arg(long, hide=true, exclusive=true, value_parser=["sleep","hibernate"])]
+    suspend_helper: Option<String>,
     /// YAML file (default: config.yaml beside this executable)
     #[arg(long)]
     config: Option<PathBuf>,
@@ -470,6 +475,10 @@ fn run_until_exit(monitor: impl Future<Output = Result<()>>) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    if let Some(mode) = &args.suspend_helper {
+        return suspend::run(mode == "hibernate");
+    }
     #[cfg(windows)]
     if let Some(staged) = &args.finish_update {
         let result = updates::finish(&args, staged);

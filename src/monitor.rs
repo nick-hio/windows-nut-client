@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, Secrets, Shutdown},
+    config::{Config, PowerAction, Secrets, Shutdown},
     hooks::{Event, Hooks},
     log,
     nut::{self, Power, Sample},
@@ -34,8 +34,9 @@ pub struct Decision {
     pub remaining_seconds: Option<f64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Urgency {
+    Suspend,
     Normal,
     LowBattery,
     ForcedShutdown,
@@ -48,6 +49,19 @@ impl From<Power> for Urgency {
             Power::ForcedShutdown => Self::ForcedShutdown,
             _ => Self::Normal,
         }
+    }
+}
+
+impl Urgency {
+    fn for_sample(rules: &Shutdown, power: Power) -> Self {
+        if power == Power::OnBattery && rules.action != PowerAction::Shutdown {
+            Self::Suspend
+        } else {
+            Self::from(power)
+        }
+    }
+    fn suppresses(self, rules: &Shutdown, next: Self) -> bool {
+        self >= next || (rules.force && self != Self::Suspend)
     }
 }
 
@@ -182,7 +196,7 @@ impl Rule {
                 let Some((limit, last)) = rules.contact_loss_seconds.zip(self.last_battery) else {
                     return Decision::action(self.thresholds.waiting_action());
                 };
-                if self.sent.is_some() {
+                if self.sent.is_some_and(|(sent, _)| sent >= Urgency::Normal) {
                     return Decision::action(Sent);
                 }
                 let left = limit as f64 - now.duration_since(last).as_secs_f64();
@@ -199,16 +213,16 @@ impl Rule {
                 self.last_battery = Some(now);
             }
         }
-        let level = Urgency::from(state.power);
+        let level = Urgency::for_sample(rules, state.power);
         let elapsed = now.duration_since(*self.since.get_or_insert(now)).as_secs();
         let pending = self.thresholds.update(rules, state, elapsed, now);
         if self
             .sent
-            .is_some_and(|(sent, _)| rules.force || sent >= level)
+            .is_some_and(|(sent, _)| sent.suppresses(rules, level))
         {
             return Decision::action(Sent);
         }
-        if level != Urgency::Normal {
+        if level > Urgency::Normal {
             return self.request(rules, level, now, 0.0);
         }
         let Some(start) = pending else {
@@ -332,6 +346,43 @@ async fn run_command(
     Ok(std::process::ExitStatus::default())
 }
 
+async fn suspend_pc(action: PowerAction, _dir: &Path) -> CommandResult {
+    let mode = match action {
+        PowerAction::Sleep => "sleep",
+        PowerAction::Hibernate => "hibernate",
+        PowerAction::Shutdown => unreachable!(),
+    };
+    #[cfg(feature = "test-recorder")]
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(_dir.join("requests.txt"))
+            .map_err(|e| e.to_string())?;
+        writeln!(file, "{mode}").map_err(|e| e.to_string())
+    }
+    #[cfg(all(not(feature = "test-recorder"), windows))]
+    {
+        let status = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+            .args(["--suspend-helper", mode])
+            .creation_flags(0x08000000)
+            .kill_on_drop(true)
+            .status()
+            .await
+            .map_err(|e| e.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Windows rejected {mode}. Check power support and shutdown rights."
+            ))
+        }
+    }
+    #[cfg(all(not(feature = "test-recorder"), not(windows)))]
+    Err(format!("{mode} requires Windows"))
+}
+
 #[derive(Default)]
 pub struct Live {
     pub hooks: Hooks,
@@ -426,17 +477,7 @@ pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live:
         &dir,
         &live,
         || read(&config, &secrets),
-        || async {
-            hooks.fire(&dir, Event::Shutdown);
-            let result = dispatch(&config, &dir, &live, |reason| {
-                run_command(&config.shutdown, &dir, reason)
-            })
-            .await;
-            if result.is_ok() {
-                hooks.fire(&dir, Event::AfterShutdown);
-            }
-            result
-        },
+        |level| execute(&config, &dir, &live, &hooks, level),
     );
     if config.nut.secondary && !config.shutdown.dry_run {
         let (release, released) = tokio::sync::watch::channel(false);
@@ -450,6 +491,28 @@ pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live:
     }
 }
 
+async fn execute(
+    config: &Config,
+    dir: &Path,
+    live: &Mutex<Live>,
+    hooks: &Hooks,
+    level: Urgency,
+) -> CommandResult {
+    hooks.fire(dir, Event::Shutdown);
+    let result = if level == Urgency::Suspend {
+        suspend_pc(config.shutdown.action, dir).await
+    } else {
+        dispatch(config, dir, live, |reason| {
+            run_command(&config.shutdown, dir, reason)
+        })
+        .await
+    };
+    if result.is_ok() {
+        hooks.fire(dir, Event::AfterShutdown);
+    }
+    result
+}
+
 type CommandResult = Result<(), String>;
 
 // Poll independently of the command timeout. Pin the read across command
@@ -459,13 +522,14 @@ async fn drive<R, D>(
     dir: &Path,
     live: &Mutex<Live>,
     mut poll: impl FnMut() -> R,
-    send: impl Fn() -> D,
+    send: impl Fn(Urgency) -> D,
 ) where
     R: Future<Output = Reading>,
     D: Future<Output = CommandResult>,
 {
     let mut rule = Rule::default();
     let mut command: Option<std::pin::Pin<Box<_>>> = None;
+    let mut suspending = false;
     let mut wait = Duration::ZERO;
     loop {
         let pause = wait;
@@ -481,6 +545,7 @@ async fn drive<R, D>(
                 reading = &mut next => break reading,
                 result = async { command.as_mut().unwrap().await }, if command.is_some() => {
                     command = None;
+                    suspending = false;
                     match result {
                         Some((level, result)) => {
                             if let Some(request) = rule.finish(config, dir, live, level, result) {
@@ -500,11 +565,15 @@ async fn drive<R, D>(
         };
         let acquired = SystemTime::now();
         wait = Duration::from_secs(config.poll_seconds);
-        if matches!(&reading, Ok(s) if s.mains_restored()) {
+        if matches!(&reading, Ok(s) if s.mains_restored() || (suspending && Urgency::from(s.power)>Urgency::Normal))
+        {
+            // Cancel a pending suspend helper before starting emergency shutdown.
             command = None;
+            suspending = false;
         }
         if let Some(request) = rule.observe(config, dir, live, reading, acquired, command.is_some())
         {
+            suspending = request.level == Urgency::Suspend;
             command = Some(Box::pin(attempt(config, dir, live, request, &send)));
         }
     }
@@ -515,7 +584,7 @@ async fn attempt<F: Future<Output = CommandResult>>(
     dir: &Path,
     live: &Mutex<Live>,
     request: Request,
-    send: impl FnOnce() -> F,
+    send: impl FnOnce(Urgency) -> F,
 ) -> Option<(Urgency, CommandResult)> {
     if !live.lock().unwrap().fresh(config) || !fresh(request.acquired, request.observed, config) {
         return None;
@@ -536,13 +605,17 @@ async fn attempt<F: Future<Output = CommandResult>>(
             return None;
         }
     }
-    let result = timeout(COMMAND_TIMEOUT, send())
+    let level = request.level;
+    if level == Urgency::Suspend && live.lock().unwrap().current(config).power != Power::OnBattery {
+        return None;
+    }
+    let result = timeout(COMMAND_TIMEOUT, send(level))
         .await
         .unwrap_or_else(|_| Err("command timed out".into()));
     if result.is_err() && !live.lock().unwrap().still_qualifies(config) {
         return None;
     }
-    Some((request.level, result))
+    Some((level, result))
 }
 
 impl Rule {
@@ -605,7 +678,7 @@ impl Rule {
             state.qualifying = (decision.action == Action::Shutdown).then_some((acquired, now));
         }
         let request = Request {
-            level: Urgency::from(sample.power),
+            level: Urgency::for_sample(&config.shutdown, sample.power),
             acquired,
             observed: now,
         };
@@ -661,7 +734,7 @@ impl Rule {
         level: Urgency,
         result: CommandResult,
     ) -> Option<Request> {
-        let escalate = result.is_err() || !config.shutdown.force;
+        let escalate = result.is_err() || !config.shutdown.force || level == Urgency::Suspend;
         let mut state = live.lock().unwrap();
         state.decision = Decision::action(match result {
             Ok(()) => {
@@ -671,12 +744,19 @@ impl Rule {
                     tx.send_replace(true);
                 }
                 state.shutdown_error = None;
-                log::record(dir, "Shutdown command succeeded");
+                log::record(
+                    dir,
+                    if level == Urgency::Suspend {
+                        "Suspend command succeeded"
+                    } else {
+                        "Shutdown command succeeded"
+                    },
+                );
                 Action::Sent
             }
             Err(err) => {
                 self.retry = Some((level, Instant::now() + Duration::from_secs(30)));
-                log::record(dir, format_args!("Shutdown failed: {err}"));
+                log::record(dir, format_args!("Power action failed: {err}"));
                 state.shutdown_error = Some(err);
                 Action::LocalError
             }

@@ -77,7 +77,7 @@
             </div>
             <div class="display"><div></div></div>
           </div>
-          <h2>Shutdown rules</h2>
+          <h2 id="rulesTitle">Shutdown rules</h2>
           <div class="row rule charge" id="battery_belowSummary">
             <span>
               <svg aria-hidden="true"><use href="/icons.svg#battery-low" /></svg>
@@ -459,11 +459,20 @@
             </span>
             <span>
               <b>Dry run</b>
-              <span class="hint">Report when this PC would shut down without turning it off.</span>
+              <span class="hint">Report the action without running it.</span>
             </span>
             <input type="checkbox" role="switch" class="switch pointer" id="dry_run" aria-label="Dry run" />
           </label>
         </div>
+        <label class="formrow reason">
+          On battery
+          <select class="pointer drop" id="powerAction">
+            <option value="shutdown">Shut down</option>
+            <option value="hibernate">Hibernate</option>
+            <option value="sleep">Sleep</option>
+          </select>
+        </label>
+        <p class="hint" id="suspendWarning" hidden>Monitoring pauses during sleep or hibernation. Sleep still uses power. Low battery, FSD and contact loss always use shutdown.</p>
         <label class="formrow reason" id="reasonRow" hidden>
           Shutdown reason
           <select class="pointer drop" id="reason"></select>

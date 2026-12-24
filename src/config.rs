@@ -35,9 +35,20 @@ pub struct Nut {
     pub secondary: bool,
 }
 
+#[derive(Deserialize, Serialize, PartialEq, Clone, Copy, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerAction {
+    #[default]
+    Shutdown,
+    Sleep,
+    Hibernate,
+}
+
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Shutdown {
+    #[serde(default)]
+    pub action: PowerAction,
     #[serde(default = "enabled")]
     pub dry_run: bool,
     #[serde(default)]

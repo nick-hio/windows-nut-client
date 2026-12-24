@@ -141,11 +141,17 @@ function show(data, requestedAt) {
       $(id).append(suffix);
     }
   }
+  const ordinary = data.rules.action ?? "shutdown";
+  $("rulesTitle").textContent = ({sleep:"Sleep", hibernate:"Hibernate", shutdown:"Shutdown"})[ordinary] + " rules";
   $("mode").textContent = data.dry_run ? "Dry run" : "Live";
   $("mode").classList.toggle("live", !data.dry_run);
   if (data.action === "pending") updateCountdown();
   else $("action").textContent = labels[data.action];
-  $("failure").textContent = data.shutdown_error ? "Last shutdown failed · " + data.shutdown_error : "";
+  if (state.power === "on_battery" && ordinary !== "shutdown") {
+    if (data.action === "dry_run") $("action").textContent = "Would " + ordinary;
+    if (data.action === "shutdown") $("action").textContent = "Suspend requested";
+  }
+  $("failure").textContent = data.shutdown_error ? "Power action failed · " + data.shutdown_error : "";
   $("warning").hidden = data.dry_run || data.force;
   $("forceSummary").hidden = !data.force;
   for (const key of criteria) {
@@ -283,6 +289,11 @@ function units(key, value) {
 }
 function fillRules(config) {
   const rules = config.shutdown;
+  $("powerAction").value = rules.action ?? "shutdown";
+  $("powerAction").onchange = () => {
+    $("suspendWarning").hidden = $("powerAction").value === "shutdown";
+  };
+  $("powerAction").onchange();
   $("reason").replaceChildren();
   $("reason").add(new Option("Windows default", ""));
   for (const [code, label] of Object.entries(edit.reasons ?? {}))
@@ -489,6 +500,7 @@ function draft(kind) {
   const { revision, config } = structuredClone(edit);
   if (kind === "raw") return { revision, yaml: $("yaml").value };
   if (kind === "editor") {
+    if ("action" in config.shutdown) config.shutdown.action = $("powerAction").value;
     if ("reason" in config.shutdown) config.shutdown.reason = $("reason").value || null;
     for (const key of ["dry_run", "force"]) config.shutdown[key] = $(key).checked;
     for (const key of criteria) {
