@@ -100,6 +100,21 @@ try {
     $fixture = Start-Process $python -ArgumentList 'nut_fixture.py' -WorkingDirectory $root -PassThru -NoNewWindow
     for ($i=0; $i -lt 100 -and !(Test-Path "$root/port"); $i++) { Start-Sleep -Milliseconds 100 }
     $nutPort = Get-Content "$root/port"
+    # A live handoff must prove access with the service's settings. A
+    # normal offline validation cannot distinguish stale NUT credentials.
+    @("nut: {host: 127.0.0.1, port: $nutPort, ups: test, authenticate: true, secondary: true}",'shutdown: {dry_run: false}') |
+        Set-Content "$root/config.yaml" -Encoding ascii
+    @('NUT_USERNAME=monitor','NUT_PASSWORD=stale') | Set-Content "$root/.env" -Encoding ascii
+    & $exe --record-shutdown --check --check-service 2>$null
+    if (!$LASTEXITCODE) { throw 'Stale service credentials accepted' }
+    @('NUT_USERNAME=monitor','NUT_PASSWORD=fixture') | Set-Content "$root/.env" -Encoding ascii
+    & $exe --record-shutdown --check --check-service
+    if ($LASTEXITCODE) { throw 'Live service preflight failed' }
+    Set-Sample OB
+    & $exe --record-shutdown --check --check-service 2>$null
+    if (!$LASTEXITCODE) { throw 'Service switch accepted battery power' }
+    Set-Sample OL
+    Remove-Item -Force "$root/.env"
     (Get-Content "$PSScriptRoot/integration.yaml" -Raw).Replace('ups: test',"ups: test, port: $nutPort") |
         Set-Content "$root/config.yaml" -Encoding utf8NoBOM -NoNewline
     & $exe --record-shutdown --check 2>$null

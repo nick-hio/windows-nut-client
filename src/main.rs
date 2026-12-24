@@ -81,6 +81,8 @@ struct Args {
     /// Validate settings and exit without monitoring or requesting shutdown
     #[arg(long)]
     check: bool,
+    #[arg(long, hide = true, requires = "check")]
+    check_service: bool,
     /// Required in the integration-only build. This binary cannot shut down Windows.
     #[cfg(feature = "test-recorder")]
     #[arg(long, required = true)]
@@ -678,6 +680,20 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     };
     if args.check {
         let auth = auth::Auth::check(path)?;
+        // Ordinary --check stays offline. Validate live monitoring with the
+        // service account's settings before the desktop gives up control.
+        if args.check_service && !config.shutdown.dry_run {
+            let sample = monitor::read(&config, &secrets)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(
+                sample.power == nut::Power::Online,
+                "UPS is not on mains power"
+            );
+            if config.nut.secondary {
+                secondary::check(&config.nut, &secrets).await?;
+            }
+        }
         if path.with_added_extension("auth.sqlite3").exists() {
             auth.warn_if_open();
         }
@@ -797,7 +813,7 @@ async fn listen(
         format_args!("Dashboard listening on http://{}/", listener.local_addr()?),
     );
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    desktop::dashboard_ready(listener.local_addr()?);
+    desktop::dashboard_ready(listener.local_addr()?, port);
     axum::serve(listener, app).await?;
     Ok(())
 }

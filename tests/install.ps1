@@ -34,6 +34,13 @@ try {
 } finally {
     Remove-Item -LiteralPath $seedDir -Recurse -Force
 }
+# Keep a process handle so Windows PowerShell 5.1 can read the exit code
+# even after a fast preflight failure.
+function Start-Installer([string]$Arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new($binary, $Arguments)
+    $start.UseShellExecute = $false
+    [Diagnostics.Process]::Start($start)
+}
 $eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
 $event = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
 $desktop = $null
@@ -46,15 +53,33 @@ try {
     $hash = (Get-FileHash -LiteralPath $config).Hash
     $arguments = '--install-service {0} --config "{1}" --port {2} --ready-event {3} --no-window --config-hash {4}' -f $desktop.Id,$config,$port,$eventName,$hash
     Add-Content -LiteralPath $config -Value '# changed after approval' -Encoding ascii
-    $rejected = Start-Process $binary -ArgumentList $arguments -PassThru -NoNewWindow
-    if (!$rejected.WaitForExit(60000) -or !$rejected.ExitCode -or $event.WaitOne(0) -or $desktop.HasExited) { throw 'Unapproved configuration accepted' }
+    $rejected = Start-Installer $arguments
+    if (!$rejected.WaitForExit(60000) -or $rejected.ExitCode -ne 1) { throw "Unexpected preflight result $($rejected.ExitCode)" }
+    if ($event.WaitOne(0) -or $desktop.HasExited) { throw 'Rejected configuration interrupted the desktop' }
     $arguments = $arguments.Replace($hash, (Get-FileHash -LiteralPath $config).Hash)
-    $installer = Start-Process $binary -ArgumentList $arguments -PassThru -NoNewWindow
+    $installer = Start-Installer $arguments
     if (!$event.WaitOne(60000)) { throw 'Service installer did not request desktop exit' }
     if ((Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'").StartMode -ne 'Manual') { throw 'Service enabled before desktop approval' }
     $desktop.Kill()
     $desktop.WaitForExit()
-    if (!$installer.WaitForExit(60000) -or $installer.ExitCode) { throw 'Service handoff failed' }
+    if (!$installer.WaitForExit(60000) -or $installer.ExitCode -ne 1) { throw 'Desktop crash accepted as approval' }
+    [void]$event.Reset()
+    $oldId = $desktop.Id
+    $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
+    $arguments = $arguments.Replace("--install-service $oldId ", "--install-service $($desktop.Id) ")
+    $installer = Start-Installer $arguments
+    if (!$event.WaitOne(60000)) { throw 'Installer did not retry the handoff' }
+    foreach ($file in $config,"$config.auth.sqlite3") {
+        try {
+            [IO.File]::OpenWrite($file).Dispose()
+            throw 'Settings still writable during handoff'
+        } catch [IO.IOException] {}
+    }
+    # Simulate the controller's final acknowledgment before desktop exit.
+    [void]$event.Reset()
+    $desktop.Kill()
+    $desktop.WaitForExit()
+    if (!$installer.WaitForExit(60000) -or $installer.ExitCode -ne 0) { throw 'Service handoff failed' }
 } finally {
     $event.Dispose()
     if ($desktop -and !$desktop.HasExited) { $desktop.Kill(); $desktop.WaitForExit() }

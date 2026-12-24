@@ -37,7 +37,9 @@ thread_local! {
     static INSTALL: std::cell::RefCell<Option<Installation>> = const { std::cell::RefCell::new(None) };
 }
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
-static ADDRESS: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+// Keep the requested port separate so a temporary OS assignment never
+// becomes the service's fixed port at the next boot.
+static ADDRESS: std::sync::OnceLock<(std::net::SocketAddr, u16)> = std::sync::OnceLock::new();
 static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -76,7 +78,7 @@ pub fn set_keep_running(keep: bool) {
     KEEP_RUNNING.store(keep, Relaxed);
 }
 
-pub fn dashboard_ready(mut address: std::net::SocketAddr) {
+pub fn dashboard_ready(mut address: std::net::SocketAddr, port: u16) {
     if address.ip().is_unspecified() {
         address.set_ip(if address.is_ipv4() {
             std::net::Ipv4Addr::LOCALHOST.into()
@@ -84,7 +86,7 @@ pub fn dashboard_ready(mut address: std::net::SocketAddr) {
             std::net::Ipv6Addr::LOCALHOST.into()
         });
     }
-    let _ = ADDRESS.set(address);
+    let _ = ADDRESS.set((address, port));
 }
 
 static SERVER: std::sync::OnceLock<std::sync::Weak<tokio::sync::Mutex<crate::Server>>> =
@@ -239,7 +241,7 @@ fn install(window: HWND) -> anyhow::Result<()> {
         .encode_wide()
         .chain([0])
         .collect();
-    let address = ADDRESS.get().context("Wait for the dashboard to start.")?;
+    let (_, port) = ADDRESS.get().context("Wait for the dashboard to start.")?;
     let server = SERVER
         .get()
         .and_then(|weak| weak.upgrade())
@@ -262,7 +264,7 @@ fn install(window: HWND) -> anyhow::Result<()> {
         r#"--install-service {} --config "{}" --config-hash {config_hash} --port {} --ready-event {}"#,
         std::process::id(),
         config.display(),
-        address.port(),
+        port,
         event.name
     );
     let args: Vec<_> = args.encode_utf16().chain([0]).collect();
@@ -310,7 +312,8 @@ fn installer_ready() -> bool {
         } else if !install.cancelled && install.event.signalled() {
             if crate::config::installation_hash(&server.path, &server.raw)
                 .is_ok_and(|hash| hash == install.config_hash)
-                && crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config) {
+                && crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config)
+                && install.event.acknowledge() {
                 return true;
             }
             install.cancelled = true;
@@ -546,7 +549,7 @@ unsafe extern "system" fn window_proc(
                         MB_ICONWARNING,
                     );
                 } else {
-                    let url: Vec<_> = format!("http://{}/\0", ADDRESS.get().unwrap())
+                    let url: Vec<_> = format!("http://{}/\0", ADDRESS.get().unwrap().0)
                         .encode_utf16()
                         .collect();
                     if ShellExecuteW(

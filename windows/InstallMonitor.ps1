@@ -13,7 +13,9 @@ $ErrorActionPreference = 'Stop'
 trap {
     if ($ShowResult) {
         Add-Type -AssemblyName System.Windows.Forms
-        $advice = if ($desktop -and $desktop.HasExited) {
+        $advice = if ($started) {
+            'Service installation was retained. Check WindowsNUTMonitor and monitor.log before reopening WNC.'
+        } elseif ($desktop -and $desktop.HasExited) {
             'Desktop monitoring has stopped. Verify the service is stopped, then reopen WNC.'
         } else {
             'Check that desktop monitoring is running.'
@@ -40,6 +42,9 @@ function Copy-MonitorSettings {
         throw 'Settings changed during installation. Verify the configuration and try again.'
     }
     $suffix = if (!$ReadyEvent -and !(Test-Path -LiteralPath "$FromConfig.auth.sqlite3")) { 'password' } else { 'auth.sqlite3' }
+    if ($suffix -eq 'auth.sqlite3' -and (Test-Path -LiteralPath "$FromConfig.password")) {
+        throw 'Both legacy and current password files exist. Resolve dashboard access before switching.'
+    }
     Copy-Item -LiteralPath "$FromConfig.$suffix" -Destination (Join-Path $dir "config.yaml.$suffix") -Force
     $folders = @((Split-Path -Parent $Binary), (Split-Path -Parent $FromConfig)) | Select-Object -Unique
     $lines = foreach ($folder in $folders) {
@@ -51,6 +56,7 @@ function Copy-MonitorSettings {
     [IO.File]::WriteAllLines((Join-Path $dir '.env'), [string[]]@($lines))
     # Validate without personal environment overrides, as the service will run.
     $check = [Diagnostics.ProcessStartInfo]::new($exe, '--check')
+    if ($ReadyEvent) { $check.Arguments += ' --check-service' }
     $check.UseShellExecute = $false
     foreach ($key in 'NUT_USERNAME','NUT_PASSWORD','WNC_ADMIN_TOKEN','WNC_HOST','WNC_PORT') {
         $check.EnvironmentVariables.Remove($key)
@@ -59,12 +65,12 @@ function Copy-MonitorSettings {
     }
     $process = [Diagnostics.Process]::Start($check)
     $process.WaitForExit()
-    if ($process.ExitCode) { throw 'Cannot load service settings. Check the YAML, NUT credentials in .env and the dashboard password database.' }
+    if ($process.ExitCode) { throw 'Cannot load service settings. Check mains power, UPS connectivity, NUT credentials, YAML and dashboard access.' }
 }
 if ($ReadyEvent) {
     $desktop = Get-Process -Id $DesktopProcess
     if ($desktop.Path -ne $Binary -or !$FromConfig) { throw 'Desktop monitor changed. Try again.' }
-    $ready = [Threading.EventWaitHandle]::OpenExisting($ReadyEvent, [Security.AccessControl.EventWaitHandleRights]::Modify)
+    $ready = [Threading.EventWaitHandle]::OpenExisting($ReadyEvent, [Security.AccessControl.EventWaitHandleRights]'Modify, Synchronize')
 }
 if (!$PSBoundParameters.ContainsKey('Port') -and $env:WNC_PORT) {
     $Port = [int]$env:WNC_PORT
@@ -84,11 +90,16 @@ try {
 # Use a fresh folder under Program Files. Protect it before writing any monitor files.
 New-Item -ItemType Directory -Path $dir | Out-Null
 $service = $null
+$started = $false
 try {
     & "$env:SystemRoot\System32\icacls.exe" $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
     if ($LASTEXITCODE) { throw 'Cannot protect monitor directory' }
     Copy-Item -LiteralPath $Binary -Destination $exe
     if ($ReadyEvent) {
+        # Hold the approved files read-only through desktop exit. WNC saves
+        # both by atomic replacement, which these handles prevent on Windows.
+        $yamlLock = [IO.File]::OpenRead($FromConfig)
+        $authLock = [IO.File]::OpenRead("$FromConfig.auth.sqlite3")
         Copy-MonitorSettings
     } elseif ($FromConfig) {
         # Refuse a manual migration while the desktop still owns this YAML.
@@ -116,11 +127,12 @@ try {
             [void]$ready.Reset()
             throw 'Desktop monitor stayed open. Check UPS power and saved settings, then try again.'
         }
-        # Capture password changes and verify the approved YAML once more.
-        $lock = [IO.File]::Open("$FromConfig.lock", 'OpenOrCreate', 'ReadWrite', 'None')
-        try { Copy-MonitorSettings } finally { $lock.Dispose() }
+        # Only the desktop's final power and settings check clears the event.
+        if ($ready.WaitOne(0)) { throw 'Desktop exited without approving the service switch.' }
     }
     Start-Service -Name $name
+    $started = $true
+    Set-Service -Name $name -StartupType Automatic
     # Inspect the service PID. Never send a credential to a port under test.
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
@@ -129,22 +141,27 @@ try {
         if (!$instance.ProcessId) { continue }
         $socket = Get-NetTCPConnection -OwningProcess $instance.ProcessId -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($socket) {
-            Set-Service -Name $name -StartupType Automatic
             $message = "Started $name on $($socket.LocalAddress) port $($socket.LocalPort)."
             Write-Host $message
             if ($ShowResult) {
                 Add-Type -AssemblyName System.Windows.Forms
-                [void][Windows.Forms.MessageBox]::Show("$message`nReload the dashboard to reconnect.", 'Windows NUT Client')
+                [void][Windows.Forms.MessageBox]::Show("$message`nOpen the dashboard on the port shown above.", 'Windows NUT Client')
             }
             return
         }
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Monitor did not start on port $Port. Check monitor.log and system environment variables."
+    throw "Dashboard unavailable on port $Port. Check monitor.log and system environment variables."
 } catch {
+    # A port conflict must not tear down the only running UPS monitor.
+    if ($started) { throw }
     if ($service) {
         Stop-Service -Name $name -ErrorAction Continue
         & "$env:SystemRoot\System32\sc.exe" delete $name
     }
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue
     throw
+} finally {
+    if ($authLock) { $authLock.Dispose() }
+    if ($yamlLock) { $yamlLock.Dispose() }
+    if ($ready) { $ready.Dispose() }
 }

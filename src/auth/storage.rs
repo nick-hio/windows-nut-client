@@ -91,6 +91,11 @@ fn read(path: &Path, flags: OpenFlags) -> Result<Auth> {
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+    // A manual downgrade may have created a password after initialization.
+    ensure!(
+        blob.is_some() || !path.with_added_extension("password").try_exists()?,
+        "Conflicting dashboard credentials. Use --reset-password."
+    );
     let hash = blob
         .map(|data| validate(String::from_utf8(protect(&data, false)?)?))
         .transpose()?;
@@ -189,6 +194,20 @@ mod tests {
         let db = Connection::open(path.with_added_extension("auth.sqlite3")).unwrap();
         db.execute("DELETE FROM admin", []).unwrap();
         assert!(load(&path, "another seed", false).is_err());
+    }
+
+    #[test]
+    fn password_set_during_manual_downgrade_requires_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        assert_eq!(load(&path, "", false).unwrap(), None);
+        let hash = crate::auth::hash_password("legacy password").unwrap();
+        fs::write(path.with_added_extension("password"), &hash).unwrap();
+        let auth = Auth::load(&path, "ignore this", false);
+        assert!(auth.locked && !auth.passwordless());
+        assert!(check(&path).is_err());
+        publish(&path, prepare(&path, Some(&hash), false).unwrap(), true).unwrap();
+        assert_eq!(load(&path, "", false).unwrap(), Some(hash));
     }
 
     #[test]

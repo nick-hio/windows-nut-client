@@ -8,6 +8,16 @@ from pathlib import Path
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         command = self.rfile.readline()
+        if command == b'USERNAME "monitor"\n':
+            self.wfile.write(b"OK\n")
+            if self.rfile.readline() != b'PASSWORD "fixture"\n':
+                self.wfile.write(b"ERR ACCESS-DENIED\n")
+                return
+            self.wfile.write(b"OK\n")
+            command = self.rfile.readline()
+            if command == b"LOGIN test\n":
+                self.wfile.write(b"OK\n")
+                return
         if command == b"LIST UPS\n":
             self.wfile.write(b'BEGIN LIST UPS\nUPS test "Office UPS"\nEND LIST UPS\n')
             return

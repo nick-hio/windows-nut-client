@@ -16,9 +16,9 @@ Choose **one** way to run the monitor on each PC.
 
 Use the Windows service to monitor the UPS before sign-in and after sign-out. It can start and keep running on battery. It has no desktop window or tray icon.
 
-To switch from the desktop app, save your changes and connect to mains power. Select **Run unattended** in the Windows controller and approve the administrator prompt. Live monitoring requires a fresh online UPS reading and no pending power action at the start and end of the switch. The desktop monitor closes during the switch. If installation fails after it closes, verify the service is stopped before reopening the desktop app. Reload the dashboard and verify fresh readings. Leave the desktop copy closed.
+To switch from the desktop app, save your changes and connect to mains power. Select **Run unattended** in the Windows controller and approve the administrator prompt. Live monitoring requires a fresh online UPS reading and no pending power action at the start and end of the switch. WNC tests live UPS access with the service credentials before closing the desktop monitor. If installation fails after it closes, verify the service is stopped before reopening the desktop app. Open the dashboard on the reported port and verify fresh readings. Leave the desktop copy closed.
 
-WNC copies the saved YAML, dashboard password state, active port, and NUT credentials and host from your `.env` files. Personal environment variables do not follow you to the service. Put required NUT credentials in `.env` before switching. History and hooks stay in the original folder. Review any hooks before installing them as SYSTEM.
+WNC copies the saved YAML, dashboard password state, dashboard port setting, and NUT credentials and host from your `.env` files. Personal environment variables do not follow you to the service. Put required NUT credentials in `.env` before switching. If Windows assigned a temporary port, the service requests a free port at each start. Check `monitor.log` for the address. History and hooks stay in the original folder. Review any hooks before installing them as SYSTEM.
 
 For manual migration, exit the desktop app. Run the command below as administrator with `-FromConfig ".\config.yaml"` appended to keep your settings and dashboard access.
 
@@ -72,7 +72,7 @@ Sign out and select **Forgot password?**. In PowerShell on the monitor PC, run `
 
 WNC remembers the first startup even if you leave the password unset. Changing, adding or removing `WNC_ADMIN_TOKEN` later has no effect. Once initialized, you can remove the initial value from your environment and `.env`. It cannot be used as a bearer token. Sessions expire after 12 hours or a restart.
 
-Back up `config.yaml.auth.sqlite3` with your settings. WNC encrypts the salted Argon2id verifier with Windows DPAPI on this PC. Restrict file permissions because other users on this PC can decrypt the verifier if they can read the file. The backup only works on the same Windows installation. If WNC cannot read the verifier, monitoring continues with dashboard access locked. Use the recovery steps above to set a new password. Upgrades import an existing `.password` file before considering any old setup token. If you never set a password, the old token in `.env` becomes your initial password.
+Back up `config.yaml.auth.sqlite3` with your settings. WNC encrypts the salted Argon2id verifier with Windows DPAPI on this PC. Restrict file permissions because other users on this PC can decrypt the verifier if they can read the file. The backup only works on the same Windows installation. If WNC cannot read the verifier, monitoring continues with dashboard access locked. Use the recovery steps above to set a new password. Upgrades import an existing `.password` file before considering any old setup token. If you never set a password, the old token in `.env` becomes your initial password. If an older version created a password after you initialized WNC without one, use recovery to resolve the conflict.
 
 ## Set shutdown rules
 
@@ -199,6 +199,8 @@ Run this example from the executable folder. Create the configuration folder fir
 ### Windows service
 
 Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Restart-Service WindowsNUTMonitor` as administrator. To remove the service, stop it and run `sc.exe delete WindowsNUTMonitor`. Keep the installation directory until you have a private backup.
+
+**Interrupted installation** · Check the service status first. If the service is running, check `monitor.log` for the dashboard address. If a stopped, manual service was left behind, remove it as described above and move the installation directory to a private backup before retrying.
 
 **Migrating a scheduled task** · While on mains power, stop the old task, back up its entire directory privately and unregister it. Move the old directory aside. Run the installer with `-FromConfig "C:\path\to\backup\config.yaml"` to import the saved YAML, NUT credentials and matching `.auth.sqlite3` or legacy `.password` before startup. If neither password file exists, first open the backup with the desktop app, set a password and select **Run unattended**. Verify fresh readings. Never run both monitors together.
 
