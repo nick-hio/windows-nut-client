@@ -9,7 +9,7 @@ use windows_sys::Win32::{
         TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
     },
     System::{
-        Power::{IsPwrHibernateAllowed, IsPwrSuspendAllowed, SetSuspendState},
+        Power::{IsPwrHibernateAllowed, SetSuspendState},
         Threading::{GetCurrentProcess, OpenProcessToken},
     },
 };
@@ -18,14 +18,11 @@ pub fn run(hibernate: bool) -> Result<()> {
     // SAFETY: pointers are local, the process token is closed exactly once,
     // and no handles or privilege changes are shared with the parent.
     unsafe {
-        ensure!(
-            if hibernate {
-                IsPwrHibernateAllowed()
-            } else {
-                IsPwrSuspendAllowed()
-            },
-            "Power action unavailable"
-        );
+        // Let Windows decide whether sleep is supported. IsPwrSuspendAllowed
+        // checks only S1–S3 and would veto S0 Modern Standby machines.
+        if hibernate {
+            ensure!(IsPwrHibernateAllowed(), "Hibernation unavailable");
+        }
         let mut privileges = TOKEN_PRIVILEGES {
             PrivilegeCount: 1,
             ..Default::default()

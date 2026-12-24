@@ -65,7 +65,7 @@ Set these properties under `shutdown`. Use [config.example.yaml](config.example.
 
 The ordinary thresholds and delay accept integer seconds from 0 to 604800. A null threshold disables that trigger. The example explicitly sets 25% and 300 seconds.
 
-The monitor uses [SetSuspendState](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-setsuspendstate) for sleep and hibernation. It needs shutdown rights and Windows support for that power state. A rejected action is logged and retried. Wake events stay enabled. Monitoring pauses during suspension. Sleep draws power and can lose work if power fails. Shutdown reasons and forced app closure apply only to shutdown. Emergency and contact-loss requests still use shutdown.
+The monitor uses [SetSuspendState](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-setsuspendstate) for sleep and hibernation. It needs shutdown rights and Windows support for that power state. Check available states with `powercfg /a`. Windows decides whether it can enter sleep, including on [Modern Standby](https://learn.microsoft.com/en-us/windows/win32/power/system-power-states) hardware. A rejected action is logged and retried. Wake events stay enabled. Monitoring pauses during suspension. Sleep draws power and can lose work if power fails. Shutdown reasons and forced app closure apply only to shutdown. Emergency and contact-loss requests still use shutdown.
 
 ### Ordinary countdowns
 

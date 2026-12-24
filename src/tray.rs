@@ -47,9 +47,17 @@ impl Tray {
         let last = previous.map(|p| p.power);
         if last != Some(self.power) {
             match self.power {
+                OnBattery if self.pending => {
+                    return Some(
+                        "UPS is running on battery. Countdown started. Open the dashboard for details.",
+                    );
+                }
                 OnBattery => return Some("UPS is running on battery."),
                 LowBattery => return Some("UPS battery is low."),
                 ForcedShutdown => return Some("UPS requested forced shutdown."),
+                Unknown if self.pending => {
+                    return Some("UPS readings unavailable. Contact loss countdown started.");
+                }
                 Unknown => return Some("UPS readings unavailable. Check the connection."),
                 Online if last == Some(Unknown) => {
                     return Some("UPS connection restored. Power is online.");
@@ -61,7 +69,7 @@ impl Tray {
             }
         }
         (self.pending && !previous.is_some_and(|p| p.pending))
-            .then_some("Power action pending. Open the dashboard for details.")
+            .then_some("Countdown started. Open the dashboard for details.")
     }
 
     // Bottom-up BGRA icon. A dim segment shows unused capacity. Gray with a
@@ -114,6 +122,10 @@ fn tray_transitions() {
     sample.power = Power::OnBattery;
     let outage = Tray::new(&sample, false);
     assert!(outage.alert(Some(online)).is_some());
+    let combined = Tray::new(&sample, true);
+    let message = combined.alert(Some(online)).unwrap();
+    assert!(message.contains("battery") && message.contains("Countdown"));
+    assert!(combined.alert(Some(combined)).is_none());
     assert_ne!(online.pixels(), outage.pixels());
     sample.battery_percent = Some(25.);
     let falling = Tray::new(&sample, false);
