@@ -27,11 +27,10 @@ pub struct Point {
     update: Option<i64>,
 }
 
-// A day of readings stays in memory, so store each without padding. Metrics
-// keep their exact bits. A missing one is NaN, which neither NUT parsing nor
-// JSON can produce. Zero marks a reading without an update.
+// A day of readings stays in memory, so avoid the padding of three Options.
+// Metrics keep their exact bits. A missing one is NaN, which neither NUT parsing
+// nor JSON can produce. Zero marks a reading without an update.
 #[derive(Clone, Copy)]
-#[repr(Rust, packed(2))]
 struct Compact {
     at: i64,
     battery: f64,
