@@ -12,6 +12,7 @@ use std::{
 use tokio::{
     process::Command,
     sync::Semaphore,
+    task::spawn_blocking,
     time::{sleep, timeout},
 };
 
@@ -129,7 +130,12 @@ impl Hooks {
                 if delay > 0 {
                     sleep(Duration::from_secs(delay)).await;
                 }
-                let result = timeout(Duration::from_secs(30), cmd.status()).await;
+                // Windows can take seconds to open a program on a network share.
+                // Never start one on the poller's thread.
+                let result = timeout(Duration::from_secs(30), async {
+                    spawn_blocking(move || cmd.spawn()).await??.wait().await
+                })
+                .await;
                 if !matches!(result, Ok(Ok(status)) if status.success()) {
                     crate::log::record(&dir, format_args!("Hook {} failed", index + 1));
                 }
