@@ -299,7 +299,9 @@ impl Archive {
         let open = move || -> rusqlite::Result<Connection> {
             let db = Connection::open(&open_path)?;
             db.busy_timeout(std::time::Duration::from_millis(250))?;
-            db.execute_batch("PRAGMA journal_mode=WAL;
+            // Loading the overview would fill the default 2 MB page cache for
+            // good. An insert needs about ten 4 KB pages, even after 90 days.
+            db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA cache_size=-128;
               CREATE TABLE IF NOT EXISTS samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
               CREATE INDEX IF NOT EXISTS timeline ON samples(at);")?;
             Ok(db)
@@ -380,10 +382,14 @@ impl Archive {
                             let _ = cache.set(points.snapshot());
                         }
                         let saved = db
-                            .execute(
-                                "INSERT OR REPLACE INTO samples VALUES (?1,?2,?3)",
-                                params![source, point.at, serde_json::to_string(point).unwrap()],
-                            )
+                            .prepare_cached("INSERT OR REPLACE INTO samples VALUES (?1,?2,?3)")
+                            .and_then(|mut insert| {
+                                insert.execute(params![
+                                    source,
+                                    point.at,
+                                    serde_json::to_string(point).unwrap()
+                                ])
+                            })
                             .is_ok();
                         if saved && pending_marker {
                             match recover_update(db, &marker, &published) {
