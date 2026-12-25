@@ -631,12 +631,45 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
 
 fn ensure_config(path: &std::path::Path) -> Result<()> {
     if !path.try_exists()? {
-        fs::File::create_new(path).and_then(|mut f| {
-            std::io::Write::write_all(&mut f, include_bytes!("../config.example.yaml"))
-        })?;
+        let mut raw = include_str!("../config.example.yaml").to_owned();
+        // A missing YAML file alone isn't permission to prune an existing archive.
+        if path
+            .with_added_extension("sqlite3")
+            .try_exists()
+            .unwrap_or(true)
+        {
+            let mut config: Config = serde_saphyr::from_str(&raw)?;
+            config.history_days = 0;
+            raw = serde_saphyr::to_string(&config)?;
+        }
+        std::io::Write::write_all(&mut fs::File::create_new(path)?, raw.as_bytes())?;
         log::record(path.parent().unwrap(), "Created dry-run configuration");
     }
     Ok(())
+}
+
+#[test]
+fn only_new_setups_start_with_ninety_days_of_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let retention = || {
+        ensure_config(&path).unwrap();
+        config::parse(&config::read(&path).unwrap(), &Secrets::test())
+            .unwrap()
+            .history_days
+    };
+    assert_eq!(retention(), 90);
+
+    for (setting, expected) in [("", 0), ("history_days: 0", 0), ("history_days: 180", 180)] {
+        let saved = format!("nut: {{host: localhost, ups: ups}}\nshutdown: {{}}\n{setting}");
+        fs::write(&path, &saved).unwrap();
+        assert_eq!(retention(), expected);
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    }
+
+    fs::remove_file(&path).unwrap();
+    fs::File::create(path.with_added_extension("sqlite3")).unwrap();
+    assert_eq!(retention(), 0);
 }
 
 // Only these fixed messages are safe to show from the SYSTEM check.

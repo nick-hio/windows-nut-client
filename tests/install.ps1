@@ -30,6 +30,7 @@ try {
     "WNC_ADMIN_TOKEN=$seed" | Set-Content "$sourceDir/.env" -Encoding ascii
     & "$seedDir/wnc.exe" --seed-service $sourceDir
     if ($LASTEXITCODE -or (Test-Path "$seedDir/.env") -or !(Test-Path "$seedDir/config.yaml")) { throw 'Service seeding failed' }
+    if ((Get-Content "$seedDir/config.yaml") -notcontains 'history_days: 90') { throw 'Unexpected service history limit' }
     $initial = (Get-FileHash "$seedDir/config.yaml.auth.sqlite3").Hash
     'WNC_ADMIN_TOKEN=later' | Set-Content "$sourceDir/.env" -Encoding ascii
     & "$seedDir/wnc.exe" --seed-service $sourceDir
@@ -146,6 +147,7 @@ try {
     $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
     $prefs = Invoke-RestMethod "$base/api/config" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
     if ($prefs.desktop -or $prefs.config.nut.ups -ne 'migrated') { throw 'Unexpected controller or lost settings' }
+    if ($prefs.config.history_days -ne 0) { throw 'Migration changed unlimited history' }
     if (!$status.dry_run -or $status.machines) { throw 'Unsafe defaults' }
     if ((Invoke-WebRequest $base -UseBasicParsing).Content -notmatch 'Windows NUT Client') { throw 'Missing dashboard' }
     # This candidate registers with SCM but never acknowledges the first

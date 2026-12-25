@@ -6,7 +6,7 @@ nut:
   secondary: false
 poll_seconds: 5
 power_api_enabled: true
-history_days: 0
+history_days: 90
 updates:
   enabled: false
   day: 0

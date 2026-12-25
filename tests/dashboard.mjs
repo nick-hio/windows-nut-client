@@ -469,6 +469,21 @@ test("disabling scheduled updates allows a cleared time and keeps the last valid
   assert.deepEqual(app.writes[0].config.updates,{enabled:false,day:2,time:"17:32"});
 });
 
+test("History shows the configured limit and saves a blank field as unlimited", async () => {
+  const app = dashboard();
+  await app.login();
+  const data = { source: "A", sources: ["A"], history: [], start: 0, end: 1000 };
+  const settings = (history_days) => ({ ...config, config: { ...config.config, history_days } });
+  app.replies.push(settings(90), data);
+  await app.ui.historyNav.onclick();
+  assert.equal(app.ui.history_days.valueAsNumber, 90);
+  app.ui.history_days.value = "";
+  app.replies.push(settings(0), dry, data);
+  await app.ui.retentionForm.onsubmit(submit);
+  assert.equal(app.writes[0].config.history_days, 0);
+  assert.equal(app.ui.history_days.value, "");
+});
+
 test("a failed UPS selection keeps the label paired with the visible history", async () => {
   const app = dashboard();
   await app.login();
