@@ -623,11 +623,13 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
 fn restore_failure_preserves_writer() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.yaml");
-    let config = crate::config::parse(
+    let mut config = crate::config::parse(
         include_str!("../config.example.yaml"),
         &crate::config::Secrets::test(),
     )
     .unwrap();
+    // Keep the malformed row at timestamp 1 until the restore reads it.
+    config.history_days = 0;
     let archive = Archive::open(&path, &config).unwrap();
     let db = Connection::open(&archive.path).unwrap();
     db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;").unwrap();

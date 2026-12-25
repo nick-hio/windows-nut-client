@@ -29,7 +29,7 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 | `poll_seconds` | `5` | Seconds between a completed NUT read and the next poll, 1–60 |
 | `keep_running_on_close` | `true` | Hide the Windows app window in the taskbar tray on close. Set to `false` to stop the monitor on close. Applies only to direct desktop launches. |
 | `power_api_enabled` | `true` | Allow reachable clients to read `/api/power` without a token. When disabled, reads return HTTP 404. |
-| `history_days` | `0` | Days to keep, 1–36500. Zero keeps all history. |
+| `history_days` | `90` for new setups | Keep 1–36500 days of readings. Set to `0` or omit the key to keep all history. |
 | `updates.enabled` | `false` | Install the latest stable GitHub release automatically. |
 | `updates.day` | `0` | Sunday (0) through Saturday (6). |
 | `updates.time` | `"03:00"` | Monitor local time in 24-hour HH:MM format. |

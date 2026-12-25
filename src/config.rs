@@ -17,6 +17,7 @@ pub struct Config {
     #[serde(default = "enabled")]
     pub notifications: bool,
     pub shutdown: Shutdown,
+    // Older YAML without this key must keep unlimited history on upgrade.
     #[serde(default)]
     pub history_days: u32,
     #[serde(default)]

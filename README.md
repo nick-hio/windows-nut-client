@@ -116,7 +116,11 @@ On **Overview**, choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **2
 
 Open **History** to browse saved UPS sources in six-hour windows. Choose **Earlier**, **Later**, **Latest** or jump to the end of a date in your selected time zone. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
 
-A storage warning means WNC could not save readings. It retries on the next poll and buffers up to 256 failed writes in memory. Longer outages can lose readings. The graph marks gaps in recorded data. WNC stores history in `config.yaml.sqlite3` beside the configuration. By default it keeps all readings. Set a retention period in days to delete older records across all sources on save and hourly. Only fresh polls can trigger shutdown.
+WNC stores readings in `config.yaml.sqlite3` beside the configuration. New setups keep **90 days** of readings. Upgrades preserve your settings, including unlimited history. If WNC recreates a missing configuration beside an existing history database, it keeps all readings.
+
+In **History** under **Retention**, enter a number of days or leave the field blank to keep all readings. When you set a limit, WNC deletes older readings across all UPS sources on save and then hourly.
+
+A storage warning means WNC could not save readings. It retries on the next poll and buffers up to 256 failed writes in memory. Longer outages can lose readings. The graph marks gaps in recorded data. Only fresh polls can trigger shutdown.
 
 Change the time zone on **Overview**, or preview it in **Preferences** and select **Save changes**. The choice stays in this browser.
 
