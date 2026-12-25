@@ -41,7 +41,7 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
     left = 50,
     right = w - 54,
     bottom = h - 28;
-  const max = Math.max(100, ...points.map((p) => Math.ceil(p.load / 100) * 100));
+  const max = points.reduce((max, p) => Math.max(max, Math.ceil(p.load / 100) * 100), 100);
   const x = (at) => left + ((right - left) * (at - start)) / (end - start);
   const y = (value) => bottom - ((bottom - 20) * value) / max;
   let svg = `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Battery charge and UPS load from ${time(start)} to ${time(end)}">
@@ -77,9 +77,12 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
       svg += `<path d="${path}" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" ${key === "load" ? 'stroke-dasharray="6 4"' : ""}/>`;
       path = "";
     }
-    for (const p of points) {
+    for (const [i, p] of points.entries()) {
       if (p.gap || p[key] == null) finish();
       if (p[key] == null) continue;
+      // A reading between two equal ones does not shape the line.
+      const next = points[i + 1];
+      if (path && last[key] === p[key] && next?.[key] === p[key] && !next.gap) continue;
       if (!path) first = x(p.at);
       path += (path ? "L" : "M") + x(p.at).toFixed(2) + "," + y(p[key]).toFixed(2);
       last = p;
@@ -95,31 +98,49 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
   return svg + "</svg>";
 }
 
-let minutes = 60;
+// Replacing equal markup repeats layout, paint and icon requests.
+const drawn = {};
+function draw(id, html) {
+  if (drawn[id] !== html) $(id).innerHTML = drawn[id] = html;
+}
+
+let minutes = 60,
+  plotted = [],
+  plottedEnd = 0;
 function renderHistory(data) {
+  if (document.hidden) return; // Drawn when the page is visible again.
   const end = data.generated_at_ms,
     start = end - minutes * 60000;
-  const { points, events, intervals } = historyWindow(data.history, start, end, data.state.power);
+  const daily = historyWindow(data.history, end - 86400000, end, data.state.power);
+  const points = daily.points.filter((p) => p.at >= start);
+  const events = daily.events.filter((e) => e.at >= start);
+  const intervals = daily.intervals.filter((i) => i.end >= start);
   for (const m of [15, 60, 360, 720, 1440]) $("range" + m).setAttribute("aria-pressed", m === minutes);
   const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
   const day = formatter({ dateStyle: "medium" }).format;
   const multipleDays = events.length && day(events[0].at) !== day(events.at(-1).at);
-  $("plot").innerHTML = points.some((p) => p.battery != null || p.load != null || p.update != null)
-    ? chart(points, intervals, start, end, $("plot").clientWidth, time)
-    : '<p class="empty">No readings in this range</p>';
+  // Without a new reading the chart only slides. Let it wait for up to two pixels.
+  const width = $("plot").clientWidth;
+  const view = [minutes, width, time, points.length, points.at(-1)?.at, data.state.power];
+  if (Math.abs(end - plottedEnd) * width > 2 * (end - start) || view.some((value, i) => value !== plotted[i])) {
+    plotted = view;
+    plottedEnd = end;
+    draw("plot", points.some((p) => p.battery != null || p.load != null || p.update != null)
+      ? chart(points, intervals, start, end, width, time)
+      : '<p class="empty">No readings in this range</p>');
+  }
   const icon = (name) => `<svg aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`;
-  $("intervals").innerHTML = intervals
+  draw("intervals", intervals
     .slice(-3)
     .map((i) => {
       const seconds = Math.round((i.end - i.start) / 1000);
       const duration = seconds >= 60 ? Math.floor(seconds / 60) + " min" : seconds + " sec";
       return `<span class="event">${icon("battery-medium")} On battery ${time(i.start)}${i.active ? " – now" : seconds ? " – " + time(i.end) : ""}${seconds ? " · " + duration : ""}</span>`;
     })
-    .join("");
-  $("dates").textContent = events.length && !multipleDays ? day(events[0].at) : "";
-  const daily = historyWindow(data.history, end - 86400000, end, data.state.power).events;
+    .join(""));
+  setText("dates", events.length && !multipleDays ? day(events[0].at) : "");
   $("allEvents").archiveEnd = events[0] && end - events[0].at > 21600000 ? events[0].at : undefined;
-  $("events").innerHTML = eventRows(events.slice(0, 100), daily.length, multipleDays);
+  draw("events", eventRows(events.slice(0, 100), daily.events.length, multipleDays));
 }
 
 function eventRows(events, count, multipleDays) {

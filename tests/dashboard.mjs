@@ -31,10 +31,10 @@ function dashboard(passwordless = false) {
     ui[id].elements = Array.from(body.matchAll(/id="([^"]+)"/g), m => ui[m[1]]);
   }
   let poll, tick, now = 0;
-  const replies = [], writes = [], reads = [];
+  const replies = [], writes = [], reads = [], document = {};
   runInNewContext(read("history.js") + "\n" + read("app.js"), {
     window: {}, structuredClone,
-    document: {
+    document: Object.assign(document, {
       getElementById: (id) => ui[id],
       createElement: () => ({
         setAttribute() {},
@@ -42,7 +42,7 @@ function dashboard(passwordless = false) {
         prepend(input) { this.input = input; },
         get valueAsNumber() { return Number(this.value); },
       }),
-    },
+    }),
     Option: function () {},
     AbortSignal,
     performance: { now: () => now },
@@ -61,7 +61,7 @@ function dashboard(passwordless = false) {
     },
   });
   return {
-    ui, replies, writes, reads,
+    ui, replies, writes, reads, document,
     async openYaml() {
       await ui.settings.onclick();
       await ui.editYaml.onclick();
@@ -407,6 +407,22 @@ test("time zone preview can be saved without rewriting server config", async () 
   assert.equal(app.ui.timezone.value,"America/New_York");
 });
 
+test("dates follow a PC time zone change that keeps today's offset", async (t) => {
+  const original = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  t.after(() => { process.env.TZ = original; });
+  const summer = { ...dry, state: { power: "online", sampled_at: "2025-07-01T12:00:00Z" } };
+  const app = dashboard();
+  // Both zones are at UTC-7 in winter. Only Denver changes its clocks.
+  process.env.TZ = "America/Denver";
+  await app.login(summer);
+  assert.match(app.ui.sample.textContent, /06:00:00 MDT/);
+  process.env.TZ = "America/Phoenix";
+  app.advance(3000);
+  app.replies.push(summer);
+  await app.poll();
+  assert.match(app.ui.sample.textContent, /05:00:00 MST/);
+});
+
 test("range and time zone apply to real events and metrics", async () => {
   const app = dashboard();
   await app.login({ ...dry, generated_at_ms: 3600000,
@@ -437,6 +453,53 @@ test("12 hours numbers visible events against the full day and highlights an upd
   assert.match(app.ui.events.innerHTML, /#3/);
   assert.doesNotMatch(app.ui.events.innerHTML, /#2/);
   assert.match(app.ui.plot.innerHTML, /<title>Update/);
+});
+
+test("the chart keeps the ends of level stretches and every gap", () => {
+  const draw = runInNewContext(read("history.js") + "\nchart");
+  const points = [5, 5, 5, 7, 7, 7, 7, null, 7].map((battery, at) => ({ at, battery, load: null, gap: at === 5 }));
+  const svg = draw(points, [], 0, 8, 904, String);
+  const lines = [...svg.matchAll(/<path d="([^"]+)" stroke="var\(--line\)"/g)].map((m) => m[1].replaceAll(/,[\d.]+/g, ""));
+  assert.deepEqual(lines, ["M50.00L250.00L350.00L450.00", "M550.00L650.00", "M850.00l0.01"]);
+});
+
+test("a refresh rewrites only what changed", async () => {
+  const app = dashboard();
+  const history = [{ at: 1000, power: "on_battery", battery: 90, load: 20 }, { at: 9000, power: "online", battery: 91, load: 20 }];
+  const status = { ...dry, generated_at_ms: 10000, history };
+  await app.login(status);
+  app.ui.plot.clientWidth = 900;
+  app.ui.range15.onclick();
+  const writes = [];
+  for (const [id, key] of [["power", "textContent"], ["events", "innerHTML"], ["plot", "innerHTML"]]) {
+    let value = app.ui[id][key];
+    Object.defineProperty(app.ui[id], key, { get: () => value, set(next) { writes.push(id); value = next; } });
+  }
+  app.replies.push({ ...status, generated_at_ms: 11000 });
+  await app.poll();
+  assert.deepEqual(writes, []);
+  app.replies.push({ ...status, generated_at_ms: 14000 });
+  await app.poll();
+  assert.deepEqual(writes, ["plot"]);
+  app.replies.push({ ...status, generated_at_ms: 14500, state: { power: "on_battery" },
+    history: [...history, { at: 14400, power: "on_battery", battery: 91, load: 20 }] });
+  await app.poll();
+  assert.deepEqual(writes, ["plot", "power", "plot", "events"]);
+});
+
+test("a hidden page keeps its readings and draws the chart when it is visible again", async () => {
+  const app = dashboard();
+  await app.login();
+  app.document.hidden = true;
+  app.replies.push({ ...dry, generated_at_ms: 2000, state: { power: "on_battery" },
+    history: [{ at: 1000, power: "on_battery", battery: 64, load: 20 }] });
+  await app.poll();
+  assert.equal(app.ui.power.textContent, "On battery");
+  assert.doesNotMatch(app.ui.plot.innerHTML, /64%/);
+  app.document.hidden = false;
+  app.document.onvisibilitychange();
+  assert.match(app.ui.plot.innerHTML, /64%/);
+  assert.match(app.ui.events.innerHTML, /On battery/);
 });
 
 test("save weekly updates without changing the shutdown rules",async () => {
