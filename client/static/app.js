@@ -1,4 +1,8 @@
 const $ = (id) => document.getElementById(id);
+// Writing equal text still replaces the node and repeats layout and paint.
+function setText(id, text) {
+  if ($(id).textContent !== text) $(id).textContent = text;
+}
 let token, timer, lastStatus, countdown, deadline;
 let session = 0,
   statusRequest = 0,
@@ -38,8 +42,23 @@ const clockOptions = {
   hourCycle: "h23",
   timeZoneName: "short",
 };
+// Building a formatter costs far more than using one, so keep the last few.
+// The key follows a time zone change on this PC. Reading the PC's zone also
+// builds a formatter, so check it at most once a second.
+const formatters = new Map();
+let localZone;
+let localZoneRead = -Infinity;
 function formatter(options, select = zone) {
-  return new Intl.DateTimeFormat("en-US", { timeZone: select.value || undefined, ...options });
+  if (performance.now() - localZoneRead >= 1000) {
+    localZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    localZoneRead = performance.now();
+  }
+  const key = JSON.stringify([select.value || localZone, options]);
+  if (!formatters.has(key)) {
+    if (formatters.size === 12) formatters.clear();
+    formatters.set(key, new Intl.DateTimeFormat("en-US", { timeZone: select.value || undefined, ...options }));
+  }
+  return formatters.get(key);
 }
 function formatDate(timestamp, select = zone) {
   const date = new Date(timestamp);
@@ -58,7 +77,7 @@ for (const m of [15, 60, 360, 720, 1440]) {
     renderHistory(lastStatus);
   };
 }
-window.onresize = () => {
+window.onresize = document.onvisibilitychange = () => {
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 };
 const labels = {
@@ -98,12 +117,12 @@ async function api(path, body) {
 function updateCountdown() {
   const seconds = Math.ceil((deadline - performance.now()) / 1000);
   const label = lastStatus.state.power === "unknown" ? "Contact loss" : "Pending";
-  $("action").textContent = seconds > 0 ? label + " · " + seconds + "s" : "Awaiting next poll";
+  setText("action", seconds > 0 ? label + " · " + seconds + "s" : "Awaiting next poll");
   if (lastStatus.controls) {
     const action = lastStatus.rules.action ?? "shutdown";
     const label = { shutdown: "Shutdown", hibernate: "Hibernate", sleep: "Sleep" }[action];
-    $("countdownLabel").textContent = (lastStatus.dry_run ? "Dry run · " : "") + label +
-      (seconds > 0 ? " in " + seconds + "s" : " · Awaiting next poll");
+    setText("countdownLabel", (lastStatus.dry_run ? "Dry run · " : "") + label +
+      (seconds > 0 ? " in " + seconds + "s" : " · Awaiting next poll"));
     $("remaining").max = lastStatus.rules.delay_seconds + (lastStatus.controls.extended ? 60 : 0);
     $("remaining").value = Math.max(0, seconds);
     $("extend").disabled = seconds <= 0 || changingCountdown || lastStatus.controls.extended;
@@ -129,12 +148,12 @@ function show(data, requestedAt) {
   $("archiveFailure").hidden = data.archive_available !== false;
   if (data.updates) showUpdates(data.updates);
   const state = data.state;
-  $("source").textContent = $("serverSource").textContent = data.ups + " @ " + data.host;
-  $("power").textContent = $("serverState").textContent = labels[state.power];
+  for (const id of ["source", "serverSource"]) setText(id, data.ups + " @ " + data.host);
+  for (const id of ["power", "serverState"]) setText(id, labels[state.power]);
   for (const id of ["indicator", "serverPower"]) $(id).classList.toggle("alert", state.power !== "online");
-  $("sample").textContent = state.sampled_at
+  setText("sample", state.sampled_at
     ? "Updated " + formatDate(state.sampled_at)
-    : data.nut_error || "No current UPS data";
+    : data.nut_error || "No current UPS data");
   $("charge").style.width = (state.battery_percent ?? 0) + "%";
   const seconds = state.runtime_seconds;
   for (const [id, value, unit] of [
@@ -146,6 +165,7 @@ function show(data, requestedAt) {
       seconds < 60 ? " sec" : " min",
     ],
   ]) {
+    if ($(id).textContent === (value == null ? "—" : value + unit)) continue;
     $(id).textContent = value == null ? "—" : String(value);
     if (value != null) {
       const suffix = document.createElement("small");
@@ -154,23 +174,22 @@ function show(data, requestedAt) {
     }
   }
   const ordinary = data.rules.action ?? "shutdown";
-  $("rulesTitle").textContent = ({sleep:"Sleep", hibernate:"Hibernate", shutdown:"Shutdown"})[ordinary] + " rules";
-  $("mode").textContent = data.dry_run ? "Dry run" : "Live";
+  setText("rulesTitle", ({sleep:"Sleep", hibernate:"Hibernate", shutdown:"Shutdown"})[ordinary] + " rules");
+  setText("mode", data.dry_run ? "Dry run" : "Live");
   $("mode").classList.toggle("live", !data.dry_run);
   $("countdown").hidden = !data.controls;
   if (data.action === "pending") updateCountdown();
-  else $("action").textContent = labels[data.action];
-  if (state.power === "on_battery" && ordinary !== "shutdown" && data.action === "dry_run") {
-    $("action").textContent = "Would " + ordinary;
-  }
-  $("failure").textContent = data.shutdown_error ? "Power action failed · " + data.shutdown_error : "";
+  else if (state.power === "on_battery" && ordinary !== "shutdown" && data.action === "dry_run") {
+    setText("action", "Would " + ordinary);
+  } else setText("action", labels[data.action]);
+  setText("failure", data.shutdown_error ? "Power action failed · " + data.shutdown_error : "");
   $("warning").hidden = data.dry_run || data.force;
   $("forceSummary").hidden = !data.force;
   for (const key of criteria) {
     const value = data.rules[key];
     $(key + "Summary").hidden = value == null;
     const [scale, unit] = units(key, value);
-    $(key + "Value").textContent = value / scale + (unit === "%" ? "%" : " " + unit);
+    setText(key + "Value", value / scale + (unit === "%" ? "%" : " " + unit));
   }
   if (page === "device") showDevice(data);
   if (page === "diagnostics") {
@@ -205,8 +224,21 @@ async function changeCountdown(choice) {
 $("extend").onclick = () => changeCountdown("extend");
 $("expedite").onclick = () => changeCountdown("now");
 
-function fetchStatus() {
-  return api(page === "device" ? "status?variables=true" : "status");
+// The full history from the last status reply, and the name the monitor gave it.
+// The next reply then needs only the readings that changed. Save and countdown
+// replies are complete and leave this alone.
+let known = { cursor: "" };
+async function fetchStatus() {
+  const base = known, query = [];
+  if (page === "device") query.push("variables=true");
+  if (base.cursor !== undefined) query.push("since=" + base.cursor);
+  const data = await api("status" + (query.length ? "?" + query.join("&") : ""));
+  if (data.history_keep) {
+    const [start, end] = data.history_keep;
+    data.history = base.history.filter((p) => p.at >= start && p.at < end).concat(data.history);
+  }
+  known = { cursor: data.history_cursor, history: data.history };
+  return data;
 }
 
 async function refresh() {
@@ -367,13 +399,13 @@ $("autoUpdate").onchange = () => {
   $("updateTime").required = $("autoUpdate").checked;
 };
 function showUpdates(info) {
-  $("version").textContent = "Version " + info.current;
-  $("updateMessage").textContent = info.rollback && info.rollback !== info.current
-    ? "Version " + info.rollback + " rolled back. " + info.message : info.message;
+  setText("version", "Version " + info.current);
+  setText("updateMessage", info.rollback && info.rollback !== info.current
+    ? "Version " + info.rollback + " rolled back. " + info.message : info.message);
   $("checkUpdates").disabled = info.busy || !info.supported;
   $("installUpdate").hidden = !info.latest || info.busy;
   $("available").hidden = !info.latest || page === "prefs";
-  $("available").textContent = "Version " + info.latest + " available · View updates";
+  setText("available", "Version " + info.latest + " available · View updates");
 }
 async function update(install) {
   if (install && (dirty || !confirm("Restart monitoring to install the latest version? You’ll need to sign in again."))) {
