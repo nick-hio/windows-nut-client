@@ -243,6 +243,6 @@ To test the window and tray, sign in to Windows with Explorer running. Run `.\te
 
 Open pull requests against `dev`. Windows CI checks pull requests and pushes to `dev` and `main`. CI also checks the Windows service, update helper and runtime linkage.
 
-The CI job summary shows the size of the Windows x64 release build of `wnc.exe`. When the latest GitHub release includes `wnc.exe`, CI reports the change in bytes and percent. Growth of 5% or more triggers a warning without failing the build.
+The CI job summary shows the size of the Windows x64 release build of `wnc.exe`. Before the first release, CI reports only the current size. After that, each build compares against the latest published `wnc.exe` in bytes and percent. Growth of 5% or more triggers a warning without failing the build. The warning can repeat until the next release.
 
 A merged promotion PR from `dev` into `main` publishes the tested executable, installation bundle and checksums as `v0.2.<workflow run number>`. Merging into `dev` does not publish a release.

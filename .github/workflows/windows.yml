@@ -34,22 +34,24 @@ jobs:
           $size = (Get-Item -LiteralPath target/release/wnc.exe).Length
           $report = '**wnc.exe** (Windows x64 release) — {0:N0} bytes ({1:N2} MiB)' -f $size, ($size / 1MB)
           $baseline = $null
+          $comparison = 'No published wnc.exe size available for comparison.'
           try {
             $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/latest"
             $release = Invoke-RestMethod -Uri $uri -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -TimeoutSec 10
             $baseline = ($release.assets | Where-Object name -eq 'wnc.exe').size
           } catch {
+            if ($_.Exception.Response.StatusCode -ne 404) {
+              $comparison = 'Could not check the latest release. See the size step log.'
+            }
             Write-Host "Latest release lookup failed: $($_.Exception.Message)"
           }
           if ($baseline -gt 0) {
             $delta = $size - $baseline
             $growth = $delta / $baseline
-            $comparison = '{0:+#,##0;-#,##0;0} bytes ({1:+0.00%;-0.00%;0%}) vs {2} ({3:N0} bytes)' -f $delta, $growth, $release.tag_name, $baseline
+            $comparison = '{0:+#,##0;-#,##0;0} bytes ({1:+0.00####%;-0.00####%;0%}) vs {2} ({3:N0} bytes)' -f $delta, $growth, $release.tag_name, $baseline
             if ($growth -ge 0.05) {
               Write-Host "::warning::wnc.exe grew by $comparison"
             }
-          } else {
-            $comparison = 'No published wnc.exe size available for comparison.'
           }
           "$report`n`n$comparison" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY
       - name: Check static Visual C++ runtime linkage
