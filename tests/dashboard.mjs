@@ -32,7 +32,7 @@ function dashboard(passwordless = false) {
   }
   let poll, tick, now = 0;
   const replies = [], writes = [], reads = [];
-  runInNewContext(read("history.js") + "\n" + read("app.js"), {
+  const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
     window: {}, structuredClone,
     document: {
       getElementById: (id) => ui[id],
@@ -61,7 +61,7 @@ function dashboard(passwordless = false) {
     },
   });
   return {
-    ui, replies, writes, reads,
+    ui, replies, writes, reads, history,
     async openYaml() {
       await ui.settings.onclick();
       await ui.editYaml.onclick();
@@ -742,4 +742,61 @@ test("Device never uses a previous UPS snapshot for a new source", async () => {
   await app.poll();
   assert.equal(app.ui.variableCount.textContent, "0");
   assert.equal(app.ui.identity.children[2].lastElementChild.textContent, "—");
+});
+
+test("refreshes add changed readings to the history already loaded", async () => {
+  const app = dashboard();
+  const point = (at, power = "online") => ({ at, power, battery: 90, load: 10, gap: false, update: null });
+  const times = () => app.history().map((p) => p.at);
+  const refresh = async (history, history_cursor, history_keep = null) => {
+    app.replies.push({ ...dry, generated_at_ms: 60, history, history_cursor, history_keep });
+    await app.poll();
+  };
+  await app.login({ ...dry, history: [point(10), point(20), point(25)], history_cursor: "a.20", history_keep: null });
+  assert.equal(app.reads.at(-1), "/api/status?since=");
+  // The newest reading replaces the one that had not settled.
+  await refresh([point(20), point(30, "on_battery")], "a.20", [10, 20]);
+  assert.equal(app.reads.at(-1), "/api/status?since=a.20");
+  assert.deepEqual(times(), [10, 20, 30]);
+  assert.match(app.ui.events.innerHTML, /On battery/);
+  // Readings that left the window go away.
+  await refresh([point(20), point(35), point(50)], "a.50", [20, 20]);
+  assert.deepEqual(times(), [20, 35, 50]);
+  // The server no longer knows the view: archived readings, a new UPS or a restart.
+  await refresh([point(1), point(2)], "b.2");
+  assert.equal(app.reads.at(-1), "/api/status?since=a.50");
+  assert.deepEqual(times(), [1, 2]);
+  await refresh([point(2), point(3)], "b.3", [1, 2]);
+  assert.deepEqual(times(), [1, 2, 3]);
+  // A server without cursors sends everything.
+  await refresh([point(7)]);
+  assert.deepEqual(times(), [7]);
+  await refresh([point(8)]);
+  assert.equal(app.reads.at(-1), "/api/status");
+  assert.deepEqual(times(), [8]);
+});
+
+test("complete replies and late refreshes do not break the history", async () => {
+  const app = dashboard();
+  const point = (at) => ({ at, power: "online", battery: 90, load: 10 });
+  const times = () => app.history().map((p) => p.at);
+  const status = { ...dry, controls: { id: 4, extended: false } };
+  await app.login({ ...status, history: [point(1), point(2)], history_cursor: "a.2" });
+  let release;
+  app.replies.push(new Promise((resolve) => { release = resolve; }));
+  const late = app.poll();
+  // The reply to a countdown change has all readings and no cursor. The next
+  // refresh still extends the last refresh, not that reply.
+  app.replies.push({ ...status, history: [point(1), point(2), point(3), point(4)] },
+    { ...status, history: [point(2), point(3), point(5)], history_cursor: "a.3", history_keep: [1, 2] });
+  await app.ui.extend.onclick();
+  assert.equal(app.reads.at(-1), "/api/status?since=a.2");
+  assert.deepEqual(times(), [1, 2, 3, 5]);
+  release({ ...status, history: [point(2), point(3)], history_cursor: "a.2", history_keep: [1, 2] });
+  await late;
+  assert.deepEqual(times(), [1, 2, 3, 5]);
+  app.replies.push({ ...status, history: [point(2), point(3), point(5), point(6)], history_cursor: "a.5", history_keep: [1, 2] });
+  await app.poll();
+  assert.equal(app.reads.at(-1), "/api/status?since=a.2");
+  assert.deepEqual(times(), [1, 2, 3, 5, 6]);
 });

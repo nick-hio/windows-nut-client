@@ -205,8 +205,21 @@ async function changeCountdown(choice) {
 $("extend").onclick = () => changeCountdown("extend");
 $("expedite").onclick = () => changeCountdown("now");
 
-function fetchStatus() {
-  return api(page === "device" ? "status?variables=true" : "status");
+// The full history from the last status reply, and the name the monitor gave it.
+// The next reply then needs only the readings that changed. Save and countdown
+// replies are complete and leave this alone.
+let known = { cursor: "" };
+async function fetchStatus() {
+  const base = known, query = [];
+  if (page === "device") query.push("variables=true");
+  if (base.cursor !== undefined) query.push("since=" + base.cursor);
+  const data = await api("status" + (query.length ? "?" + query.join("&") : ""));
+  if (data.history_keep) {
+    const [start, end] = data.history_keep;
+    data.history = base.history.filter((p) => p.at >= start && p.at < end).concat(data.history);
+  }
+  known = { cursor: data.history_cursor, history: data.history };
+  return data;
 }
 
 async function refresh() {

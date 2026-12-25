@@ -4,6 +4,7 @@ use crate::nut::{Power, Sample};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -32,6 +33,26 @@ pub struct History {
     latest: Option<Point>,
     archive: Option<Archive>,
     sequence: u64,
+    run: Run,
+}
+
+// Names a run of readings that only grows at the end and expires at the front.
+// Random, so that a dashboard cannot mistake one monitor process for another.
+struct Run(u64);
+impl Default for Run {
+    fn default() -> Self {
+        Self(RandomState::new().build_hasher().finish())
+    }
+}
+
+#[derive(Default)]
+pub struct Changes {
+    pub history: Vec<Point>,
+    /// Identifies this view. Empty before the first reading.
+    pub cursor: String,
+    /// The dashboard keeps its readings from the first of these times until
+    /// just before the second, then adds `history`. None replaces them all.
+    pub keep: Option<(i64, i64)>,
 }
 
 impl History {
@@ -95,6 +116,7 @@ impl History {
         if previous.is_some_and(|p| at < p.at) {
             self.points.clear();
             self.latest = None;
+            self.run = Run::default();
         }
         // Retain every transition, including missing metrics, and a reading
         // every 30 seconds in steady state. Keep the newest poll separately.
@@ -116,43 +138,74 @@ impl History {
         } else {
             self.latest = Some(point);
         }
+        if self.points.len() >= LIMIT {
+            // This drops a reading inside the window, behind archived ones.
+            self.run = Run::default();
+        }
         while self.points.len() >= LIMIT || self.points.get(1).is_some_and(|p| at - p.at > DAY) {
             self.points.pop_front();
         }
     }
 
     pub fn snapshot(&self) -> Vec<Point> {
-        let mut points = Vec::new();
-        if let Some(prior) = self.archive.as_ref().and_then(|a| a.prior.get())
-            && let (Some(first), Some(last)) = (
-                self.points.front(),
-                self.latest.as_ref().or(self.points.back()),
-            )
-        {
-            // A retry may have read back some live samples. Only prepend
-            // readings from before this worker started.
-            let end = prior.partition_point(|p| p.at < first.at);
-            let start = prior[..end]
-                .partition_point(|p| p.at < last.at - DAY)
-                .saturating_sub(1);
-            points.extend_from_slice(&prior[start..end]);
-        }
-        points.extend(self.points.iter().chain(&self.latest).copied());
+        self.since("").history
+    }
+
+    /// Readings to add to the view that `cursor` names, or all of them if that
+    /// view has gone. While the name stays the same, readings before the settled
+    /// one never change. They only leave the window, oldest first.
+    pub fn since(&self, cursor: &str) -> Changes {
+        let (Some(first), Some(settled)) = (self.points.front(), self.points.back()) else {
+            return Changes::default();
+        };
+        let last = self.latest.as_ref().unwrap_or(settled);
+        let oldest = last.at - DAY;
+        // The writer thread can publish either of these at any moment. Read
+        // each once so that the cursor always describes the readings sent.
+        let prior = self.archive.as_ref().and_then(|a| a.prior.get());
         // The writer may have recovered a locked marker after the cache
         // compressed the first reading. Include that exact point in Overview.
-        if let Some(archive) = &self.archive
-            && let Some((source, point)) = archive.recovered.get()
-            && source == &archive.source
-            && points
-                .last()
-                .is_some_and(|last| (0..=DAY).contains(&(last.at - point.at)))
-        {
-            match points.binary_search_by_key(&point.at, |p| p.at) {
-                Ok(i) => points[i] = *point,
-                Err(i) => points.insert(i, *point),
+        let recovered = self.archive.as_ref().and_then(|a| {
+            let (source, point) = a.recovered.get()?;
+            (source == &a.source && (oldest..=last.at).contains(&point.at)).then_some(point)
+        });
+        let view = format!(
+            "{:x}-{}{}",
+            self.run.0,
+            u8::from(prior.is_some()),
+            u8::from(recovered.is_some())
+        );
+        let from = cursor
+            .rsplit_once('.')
+            .filter(|(name, _)| *name == view)
+            .and_then(|(_, at)| at.parse().ok());
+
+        // A retry may have read back some live samples. Only prepend readings
+        // from before this worker started, until live ones fill the window.
+        let prior = match prior {
+            Some(prior) if first.at >= oldest => {
+                let start = prior.partition_point(|p| p.at < oldest).saturating_sub(1);
+                &prior[start..prior.partition_point(|p| p.at < first.at)]
+            }
+            _ => &[],
+        };
+        let after = from.unwrap_or(i64::MIN);
+        let mut history = prior[prior.partition_point(|p| p.at < after)..].to_vec();
+        let live = self.points.partition_point(|p| p.at < after);
+        history.extend(self.points.range(live..).chain(&self.latest).copied());
+        if let Some(point) = recovered.filter(|p| p.at >= after) {
+            let i = history.partition_point(|p| p.at < point.at);
+            match history.get_mut(i) {
+                Some(same) if same.at == point.at => *same = *point,
+                _ => history.insert(i, *point),
             }
         }
-        points
+        let start = prior.first().unwrap_or(first).at;
+        Changes {
+            history,
+            cursor: format!("{view}.{}", settled.at),
+            keep: from.map(|from| (recovered.map_or(start, |p| start.min(p.at)), from)),
+        }
     }
 }
 
@@ -185,6 +238,159 @@ fn retains_transitions_and_latest_but_bounds_history() {
     assert_eq!(history.snapshot().len(), 2); // include one pre-window reading
     history.record(0, &sample, 1);
     assert_eq!(history.snapshot()[0].at, 0);
+}
+
+#[test]
+fn dashboards_extend_their_history_to_exactly_the_current_snapshot() {
+    #[derive(Default)]
+    struct Dashboard {
+        cursor: String,
+        points: Vec<Point>,
+    }
+    impl Dashboard {
+        // Mirrors fetchStatus in app.js. Returns the readings sent, or None
+        // if they replaced everything.
+        fn refresh(&mut self, history: &History) -> Option<usize> {
+            let changes = history.since(&self.cursor);
+            let sent = changes.history.len();
+            match changes.keep {
+                Some((start, end)) => self.points.retain(|p| p.at >= start && p.at < end),
+                None => self.points.clear(),
+            }
+            self.points.extend(changes.history);
+            self.cursor = changes.cursor;
+            assert_eq!(
+                serde_json::to_string(&self.points).unwrap(),
+                serde_json::to_string(&history.snapshot()).unwrap()
+            );
+            changes.keep.map(|_| sent)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    // Call push instead of record, so that the writer thread stays idle and
+    // the test decides when archived readings appear.
+    let archive = Archive::open(&dir.path().join("test.yaml"), &config).unwrap();
+    let point = |at, power| Point {
+        at,
+        power,
+        battery: Some(90.0),
+        load: None,
+        gap: false,
+        update: None,
+    };
+    let online = |at| point(at, Power::Online);
+    let start = 10 * DAY;
+    let mut history = archive.restore();
+    let mut tabs: [Dashboard; 3] = Default::default();
+    for tab in &mut tabs {
+        assert_eq!(tab.refresh(&history), None);
+    }
+    history.push(online(start));
+    for tab in &mut tabs {
+        assert_eq!(tab.refresh(&history), None);
+    }
+    // Every poll replaces the latest reading or settles it.
+    let mut now = start;
+    for n in 1..100 {
+        now += 5000;
+        history.push(point(
+            now,
+            if n % 9 == 0 {
+                Power::OnBattery
+            } else {
+                Power::Online
+            },
+        ));
+        assert!(tabs[0].refresh(&history).unwrap() <= 3);
+        if n % 13 == 0 {
+            assert!(tabs[1].refresh(&history).is_some());
+        }
+    }
+
+    // Archived readings arrive late. A retry can include some live ones.
+    let prior = (1..288).map(|n| online(start - 2 * DAY + n * 600_000));
+    let live = [online(start), online(start + 10_000)];
+    assert!(archive.prior.set(prior.chain(live).collect()).is_ok());
+    assert_eq!(tabs[0].refresh(&history), None);
+    assert!(tabs[0].points[0].at < start);
+    assert_eq!(tabs[0].refresh(&history), Some(1));
+
+    // The writer marks an update on a reading that the cache compressed away.
+    let mut update = online(start + 10_000);
+    update.update = Some(start);
+    assert!(
+        archive
+            .recovered
+            .set((archive.source.clone(), update))
+            .is_ok()
+    );
+    assert_eq!(tabs[0].refresh(&history), None);
+    assert!(tabs[0].points.iter().any(|p| p.update.is_some()));
+    assert_eq!(tabs[0].refresh(&history), Some(1));
+
+    // Old readings leave as the window moves past the archived ones, the
+    // marker and the live ones. One earlier reading stays.
+    for n in 1..300 {
+        now += 600_000;
+        history.push(online(now));
+        let sent = tabs[0].refresh(&history);
+        // The marker leaving the window is the only full reply.
+        assert_eq!(sent.is_none(), n == 144, "{n}");
+        if n % 50 == 0 {
+            tabs[1].refresh(&history);
+        }
+    }
+    assert_eq!(tabs[0].points.len(), 146);
+    // The third dashboard slept through all of it.
+    assert_eq!(tabs[2].refresh(&history), None);
+
+    // The clock moves back, then passes the old cursor before the next refresh.
+    history.push(online(now - 3_600_000));
+    assert_eq!(tabs[0].refresh(&history), None);
+    for n in 0..200 {
+        history.push(online(now - 3_600_000 + n * 30_000));
+    }
+    for tab in &mut tabs[1..] {
+        assert_eq!(tab.refresh(&history), None);
+    }
+    assert!(tabs[0].refresh(&history).is_some());
+
+    // The UPS source changes, or the monitor restarts, at the same times.
+    let mut other = archive.restore();
+    other.push(online(now));
+    other.push(online(now + 30_000));
+    assert_eq!(tabs[0].refresh(&other), None);
+    assert_eq!(tabs[0].refresh(&history), None);
+    for cursor in ["", ".", "0", "x.1", &tabs[0].cursor.replace('.', ".x")] {
+        assert!(history.since(cursor).keep.is_none(), "{cursor}");
+    }
+
+    // A saved rule keeps the readings, and so the cursor. Without the
+    // archive its readings go away.
+    let mut history = std::mem::take(&mut history);
+    assert!(tabs[0].refresh(&history).is_some());
+    history.stop_recording();
+    assert_eq!(tabs[0].refresh(&history), None);
+
+    // A full cache drops readings that are still in the window.
+    for n in 0..LIMIT as i64 + 5 {
+        history.push(point(
+            now + DAY + n,
+            if n % 2 == 0 {
+                Power::Online
+            } else {
+                Power::OnBattery
+            },
+        ));
+    }
+    assert_eq!(tabs[0].refresh(&history), None);
+    history.push(point(now + DAY + LIMIT as i64 + 5, Power::OnBattery));
+    assert_eq!(tabs[0].refresh(&history), None);
 }
 
 type Prior = Arc<OnceLock<Vec<Point>>>;
