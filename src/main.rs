@@ -24,7 +24,7 @@ use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     extract::State,
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -506,14 +506,15 @@ async fn headers(
     }
     let mut response = next.run(req).await;
     let h = response.headers_mut();
-    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"
-            .parse()
-            .unwrap(),
+        HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'; base-uri 'none'"),
     );
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     response
 }
 
@@ -999,7 +1000,8 @@ async fn listen(
     );
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::dashboard_ready(listener.local_addr()?);
-    axum::serve(listener, app).await?;
+    // Passing the router itself would copy every route for each connection.
+    axum::serve(listener, app.into_make_service()).await?;
     Ok(())
 }
 
