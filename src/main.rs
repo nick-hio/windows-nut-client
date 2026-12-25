@@ -40,7 +40,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use tokio::{net::TcpListener, sync::Mutex as AsyncMutex, task::JoinHandle};
+use tokio::{
+    net::TcpListener,
+    runtime::{Handle, Runtime},
+    sync::Mutex as AsyncMutex,
+    task::JoinHandle,
+};
 
 #[derive(Parser)]
 #[command(about = "Monitor a UPS and serve the Windows NUT Client dashboard ")]
@@ -103,6 +108,7 @@ struct Server {
     raw: String,
     config: Arc<Config>,
     live: Arc<Mutex<Live>>,
+    poller: Handle,
     worker: JoinHandle<()>,
     archive: Option<history::Archive>,
     auth: auth::Auth,
@@ -120,6 +126,7 @@ struct Status {
 
 impl Server {
     fn worker(
+        poller: &Handle,
         path: &std::path::Path,
         secrets: &Arc<Secrets>,
         config: &Arc<Config>,
@@ -129,7 +136,7 @@ impl Server {
         let mut state = Live::with_history(history);
         state.hooks = hooks.clone();
         let live = Arc::new(Mutex::new(state));
-        let worker = tokio::spawn(monitor::run(
+        let worker = poller.spawn(monitor::run(
             config.clone(),
             secrets.clone(),
             path.parent().unwrap().to_owned(),
@@ -448,6 +455,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
         server.raw = raw;
         server.config = Arc::new(config);
         (server.live, server.worker) = Server::worker(
+            &server.poller,
             &server.path,
             &server.secrets,
             &server.config,
@@ -586,12 +594,24 @@ fn has_desktop() -> bool {
     false
 }
 
+// One worker is enough for either the poller or the dashboard. The default is
+// one per CPU core and a 1024-event buffer.
+fn runtime() -> std::io::Result<Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_io_events_per_tick(64)
+        .enable_all()
+        .build()
+}
+
+// Dropping the TCP future cannot cancel a blocking system DNS lookup.
+// Give tasks time to finish, but keep Exit usable during a network outage.
+const EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
 fn run_until_exit(monitor: impl Future<Output = Result<()>>) -> Result<()> {
-    let runtime = tokio::runtime::Runtime::new()?;
+    let runtime = runtime()?;
     let result = runtime.block_on(monitor);
-    // Dropping the TCP future cannot cancel a blocking system DNS lookup.
-    // Give tasks time to finish, but keep Exit usable during a network outage.
-    runtime.shutdown_timeout(std::time::Duration::from_millis(500));
+    runtime.shutdown_timeout(EXIT_TIMEOUT);
     result
 }
 
@@ -649,10 +669,17 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
         return auth::reset(&path);
     }
     let result = run_until_exit(async {
-        tokio::select! {
-            result=serve(&args,&path,dir)=>result,
+        // Dashboard requests can block on a stalled disk. Tokio stops timers and
+        // sockets if that thread was driving them, even with idle workers left.
+        // Keep the poller on its own runtime, out of their way.
+        let poller = runtime()?;
+        let result = tokio::select! {
+            result=serve(&args,&path,dir,poller.handle())=>result,
             _=stop=>Ok(())
-        }
+        };
+        // Stop polling first, so Exit ends a countdown without further delay.
+        tokio::task::block_in_place(|| poller.shutdown_timeout(EXIT_TIMEOUT));
+        result
     });
     if !args.check && result.is_ok() {
         log::stopped(dir);
@@ -722,7 +749,12 @@ impl std::fmt::Display for Preflight {
     }
 }
 
-async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Result<()> {
+async fn serve(
+    args: &Args,
+    path: &std::path::Path,
+    dir: &std::path::Path,
+    poller: &Handle,
+) -> Result<()> {
     // The dashboard port no longer acts as an accidental single-instance guard.
     // Keep the lock separate because saves replace the YAML file atomically.
     let _lock = if args.check {
@@ -844,7 +876,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         .as_ref()
         .map(history::Archive::restore)
         .unwrap_or_default();
-    let (live, worker) = Server::worker(path, &secrets, &config, history, &hooks);
+    let (live, worker) = Server::worker(poller, path, &secrets, &config, history, &hooks);
     let (restart, mut restarting) = tokio::sync::watch::channel(false);
     let server = Arc::new(AsyncMutex::new(Server {
         path: path.to_owned(),
@@ -852,6 +884,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         config,
         secrets,
         live,
+        poller: poller.clone(),
         worker,
         auth,
         archive,
@@ -1018,4 +1051,41 @@ fn exit_does_not_wait_for_a_stalled_resolver() {
     .unwrap();
     // If teardown waited for the entire timeout the receiver is already gone.
     release.send(()).expect("Exit waited for the resolver");
+}
+
+#[test]
+fn polls_while_the_dashboard_waits_for_a_stalled_disk() {
+    let (poller, dashboard) = (runtime().unwrap(), runtime().unwrap());
+    let (release, stalled) = std::sync::mpsc::channel::<()>();
+    dashboard.spawn(async move { stalled.recv() });
+    let _context = dashboard.enter();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let secrets = Arc::new(Secrets::test());
+    let raw = format!(
+        "nut: {{host: 127.0.0.1, port: {}, ups: ups}}\npoll_seconds: 1\nshutdown: {{}}",
+        server.local_addr().unwrap().port()
+    );
+    let config = Arc::new(config::parse(&raw, &secrets).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let _monitor = Server::worker(
+        poller.handle(),
+        &dir.path().join("config.yaml"),
+        &secrets,
+        &config,
+        history::History::default(),
+        &hooks::Hooks::default(),
+    );
+    let (polled, polls) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            let _ = polled.send(server.accept());
+        }
+    });
+    for _ in 0..2 {
+        polls
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("The dashboard delayed a poll")
+            .unwrap();
+    }
+    drop(release);
 }
