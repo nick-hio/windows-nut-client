@@ -5,6 +5,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::{
+    num::NonZeroI64,
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
@@ -26,10 +27,50 @@ pub struct Point {
     update: Option<i64>,
 }
 
+// A day of readings stays in memory, so avoid the padding of three Options.
+// Metrics keep their exact bits. A missing one is NaN, which neither NUT parsing
+// nor JSON can produce. Zero marks a reading without an update.
+#[derive(Clone, Copy)]
+struct Compact {
+    at: i64,
+    battery: f64,
+    load: f64,
+    update: Option<NonZeroI64>,
+    power: Power,
+    gap: bool,
+}
+
+impl From<Point> for Compact {
+    fn from(p: Point) -> Self {
+        Self {
+            at: p.at,
+            battery: p.battery.unwrap_or(f64::NAN),
+            load: p.load.unwrap_or(f64::NAN),
+            update: p.update.and_then(NonZeroI64::new),
+            power: p.power,
+            gap: p.gap,
+        }
+    }
+}
+
+impl From<Compact> for Point {
+    fn from(p: Compact) -> Self {
+        let value = |v: f64| (!v.is_nan()).then_some(v);
+        Self {
+            at: p.at,
+            power: p.power,
+            battery: value(p.battery),
+            load: value(p.load),
+            gap: p.gap,
+            update: p.update.map(NonZeroI64::get),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct History {
-    points: VecDeque<Point>,
-    latest: Option<Point>,
+    points: VecDeque<Compact>,
+    latest: Option<Compact>,
     archive: Option<Archive>,
     sequence: u64,
 }
@@ -52,7 +93,7 @@ impl History {
             !archive.dropped
                 && archive
                     .writer
-                    .try_send(Job::Flush(archive.source.clone(), *last, tx))
+                    .try_send(Job::Flush(archive.source.clone(), (*last).into(), tx))
                     .is_ok(),
             "History queue unavailable"
         );
@@ -91,18 +132,28 @@ impl History {
     }
     fn push(&mut self, point: Point) {
         let Point { at, gap, .. } = point;
+        let point = Compact::from(point);
         let previous = self.latest.as_ref().or(self.points.back());
         if previous.is_some_and(|p| at < p.at) {
             self.points.clear();
             self.latest = None;
+        }
+        // Doubling could leave half of the buffer empty, and a flapping UPS
+        // would keep its peak size for good. Leave room for both pushes below.
+        let room = self.points.len() / 8 + 64;
+        let spare = self.points.capacity() - self.points.len();
+        if spare < 2 {
+            self.points.reserve_exact(room);
+        } else if spare > 4 * room {
+            self.points.shrink_to(self.points.len() + room);
         }
         // Retain every transition, including missing metrics, and a reading
         // every 30 seconds in steady state. Keep the newest poll separately.
         if gap
             || self.points.back().is_none_or(|p| {
                 p.power != point.power
-                    || p.battery.is_some() != point.battery.is_some()
-                    || p.load.is_some() != point.load.is_some()
+                    || p.battery.is_nan() != point.battery.is_nan()
+                    || p.load.is_nan() != point.load.is_nan()
             })
         {
             // Keep the last confirmed reading before the transition or gap.
@@ -119,6 +170,17 @@ impl History {
         while self.points.len() >= LIMIT || self.points.get(1).is_some_and(|p| at - p.at > DAY) {
             self.points.pop_front();
         }
+        if let Some(archive) = &mut self.archive
+            && let Some(first) = self.points.front()
+        {
+            archive.expire(first.at, at - DAY);
+        }
+    }
+    fn into_prior(mut self) -> Vec<Compact> {
+        self.points.extend(self.latest);
+        let mut points = Vec::from(self.points);
+        points.shrink_to_fit();
+        points
     }
 
     pub fn snapshot(&self) -> Vec<Point> {
@@ -135,9 +197,15 @@ impl History {
             let start = prior[..end]
                 .partition_point(|p| p.at < last.at - DAY)
                 .saturating_sub(1);
-            points.extend_from_slice(&prior[start..end]);
+            points.extend(prior[start..end].iter().copied().map(Point::from));
         }
-        points.extend(self.points.iter().chain(&self.latest).copied());
+        points.extend(
+            self.points
+                .iter()
+                .chain(&self.latest)
+                .copied()
+                .map(Point::from),
+        );
         // The writer may have recovered a locked marker after the cache
         // compressed the first reading. Include that exact point in Overview.
         if let Some(archive) = &self.archive
@@ -187,7 +255,96 @@ fn retains_transitions_and_latest_but_bounds_history() {
     assert_eq!(history.snapshot()[0].at, 0);
 }
 
-type Prior = Arc<OnceLock<Vec<Point>>>;
+#[test]
+fn compact_readings_serialize_like_the_original() {
+    for text in [
+        "0",
+        "-0",
+        "100",
+        "33.35",
+        "0.1",
+        "99.99999999999999",
+        "5e-324",
+    ] {
+        let value: Option<f64> = text.parse().ok();
+        for (battery, load, update) in [(value, None, None), (None, value, Some(DAY))] {
+            let point = Point {
+                at: -1,
+                power: Power::LowBattery,
+                battery,
+                load,
+                gap: true,
+                update,
+            };
+            assert_eq!(
+                serde_json::to_string(&point).unwrap(),
+                serde_json::to_string(&Point::from(Compact::from(point))).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn overview_frees_memory_after_a_flapping_ups() {
+    let mut history = History::default();
+    let mut record = |second: i64, power| {
+        let sample = Sample {
+            power,
+            ..Default::default()
+        };
+        history.record(second * 1000, &sample, 1);
+        assert!(history.points.capacity() <= history.points.len() * 3 / 2 + 512);
+    };
+    for second in 0..20_000 {
+        let flapping = [Power::Online, Power::OnBattery];
+        record(second, flapping[second as usize % 2]);
+    }
+    for second in 20_000..110_000 {
+        record(second, Power::Online);
+    }
+    assert!(history.points.capacity() < 5000);
+}
+
+#[test]
+fn live_readings_replace_restored_ones() {
+    const HOUR: i64 = DAY / 24;
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    let archive = Archive::open(&dir.path().join("test.yaml"), &config).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut earlier = archive.restore();
+    for hour in -24..0 {
+        earlier.record(now + hour * HOUR, &Sample::default(), 5);
+    }
+    let mut history = archive.restore();
+    history.record(now, &Sample::default(), 5);
+    let restored = |history: &History| {
+        let prior = &history.archive.as_ref().unwrap().prior;
+        // The writer drops its reference after saving the first reading.
+        (Arc::strong_count(prior) == 1).then(|| prior.get().unwrap().len())
+    };
+    for _ in 0..150 {
+        if restored(&history).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(restored(&history), Some(24));
+    for hour in 1..30 {
+        history.record(now + hour * HOUR, &Sample::default(), 5);
+        // A full day and the one reading before it.
+        let expected: Vec<_> = (hour - 25..=hour).map(|h| now + h * HOUR).collect();
+        let points: Vec<_> = history.snapshot().iter().map(|p| p.at).collect();
+        assert_eq!(points, expected);
+        assert!(restored(&history).unwrap() <= (25 - hour).max(0) as usize * 8 / 7);
+    }
+}
+
+type Prior = Arc<OnceLock<Vec<Compact>>>;
 struct Write {
     point: Point,
     prior: Option<Prior>,
@@ -377,7 +534,7 @@ impl Archive {
                             && cache.get().is_none()
                             && let Ok(points) = recent(db, source, point.at.saturating_sub(1))
                         {
-                            let _ = cache.set(points.snapshot());
+                            let _ = cache.set(points.into_prior());
                         }
                         let saved = db
                             .execute(
@@ -462,12 +619,27 @@ impl Archive {
         }
     }
     pub fn configure(&mut self, config: &Config) {
-        if self.source != source(config) {
-            self.source = source(config);
-            self.prior = Arc::default();
-        }
+        self.source = source(config);
         if self.days.swap(config.history_days, Ordering::Relaxed) != config.history_days {
             let _ = self.writer.try_send(Job::Prune);
+        }
+    }
+    // Free restored readings that have left the overview. The writer shares the
+    // cell only until it saves the polls sent before the cell was filled.
+    fn expire(&mut self, first: i64, start: i64) {
+        let Some(prior) = Arc::get_mut(&mut self.prior).and_then(OnceLock::get_mut) else {
+            return;
+        };
+        // One reading before the window shows a continuing outage. Keep it
+        // until a live reading is old enough to do that.
+        let expired = if first < start {
+            prior.len()
+        } else {
+            prior.partition_point(|p| p.at < start).saturating_sub(1)
+        };
+        if expired > prior.len() / 8 {
+            prior.drain(..expired);
+            prior.shrink_to_fit();
         }
     }
     fn reader(&self) -> rusqlite::Result<Connection> {
@@ -476,7 +648,11 @@ impl Archive {
 
     pub fn restore(&self) -> History {
         History {
-            archive: Some(self.clone()),
+            // Each history owns its restored readings, so it can free them.
+            archive: Some(Self {
+                prior: Arc::default(),
+                ..self.clone()
+            }),
             ..Default::default()
         }
     }
