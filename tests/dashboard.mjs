@@ -407,6 +407,22 @@ test("time zone preview can be saved without rewriting server config", async () 
   assert.equal(app.ui.timezone.value,"America/New_York");
 });
 
+test("dates follow a PC time zone change that keeps today's offset", async (t) => {
+  const original = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  t.after(() => { process.env.TZ = original; });
+  const summer = { ...dry, state: { power: "online", sampled_at: "2025-07-01T12:00:00Z" } };
+  const app = dashboard();
+  // Both zones are at UTC-7 in winter. Only Denver changes its clocks.
+  process.env.TZ = "America/Denver";
+  await app.login(summer);
+  assert.match(app.ui.sample.textContent, /06:00:00 MDT/);
+  process.env.TZ = "America/Phoenix";
+  app.advance(3000);
+  app.replies.push(summer);
+  await app.poll();
+  assert.match(app.ui.sample.textContent, /05:00:00 MST/);
+});
+
 test("range and time zone apply to real events and metrics", async () => {
   const app = dashboard();
   await app.login({ ...dry, generated_at_ms: 3600000,
