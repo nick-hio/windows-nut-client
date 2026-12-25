@@ -2,7 +2,7 @@ use crate::config::{Nut, Secrets};
 use anyhow::{Result, bail, ensure};
 use chrono::{SecondsFormat, Utc};
 use serde::Serialize;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -65,13 +65,22 @@ fn power(status: &str) -> Power {
 
 async fn line(reader: &mut BufReader<TcpStream>) -> Result<String> {
     let mut bytes = Vec::new();
-    reader.take(65536).read_until(b'\n', &mut bytes).await?;
+    Ok(line_into(reader, &mut bytes).await?.trim_end().to_owned())
+}
+
+// Reuse one buffer for a long list. The caller trims the line end.
+async fn line_into<'a>(
+    reader: &mut BufReader<TcpStream>,
+    bytes: &'a mut Vec<u8>,
+) -> Result<Cow<'a, str>> {
+    bytes.clear();
+    reader.take(65536).read_until(b'\n', bytes).await?;
     ensure!(bytes.last() == Some(&b'\n'), "Incomplete NUT response");
-    Ok(String::from_utf8_lossy(&bytes).trim_end().to_owned())
+    Ok(String::from_utf8_lossy(bytes))
 }
 
 fn unquote(raw: &str) -> Result<String> {
-    let mut value = String::new();
+    let mut value = String::with_capacity(raw.len().saturating_sub(2));
     let mut chars = raw.chars();
     ensure!(chars.next() == Some('"'), "Missing NUT quote");
     while let Some(c) = chars.next() {
@@ -208,8 +217,11 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
     let mut sample = Sample::default();
     let mut capacity = 256 * 1024usize;
     let mut seen = std::collections::HashSet::new();
+    let mut bytes = Vec::new();
+    let mut lower = String::new();
     for _ in 0..4096 {
-        let response = line(&mut socket).await?;
+        let response = line_into(&mut socket, &mut bytes).await?;
+        let response = response.trim_end();
         if response == end {
             if sample.power == Power::Unknown {
                 return Ok(Sample::default());
@@ -248,7 +260,9 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
         }
         // Bound retained data independently of parsing the safety fields.
         // Driver configuration can contain credentials (e.g. SNMP communities).
-        let lower = key.to_ascii_lowercase();
+        lower.clear();
+        lower.push_str(key);
+        lower.make_ascii_lowercase();
         if lower.starts_with("driver.parameter.")
             || [
                 "password",
@@ -261,7 +275,13 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
                 "authkey",
             ]
             .iter()
-            .any(|word| lower.contains(word))
+            .any(|word| {
+                // Cheaper than building a substring searcher for every short name.
+                lower
+                    .as_bytes()
+                    .windows(word.len())
+                    .any(|part| part == word.as_bytes())
+            })
         {
             continue;
         }
@@ -312,6 +332,63 @@ mod tests {
                 .unwrap()
                 .contains("secret-id")
         );
+    }
+
+    #[tokio::test]
+    async fn list_filters_credentials_and_rejects_duplicates() {
+        let list = async |variables: &[u8]| {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let nut = Nut {
+                host: "127.0.0.1".into(),
+                port: listener.local_addr().unwrap().port(),
+                ups: "ups".into(),
+                authenticate: false,
+                secondary: false,
+            };
+            let secrets = Secrets::test();
+            let (sample, _) = tokio::join!(read(&nut, &secrets), async {
+                let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+                line(&mut socket).await.unwrap();
+                let reply = [
+                    b"BEGIN LIST VAR ups\r\nVAR ups ups.status \"OL\"\r\n",
+                    variables,
+                    b"END LIST VAR ups\r\n",
+                ];
+                let _ = socket.get_mut().write_all(&reply.concat()).await;
+            });
+            sample
+        };
+        let sample = list(
+            b"VAR ups ups.a.long.name \"a \\\"quoted\\\" \\\\ value\"\r\nVAR ups b \"\xff\" \t\r\n\
+              VAR ups Driver.Parameter.port \"x\"\nVAR ups snmpCommunity \"x\"\nVAR ups my.PassWord.2 \"x\"\n\
+              VAR ups AUTHKEY \"x\"\nVAR ups c \"\"\n",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *sample.variables,
+            BTreeMap::from(
+                [
+                    ("ups.status", "OL"),
+                    ("ups.a.long.name", r#"a "quoted" \ value"#),
+                    ("b", "\u{fffd}"),
+                    ("c", ""),
+                ]
+                .map(|(key, value)| (key.into(), value.into()))
+            )
+        );
+        for (variables, error) in [
+            (
+                &b"VAR ups ups.status \"OB\"\n"[..],
+                "Duplicate NUT variable",
+            ),
+            (
+                &[b"VAR ups x \"", &[b'x'; 65536][..], b"\"\n"].concat(),
+                "Incomplete NUT response",
+            ),
+        ] {
+            assert_eq!(list(variables).await.err().unwrap().to_string(), error);
+        }
     }
 
     #[tokio::test]
