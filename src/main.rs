@@ -110,6 +110,14 @@ struct Server {
     hooks: hooks::Hooks,
 }
 
+// Serialize points directly without building a JSON object for each reading.
+#[derive(serde::Serialize)]
+struct Status {
+    #[serde(flatten)]
+    summary: Value,
+    history: Vec<history::Point>,
+}
+
 impl Server {
     fn worker(
         path: &std::path::Path,
@@ -146,7 +154,7 @@ impl Server {
         config::digest(&self.raw)
     }
 
-    fn status(&self, include_variables: bool) -> Value {
+    fn status(&self, include_variables: bool) -> Status {
         let live = self.live.lock().unwrap();
         let sample = live.current(&self.config);
         let decision = live.decision(&self.config);
@@ -157,15 +165,17 @@ impl Server {
         let shutdown_error = live.shutdown_error.clone();
         drop(live);
         let nut = &self.config.nut;
-        json!({
+        let summary = json!({
             "controls":controls, "registration":registration, "secondary":nut.secondary,
             "variables":include_variables.then_some(sample.variables.as_ref()),
             "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,
-            "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),"state":sample, "nut_error":error, "history":history, "rules":self.config.shutdown, "host":nut.host,"port":nut.port, "ups":nut.ups,
+            "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),
+            "state":sample, "nut_error":error, "rules":self.config.shutdown, "host":nut.host,"port":nut.port, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
             "remaining_seconds":decision.remaining_seconds,"shutdown_error":shutdown_error
-        })
+        });
+        Status { summary, history }
     }
 
     fn document(&self) -> Json<Value> {
@@ -176,9 +186,38 @@ impl Server {
     }
 }
 
+#[test]
+fn status_keeps_summary_fields_and_full_history_at_the_top_level() {
+    let mut history = history::History::default();
+    let mut sample = nut::Sample {
+        power: nut::Power::OnBattery,
+        battery_percent: Some(80.5),
+        ..Default::default()
+    };
+    history.record(1000, &sample, 1);
+    sample.battery_percent = Some(80.0);
+    history.record(2000, &sample, 1);
+
+    let status = Status {
+        summary: json!({"action": "pending", "variables": null}),
+        history: history.snapshot(),
+    };
+    let expected = json!({
+        "action": "pending",
+        "variables": null,
+        "history": [
+            {"at": 1000, "power": "on_battery", "battery": 80.5, "load": null, "gap": false, "update": null},
+            {"at": 2000, "power": "on_battery", "battery": 80.0, "load": null, "gap": false, "update": null}
+        ]
+    });
+    let bytes = serde_json::to_vec(&status).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+    assert_eq!(json!(status), expected);
+}
+
 type Shared = Arc<AsyncMutex<Server>>;
 type ApiError = (StatusCode, String);
-type Reply = Result<Json<Value>, ApiError>;
+type Reply<T = Value> = Result<Json<T>, ApiError>;
 
 async fn power(State(app): State<Shared>) -> Result<Json<nut::Sample>, StatusCode> {
     let server = app.lock().await;
@@ -198,7 +237,7 @@ async fn status(
     State(app): State<Shared>,
     headers: HeaderMap,
     axum::extract::Query(options): axum::extract::Query<StatusOptions>,
-) -> Reply {
+) -> Reply<Status> {
     let server = app.lock().await;
     server.authorize(&headers)?;
     Ok(Json(server.status(options.variables)))
@@ -214,7 +253,7 @@ async fn countdown(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(change): Json<CountdownChange>,
-) -> Reply {
+) -> Reply<Status> {
     let server = app.lock().await;
     server.authorize(&headers)?;
     let message = match change.choice {
@@ -418,7 +457,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     }
     // Return the actual decision, including any preserved pending countdown.
     let mut saved = server.document();
-    saved.0["status"] = server.status(false);
+    saved.0["status"] = json!(server.status(false));
     Ok(saved)
 }
 
