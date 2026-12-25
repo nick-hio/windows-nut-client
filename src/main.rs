@@ -465,7 +465,7 @@ async fn archive(
     State(app): State<Shared>,
     headers: HeaderMap,
     axum::extract::Query(page): axum::extract::Query<history::Page>,
-) -> Reply {
+) -> Result<impl IntoResponse, ApiError> {
     let server = app.lock().await;
     server.authorize(&headers)?;
     let archive = server.archive.clone();
@@ -480,7 +480,7 @@ async fn archive(
         .await
         .ok()
         .flatten()
-        .map(Json)
+        .map(|json| ([(header::CONTENT_TYPE, "application/json")], json))
         .ok_or_else(unavailable)
 }
 
