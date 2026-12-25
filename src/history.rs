@@ -323,6 +323,7 @@ impl Archive {
                 let mut missing = std::collections::HashSet::new();
                 let mut pending = VecDeque::new();
                 let mut reported_failure = false;
+                let mut reported_cleanup = false;
                 for job in rx {
                     let prune = matches!(job, Job::Prune);
                     let mut ack = None;
@@ -361,12 +362,16 @@ impl Archive {
                                 .execute("DELETE FROM samples WHERE at < ?1", [cutoff])
                                 .is_err()
                         {
-                            crate::log::record(
-                                &dir,
-                                "History cleanup failed. Retrying on next poll.",
-                            );
+                            if !reported_cleanup {
+                                crate::log::record(
+                                    &dir,
+                                    "History cleanup failed. Retrying on next poll.",
+                                );
+                                reported_cleanup = true;
+                            }
                             prune_at = 0;
                         } else {
+                            reported_cleanup = false;
                             prune_at = now + 3600000;
                         }
                     }
@@ -450,7 +455,8 @@ impl Archive {
         self.healthy.load(Ordering::Relaxed)
     }
     fn send(&mut self, mut point: Point) {
-        point.gap |= std::mem::take(&mut self.dropped);
+        let dropping = std::mem::take(&mut self.dropped);
+        point.gap |= dropping;
         if self
             .writer
             .try_send(Job::Sample(
@@ -464,7 +470,9 @@ impl Archive {
         {
             self.dropped = true;
             self.healthy.store(false, Ordering::Relaxed);
-            crate::log::record(self.path.parent().unwrap(), "History queue full");
+            if !dropping {
+                crate::log::record(self.path.parent().unwrap(), "History queue full");
+            }
         }
     }
     pub fn configure(&mut self, config: &Config) {
@@ -895,4 +903,44 @@ fn full_backlog_preserves_mains_recovery_before_acknowledging_handoff() {
     db.execute("DELETE FROM samples WHERE at=?1", [now])
         .unwrap();
     assert!(!ack(&history));
+}
+
+#[test]
+fn a_locked_database_logs_each_failure_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    let path = dir.path().join("test.yaml");
+    // Readers and opening still work, but cleanup and inserts stay locked out.
+    let db = Connection::open(path.with_added_extension("sqlite3")).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID; CREATE INDEX timeline ON samples(at); BEGIN IMMEDIATE;")
+        .unwrap();
+    let mut history = Archive::open(&path, &config).unwrap().restore();
+    let now = chrono::Utc::now().timestamp_millis();
+    history.record(now, &Sample::default(), 5);
+    let (_, blocked) = history.checkpoint().unwrap();
+    assert!(
+        !blocked
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    );
+    // The writer waits on the lock while these overflow its queue.
+    for n in 1..400 {
+        history.record(now + n, &Sample::default(), 5);
+    }
+    for _ in 0..150 {
+        crate::log::record(dir.path(), "All failures logged");
+        let log = std::fs::read_to_string(dir.path().join("monitor.log")).unwrap_or_default();
+        if log.contains("All failures logged") {
+            for failure in ["cleanup failed", "write failed", "queue full"] {
+                assert_eq!(log.matches(failure).count(), 1, "{failure}: {log}");
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("No log");
 }
