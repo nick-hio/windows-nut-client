@@ -27,6 +27,10 @@ const TRAY: u32 = WM_APP + 1;
 const OPEN: usize = 100;
 const EXIT: usize = 101;
 const UNATTENDED: usize = 102;
+// Each tick wakes the process, even if the UPS reading has not changed.
+const REFRESH_MS: u32 = 2000;
+// The installer waits only 60 seconds for approval.
+const INSTALL_MS: u32 = 1000;
 struct Installation {
     event: crate::ready::Ready,
     child: OwnedHandle,
@@ -227,7 +231,7 @@ fn run() -> bool {
         }
         ShowWindow(window, SW_SHOWNORMAL);
         notify(window, NIM_ADD);
-        SetTimer(window, 1, 1000, None);
+        SetTimer(window, 1, REFRESH_MS, None);
         let mut msg = MSG::default();
         loop {
             match GetMessageW(&mut msg, null_mut(), 0, 0) {
@@ -313,11 +317,13 @@ fn install(window: HWND) -> anyhow::Result<()> {
             config_hash,
             child: OwnedHandle::from_raw_handle(info.hProcess),
         }));
+        // The same ID replaces the slower timer.
+        SetTimer(window, 1, INSTALL_MS, None);
     }
     Ok(())
 }
 
-fn installer_ready() -> bool {
+fn installer_ready(window: HWND) -> bool {
     use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
     INSTALL.with_borrow_mut(|pending| {
         let Some(install) = pending else { return false };
@@ -331,6 +337,8 @@ fn installer_ready() -> bool {
         if unsafe { WaitForSingleObject(install.child.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
             server.updates.busy = false;
             *pending = None;
+            // SAFETY: only called for the controller HWND, during its lifetime.
+            unsafe { SetTimer(window, 1, REFRESH_MS, None) };
         } else if crate::config::installation_hash(&server.path, &server.raw)
             .is_ok_and(|hash| hash == install.config_hash)
             && crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config)
@@ -433,7 +441,7 @@ fn refresh(window: HWND) {
     }
     let message = tray.alert(previous).filter(|_| notifications);
     LAST.set(Some(tray));
-    if !update_icon(window, NIM_MODIFY, message) && !update_icon(window, NIM_ADD, message) {
+    if !update_icon(window, NIM_MODIFY, message) {
         LAST.set(previous);
     }
 }
@@ -487,7 +495,10 @@ fn update_icon(window: HWND, action: u32, message: Option<&str>) -> bool {
             wide(&mut data.szInfoTitle, "Windows NUT Client");
             wide(&mut data.szInfo, message);
         }
-        let updated = Shell_NotifyIconW(action, &data) != 0;
+        // Add an icon that the shell does not have. Without a shell both calls
+        // fail on every tick, so build the image only once.
+        let updated = Shell_NotifyIconW(action, &data) != 0
+            || (action == NIM_MODIFY && Shell_NotifyIconW(NIM_ADD, &data) != 0);
         if !icon.is_null() {
             DestroyIcon(icon);
         }
@@ -508,7 +519,8 @@ unsafe extern "system" fn window_proc(
             WM_TIMER if wp == 1 => {
                 // A modal dialog also dispatches timer messages. Let the
                 // user finish with it before closing the owner window.
-                if GetWindowLongW(window, GWL_STYLE) as u32 & WS_DISABLED == 0 && installer_ready()
+                if GetWindowLongW(window, GWL_STYLE) as u32 & WS_DISABLED == 0
+                    && installer_ready(window)
                 {
                     DestroyWindow(window);
                 } else {
@@ -552,7 +564,7 @@ unsafe extern "system" fn window_proc(
             }
             WM_CLOSE if KEEP_RUNNING.load(Relaxed) => {
                 // Never hide the only way out if Explorer is unavailable.
-                if notify(window, NIM_MODIFY) || notify(window, NIM_ADD) {
+                if notify(window, NIM_MODIFY) {
                     ShowWindow(window, SW_HIDE);
                 } else {
                     ShowWindow(window, SW_MINIMIZE);
@@ -619,7 +631,7 @@ unsafe extern "system" fn window_proc(
                 }
             }
             id if id != 0 && id == TASKBAR_CREATED.load(Relaxed) => {
-                if !notify(window, NIM_ADD) && !notify(window, NIM_MODIFY) {
+                if !notify(window, NIM_MODIFY) {
                     ShowWindow(window, SW_RESTORE);
                 }
             }
