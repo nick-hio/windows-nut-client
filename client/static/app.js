@@ -43,10 +43,17 @@ const clockOptions = {
   timeZoneName: "short",
 };
 // Building a formatter costs far more than using one, so keep the last few.
-// The offset in the key follows a time zone change on this PC.
+// The key follows a time zone change on this PC. Reading the PC's zone also
+// builds a formatter, so check it at most once a second.
 const formatters = new Map();
+let localZone;
+let localZoneRead = -Infinity;
 function formatter(options, select = zone) {
-  const key = JSON.stringify([select.value || new Date().getTimezoneOffset(), options]);
+  if (performance.now() - localZoneRead >= 1000) {
+    localZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    localZoneRead = performance.now();
+  }
+  const key = JSON.stringify([select.value || localZone, options]);
   if (!formatters.has(key)) {
     if (formatters.size === 12) formatters.clear();
     formatters.set(key, new Intl.DateTimeFormat("en-US", { timeZone: select.value || undefined, ...options }));
