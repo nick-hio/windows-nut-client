@@ -220,7 +220,7 @@ Use a private, writable directory with one monitor per executable. If startup fa
 
 ## Development
 
-Use stable Rust with the Windows x64 MSVC toolchain and C++ build tools. Run commands from the repository root so Cargo uses the static runtime settings in `.cargo/config.toml`.
+Use stable Rust with the Windows x64 MSVC toolchain and C++ build tools. Run commands from the repository root so Cargo uses the static runtime and SQLite settings in `.cargo/config.toml`.
 
 Build the executable in PowerShell 7.
 
