@@ -244,7 +244,9 @@ Build the executable in PowerShell 7.
 cargo build --locked --release
 ```
 
-For the full checks, install Node.js for the dashboard tests and Python 3 for the simulated UPS.
+To try WNC without UPS hardware, run `python dev/simulate.py` with Python 3.10 or later. Open the printed dashboard URL and type `outage` in the terminal. The [developer simulator](dev/README.md) supports live controls, scripted tests and README screenshots. It records power actions in a temporary folder.
+
+For the full checks, install Node.js for the dashboard tests and Python 3.10 or later for the simulated UPS.
 
 ```powershell
 cargo fmt --check
@@ -254,6 +256,7 @@ node --check client/static/app.js
 node --check client/static/history.js
 node --test tests/dashboard.mjs
 cargo build --locked --features test-recorder
+python dev/test_simulate.py
 .\tests\integration.ps1 .\target\debug\wnc.exe
 ```
 
