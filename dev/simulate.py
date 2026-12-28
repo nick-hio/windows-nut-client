@@ -2,13 +2,14 @@
 
 import argparse
 from contextlib import closing, contextmanager
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 import json
 import math
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socketserver
 import sqlite3
 import subprocess
@@ -168,7 +169,7 @@ def seed_history(directory, port):
             source = f"{ups} @ {HOST}:{port}"
             for step in range(120):
                 at = now - (120 - step) * 30000
-                # The rack outage continues into live polling.
+                # Rack is on battery on both sides of WNC's startup gap.
                 start = 110 if ups == "rack" else 26 + 15 * index
                 duration = 16 - 2 * index
                 discharge = min(max(step - start, 0), duration)
@@ -194,7 +195,7 @@ def build():
 
 def dashboard_port(process, directory):
     log = directory / "monitor.log"
-    for _ in range(200):
+    for _ in range(600):
         if process.poll() is not None:
             raise RuntimeError(f"WNC exited with code {process.returncode}")
         if log.exists():
@@ -223,20 +224,21 @@ shutdown:
   dry_run: {str(not record).lower()}
   battery_below: 25
   runtime_below_seconds: 300
-  delay_seconds: 30
 """)
         seed_history(directory, port)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("NUT_", "WNC_"))}
         env.update(WNC_HOST=HOST, NUT_USERNAME="demo", NUT_PASSWORD="simulation")
         nut.change([state])
         command = [binary, "--record-shutdown", "--port", "0"]
-        with subprocess.Popen(command, cwd=directory, env=env) as process:
-            try:
-                threading.Thread(target=nut.serve_forever, daemon=True).start()
-                yield nut, directory, dashboard_port(process, directory)
-            finally:
-                process.terminate()
-                nut.shutdown()
+        threading.Thread(target=nut.serve_forever, daemon=True).start()
+        try:
+            with subprocess.Popen(command, cwd=directory, env=env) as process:
+                try:
+                    yield nut, directory, dashboard_port(process, directory)
+                finally:
+                    process.terminate()
+        finally:
+            nut.shutdown()
 
 
 def api(port, path, token="", body=None):
@@ -245,9 +247,22 @@ def api(port, path, token="", body=None):
         client.request("PUT" if body is not None else "GET", "/api/" + path,
                        json.dumps(body) if body is not None else None, headers)
         response = client.getresponse()
+        if response.status == 401:
+            raise PermissionError("Dashboard session expired or password required. Check the dashboard.")
         if response.status != 200:
             raise RuntimeError(f"{path}: {response.status} {response.read().decode()}")
         return json.load(response)
+
+
+def dashboard_status(port, token):
+    try:
+        status = api(port, "status", token)
+    except PermissionError:
+        # Browser reloads can evict our session. Retry once.
+        token = api(port, "login", body={})["token"]
+        status = api(port, "status", token)
+    del status["history"]
+    return status, token
 
 
 def screenshots(url, output):
@@ -302,11 +317,12 @@ def main():
     args = parser.parse_args()
     with simulation(args.state, args.record) as (nut, directory, port):
         url = f"http://{HOST}:{port}/"
+        if not args.screenshots:
+            token = api(port, "login", body={})["token"]
         print(f"Dashboard: {url}\nNUT: {HOST}:{nut.server_address[1]}\nTemporary files: {directory}", flush=True)
         if args.screenshots:
             screenshots(url, args.screenshots)
             return
-        token = api(port, "login", body={})["token"]
         print(HELP, flush=True)
         for line in sys.stdin:
             words = line.split()
@@ -321,20 +337,23 @@ def main():
                     case ["wait", seconds]:
                         time.sleep(float(seconds))
                     case ["status"]:
-                        status = api(port, "status", token)
-                        del status["history"]
+                        try:
+                            status, token = dashboard_status(port, token)
+                        except (OSError, HTTPException, RuntimeError) as error:
+                            status = {"error": str(error)}
                         requests = directory / "requests.txt"
                         status["requests"] = requests.read_text().splitlines() if requests.exists() else []
                         print(json.dumps(status), flush=True)
                     case _:
                         nut.change(words)
-            except ValueError as error:
+            except (ValueError, OverflowError) as error:
                 if not sys.stdin.isatty():
                     sys.exit(str(error))
                 print(error, flush=True)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         main()
     except KeyboardInterrupt:

@@ -19,7 +19,7 @@ Commands affect `office`, the UPS protecting this PC. Prefix a command with `rac
 | Command | Result |
 | --- | --- |
 | `battery 65 900 40` | On battery at 65% charge, 900 seconds remaining and 40% load |
-| `countdown` | Start the default 30-second delay. Try **Add 60 seconds** or **Run now** |
+| `countdown` | Start the default 60-second delay. Try **Add 60 seconds** or **Run now** |
 | `missing` | Omit charge and runtime during a battery outage |
 | `online`, `charging` | Restore mains at full or partial charge |
 | `low`, `fsd` | Trigger an urgent request |
@@ -35,13 +35,17 @@ The dashboard starts in **Dry run**. Use `--record` or turn off **Dry run** in t
 
 ## Script a run
 
-Send one command per line over stdin. Allow time for polling between changes. For example, in PowerShell:
+Keep stdin open for the duration of the run. Send one command per line and allow time for polling between changes. An invalid command in a script exits with an error. Use `quit` or close stdin for cleanup. Force-killing the launcher on Windows can leave the recorder running.
+
+For example, in PowerShell:
 
 ```powershell
 'countdown', 'wait 2', 'status', 'online', 'wait 2', 'status' | python dev/simulate.py
 ```
 
-Read lines starting with `{` for JSON. For assertions, wait for the expected state as in [the integration test](test_simulate.py). Run it with `python dev/test_simulate.py`.
+Read lines starting with `{` for JSON. If you set a dashboard password, `status` returns an `error` and the recorded `requests`. The simulator keeps running. Use the dashboard to inspect readings.
+
+For assertions, wait for the expected state as in [the integration test](test_simulate.py). Run it with `python dev/test_simulate.py`.
 
 ## Capture documentation screenshots
 

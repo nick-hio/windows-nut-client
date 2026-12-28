@@ -1,14 +1,47 @@
 """Exercise the simulator through the recorder build and real dashboard API."""
 
+import json
 import os
+from pathlib import Path
+import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 from simulate import DEVICES, api, reading, simulation
 
 
 class SimulationTest(unittest.TestCase):
+    def test_cli_sessions(self):
+        command = [sys.executable, Path(__file__).with_name("simulate.py"), "--state", "low"]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as cli:
+            url = cli.stdout.readline().removeprefix("Dashboard: ").strip()
+            port = urlparse(url).port
+            self.assertIsNotNone(port)
+            # Each dashboard reload opens a session. Evict the CLI's original token.
+            for _ in range(16):
+                browser = api(port, "login", body={})["token"]
+            deadline = time.monotonic() + 10
+            while api(port, "status", browser)["action"] != "dry_run":
+                if time.monotonic() >= deadline:
+                    self.fail("Low battery did not trigger dry run")
+                time.sleep(0.1)
+            cli.stdin.write("status\n")
+            cli.stdin.flush()
+            status = json.loads(next(line for line in cli.stdout if line.startswith("{")))
+            self.assertEqual(status["action"], "dry_run")
+            self.assertEqual(status["requests"], [])
+            self.assertEqual(status["rules"]["delay_seconds"], 60)
+
+            # Setting a password invalidates every previous session.
+            api(port, "password", browser, {"password": "temporary-test-password"})
+            output, _ = cli.communicate("status\nhelp\nquit\n", timeout=10)
+            self.assertIn("error", json.loads(output.splitlines()[0]))
+            self.assertIn("Other commands", output)
+            self.assertEqual(cli.returncode, 0)
+
     def test_outage(self):
         for elapsed, expected in [(0, "OB DISCHRG"), (24, "OB LB"), (30, "OL CHRG"), (50, "OL")]:
             with patch("time.monotonic", return_value=elapsed):
