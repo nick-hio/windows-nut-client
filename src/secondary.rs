@@ -145,14 +145,24 @@ async fn reconnect_and_release() {
     let live = Mutex::new(Live::default());
     let (tx, rx) = watch::channel(false);
     let test = async {
-        for reply in [
-            None,
-            Some("ERR DRIVER-NOT-CONNECTED\n"),
-            Some("ERR UNKNOWN-COMMAND\n"),
-            Some("ERR ACCESS-DENIED\n"),
-            Some("ERR ACCESS-DENIED policy\n"),
-            Some("ERR INVALID-ARGUMENT\n"),
-            Some("NUMLOGINS ups 2\n"),
+        // A rejected heartbeat must release the old login and reconnect.
+        // Restricted queries on a live session must keep that same socket.
+        for (reply, keep) in [
+            ("", false),
+            ("NUMLOGINS ups 0", false),
+            ("NUMLOGINS other 1", false),
+            ("NUMLOGINS ups -1", false),
+            ("NUMLOGINS ups 1 extra", false),
+            ("NUMLOGINS ups 4294967296", false),
+            ("ERR UNKNOWN-UPS", false),
+            ("ERR ACCESS-DENIED-OTHER", false),
+            ("ERR DATA-STALE detail", true),
+            ("ERR DRIVER-NOT-CONNECTED", true),
+            ("ERR UNKNOWN-COMMAND", true),
+            ("ERR ACCESS-DENIED", true),
+            ("ERR ACCESS-DENIED policy", true),
+            ("ERR INVALID-ARGUMENT", true),
+            ("NUMLOGINS ups 2", true),
         ] {
             let mut socket = BufReader::new(listener.accept().await.unwrap().0);
             for expected in [r#"USERNAME "monitor""#, r#"PASSWORD "a\"b""#, "LOGIN ups"] {
@@ -164,25 +174,37 @@ async fn reconnect_and_release() {
             while live.lock().unwrap().registration != "Registered" {
                 sleep(Duration::from_millis(10)).await;
             }
-            let Some(reply) = reply else {
+            if reply.is_empty() {
                 drop(socket);
                 while live.lock().unwrap().registration == "Registered" {
                     sleep(Duration::from_millis(10)).await;
                 }
                 tokio::time::advance(TIMEOUT).await;
                 continue;
-            };
+            }
             tokio::time::advance(Duration::from_secs(16)).await;
             let mut command = String::new();
             socket.read_line(&mut command).await.unwrap();
             assert_eq!(command, "GET NUMLOGINS ups\n");
-            socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            socket
+                .get_mut()
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
             // The next heartbeat proves the first reply was consumed.
             // Closing with unread bytes can reset TCP on Windows, hiding
             // LOGOUT from the test peer even though the login was released.
             command.clear();
             socket.read_line(&mut command).await.unwrap();
-            assert_eq!(command, "GET NUMLOGINS ups\n");
+            if !keep {
+                assert_eq!(command, "LOGOUT\n", "{reply}");
+                assert_eq!(
+                    live.lock().unwrap().registration,
+                    "Secondary registration unconfirmed"
+                );
+                continue;
+            }
+            assert_eq!(command, "GET NUMLOGINS ups\n", "{reply}");
             tx.send_replace(true);
             command.clear();
             socket.read_line(&mut command).await.unwrap();
@@ -192,7 +214,7 @@ async fn reconnect_and_release() {
         drop(tx);
     };
     tokio::time::pause();
-    timeout(Duration::from_secs(240), async {
+    timeout(Duration::from_secs(600), async {
         tokio::join!(run(&n, &secrets, dir.path(), &live, rx), test);
     })
     .await

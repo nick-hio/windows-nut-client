@@ -6,7 +6,8 @@ use crate::{
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Tray {
-    pub power: Power,
+    power: Power,
+    alert_power: Option<Power>,
     charge: Option<u8>,
     minutes: Option<u32>,
     pending: bool,
@@ -28,7 +29,18 @@ impl Tray {
         last.filter(|_| Arc::ptr_eq(&old, config) || crate::history::same_source(&old, config))
     }
 
-    pub fn new(sample: &Sample, action: Action, previous: Option<Self>) -> Self {
+    pub fn from_live(live: &crate::monitor::Live, action: Action, previous: Option<Self>) -> Self {
+        let mut tray = Self::new(&live.sample, action, previous);
+        // Show the missing reading immediately, but preserve alert history
+        // across one failed poll unless contact-loss protection has started.
+        if live.first_miss && !tray.pending {
+            tray.alert_power = previous.and_then(|p| p.alert_power);
+            tray.pending = previous.is_some_and(|p| p.pending);
+        }
+        tray
+    }
+
+    fn new(sample: &Sample, action: Action, previous: Option<Self>) -> Self {
         use Power::*;
         let mains_restored = sample.mains_restored();
         // A missing metric pauses the same countdown. Don't notify again
@@ -46,6 +58,7 @@ impl Tray {
         };
         Self {
             power: sample.power,
+            alert_power: Some(sample.power),
             mains_restored,
             outage,
             expired: false,
@@ -92,13 +105,13 @@ impl Tray {
 
     pub fn alert(self, previous: Option<Self>) -> Option<&'static str> {
         use Power::*;
-        if self.expired {
+        if self.expired || self.alert_power != Some(self.power) {
             return None;
         }
         if self.mains_restored && previous.is_some_and(|p| p.outage) {
             return Some("Mains power restored.");
         }
-        let last = previous.map(|p| p.power);
+        let last = previous.and_then(|p| p.alert_power);
         if last != Some(self.power) {
             match self.power {
                 OnBattery if self.pending => {

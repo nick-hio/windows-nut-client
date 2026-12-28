@@ -98,14 +98,15 @@ fn unquote(raw: &str) -> Result<String> {
     bail!("Unclosed NUT quote")
 }
 
+pub(super) fn escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 pub(super) async fn connect(nut: &Nut, secrets: &Secrets) -> Result<BufReader<TcpStream>> {
     let mut socket = BufReader::new(TcpStream::connect((nut.host.as_str(), nut.port)).await?);
     if nut.authenticate {
         for field in ["USERNAME", "PASSWORD"] {
-            let value = secrets
-                .get(&format!("NUT_{field}"))
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"");
+            let value = escape(secrets.get(&format!("NUT_{field}")));
             socket
                 .get_mut()
                 .write_all(format!("{field} \"{value}\"\n").as_bytes())
@@ -129,16 +130,23 @@ pub(super) async fn exchange(socket: &mut BufReader<TcpStream>, command: &str) -
 
 pub(super) async fn query(socket: &mut BufReader<TcpStream>, command: &str) -> Result<String> {
     let reply = exchange(socket, command).await?;
-    match reply.as_str() {
-        "ERR ACCESS-DENIED" if command.starts_with("LOGIN ") => {
+    // Use known codes for diagnostics. Never echo optional server details.
+    let code = reply
+        .strip_prefix("ERR ")
+        .and_then(|s| s.split_ascii_whitespace().next());
+    match code {
+        Some("ALREADY-LOGGED-IN") if command.starts_with("LOGIN ") => {
+            bail!("Secondary login refused (ALREADY-LOGGED-IN). Check for an existing login.")
+        }
+        Some("ACCESS-DENIED") if command.starts_with("LOGIN ") => {
             bail!("Secondary login refused. Check credentials and upsmon secondary permissions.")
         }
-        "ERR ACCESS-DENIED" => {
+        Some("ACCESS-DENIED") => {
             bail!("NUT access denied. Check credentials, permissions and the NAS allowlist.")
         }
-        "ERR UNKNOWN-UPS" => bail!("Unknown UPS name. Use Discover to check the server."),
-        "ERR DATA-STALE" => bail!("NUT data is stale"),
-        "ERR DRIVER-NOT-CONNECTED" => bail!("NUT driver disconnected"),
+        Some("UNKNOWN-UPS") => bail!("Unknown UPS name. Use Discover to check the server."),
+        Some("DATA-STALE") => bail!("NUT data is stale"),
+        Some("DRIVER-NOT-CONNECTED") => bail!("NUT driver disconnected"),
         _ => Ok(reply),
     }
 }
@@ -395,7 +403,9 @@ mod tests {
         );
         let (mut server, _) = listener.accept().await.unwrap();
         server
-            .write_all(b"ERR ACCESS-DENIED\nERR ACCESS-DENIED\n")
+            .write_all(
+                b"ERR ACCESS-DENIED private\nERR ACCESS-DENIED\nERR ALREADY-LOGGED-IN private\n",
+            )
             .await
             .unwrap();
         let login = query(&mut client, "LOGIN ups")
@@ -408,6 +418,12 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(!list.contains("upsmon secondary"));
+        let error = query(&mut client, "LOGIN ups")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ALREADY-LOGGED-IN"));
+        assert!(!error.contains("private"));
     }
 
     #[tokio::test]

@@ -2815,3 +2815,169 @@ fn service_handoff_requires_idle_mains_for_live_monitoring() {
     config.shutdown.dry_run = true;
     assert!(!safe_to_install(&live, &config));
 }
+
+#[test]
+fn tray_waits_for_two_failed_polls_but_never_delays_protection() {
+    use crate::tray::Tray;
+    use Power::*;
+    let dir = tempfile::tempdir().unwrap();
+    for power in [Online, OnBattery, LowBattery, ForcedShutdown] {
+        let mut config = example();
+        config.shutdown.contact_loss_seconds = None;
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let mut previous = None;
+        let mut refresh = |reading: Option<Reading>| {
+            if let Some(reading) = reading {
+                rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
+            }
+            let state = live.lock().unwrap();
+            let tray = Tray::from_live(&state, state.decision(&config).action, previous);
+            let alert = tray.alert(previous);
+            previous = Some(tray);
+            (tray, alert)
+        };
+        let miss = || Some(Err("offline".into()));
+        assert_eq!(refresh(miss()).1, None);
+        let initial = refresh(Some(sample(power))).1;
+        assert_eq!(initial.is_some(), power != Online);
+        let (tray, alert) = refresh(miss());
+        assert!(tray.tip().contains("unavailable"));
+        assert_eq!(alert, None);
+        assert_eq!(refresh(None).1, None);
+        assert_eq!(refresh(Some(sample(power))).1, None);
+        assert_eq!(refresh(miss()).1, None);
+        assert!(refresh(miss()).1.unwrap().contains("unavailable"));
+        assert_eq!(refresh(miss()).1, None);
+        assert!(
+            refresh(Some(sample(Online)))
+                .1
+                .unwrap()
+                .contains("restored")
+        );
+    }
+
+    let mut config = example();
+    config.shutdown.contact_loss_seconds = Some(30);
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    for reading in [sample(OnBattery), Err("offline".into())] {
+        rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
+    }
+    let state = live.lock().unwrap();
+    let tray = Tray::from_live(&state, state.decision(&config).action, None);
+    assert!(tray.alert(None).unwrap().contains("Contact loss countdown"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn randomized_polls_only_dispatch_authorized_power_actions() {
+    use Power::*;
+    use std::cell::Cell;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut dispatched = [0; 4];
+    for seed in 1..=36u64 {
+        let mut config = example();
+        config.poll_seconds = 2;
+        let rules = &mut config.shutdown;
+        rules.action = [
+            PowerAction::Shutdown,
+            PowerAction::Hibernate,
+            PowerAction::Sleep,
+        ][seed as usize % 3];
+        rules.force = seed % 2 == 0;
+        rules.dry_run = seed % 5 == 0;
+        rules.contact_loss_seconds = (seed % 4 != 0).then_some(5);
+        rules.on_battery_seconds = Some(0);
+        rules.battery_below = None;
+        rules.runtime_below_seconds = None;
+        rules.delay_seconds = seed % 6;
+        // A fixed seed makes every failure reproducible. Track authorization
+        // independently of the monitor, using only completed polls.
+        let random = Cell::new(seed);
+        let draw = || {
+            let n = random
+                .get()
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1);
+            random.set(n);
+            n >> 32
+        };
+        let live = Mutex::new(Live::default());
+        let outage = Cell::new(None);
+        let last_battery = Cell::new(None);
+        let misses = Cell::new(0);
+        let poll = || async {
+            sleep(Duration::from_millis(draw() % 4000)).await;
+            let power = match draw() % 12 {
+                0..=2 => Online,
+                3 => Calibrating,
+                4 => ForcedShutdown,
+                5 => LowBattery,
+                6..=8 => Unknown,
+                _ => OnBattery,
+            };
+            if power == Unknown {
+                misses.set(misses.get() + 1);
+                return Err("offline".into());
+            }
+            misses.set(0);
+            if matches!(power, Online | Calibrating) {
+                outage.set(None);
+                last_battery.set(None);
+            } else {
+                outage.set(outage.get().or(Some(Instant::now())));
+                last_battery.set(Some(Instant::now()));
+            }
+            sample(power)
+        };
+        let calls = Cell::new([0; 4]);
+        let send = |level| {
+            assert!(!config.shutdown.dry_run, "seed {seed}");
+            let power = live.lock().unwrap().sample.power;
+            let expected = match power {
+                Online | Calibrating => panic!("dispatch on {power:?}, seed {seed}"),
+                LowBattery => Urgency::LowBattery,
+                ForcedShutdown => Urgency::ForcedShutdown,
+                Unknown => {
+                    assert!(misses.get() >= 2, "seed {seed}");
+                    let limit = config.shutdown.contact_loss_seconds.unwrap();
+                    assert!(
+                        last_battery.get().unwrap().elapsed().as_secs() >= limit,
+                        "seed {seed}"
+                    );
+                    Urgency::Normal
+                }
+                OnBattery => {
+                    assert!(
+                        outage.get().unwrap().elapsed().as_secs() >= config.shutdown.delay_seconds,
+                        "seed {seed}"
+                    );
+                    if config.shutdown.action == PowerAction::Shutdown {
+                        Urgency::Normal
+                    } else {
+                        Urgency::Suspend
+                    }
+                }
+            };
+            assert_eq!(level, expected, "seed {seed}");
+            let mut counts = calls.get();
+            counts[level as usize] += 1;
+            calls.set(counts);
+            async {
+                sleep(Duration::from_millis(draw() % 5000)).await;
+                if draw() % 3 == 0 {
+                    Err("failed".into())
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        let worker = drive(&config, dir.path(), &live, poll, send);
+        timeout(Duration::from_secs(180), worker).await.unwrap_err();
+        for (sum, count) in dispatched.iter_mut().zip(calls.get()) {
+            *sum += count;
+        }
+    }
+    assert!(dispatched.iter().all(|&n| n > 0), "{dispatched:?}");
+}

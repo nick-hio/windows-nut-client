@@ -64,7 +64,8 @@ pub fn run(hibernate: bool) -> Result<()> {
         ensure!(enabled, "Cannot enable shutdown privilege");
         ensure!(
             SetSuspendState(hibernate, false, false),
-            "Windows rejected suspend"
+            "Windows rejected suspend (Windows error {})",
+            GetLastError()
         );
     }
     Ok(())

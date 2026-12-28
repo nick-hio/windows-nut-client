@@ -397,6 +397,28 @@ async fn save(State(app): State<Shared>, headers: HeaderMap, Json(edit): Json<Ed
         })?
 }
 
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+const HIBERNATION_WARNING: &str =
+    "Hibernation unavailable. Check powercfg /a or choose another action.";
+
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+fn hibernation_unavailable(action: config::PowerAction, available: impl FnOnce() -> bool) -> bool {
+    action == config::PowerAction::Hibernate && !available()
+}
+
+#[test]
+fn only_warn_for_unsupported_hibernation() {
+    use config::PowerAction::*;
+    for action in [Shutdown, Sleep] {
+        assert!(!hibernation_unavailable(action, || panic!(
+            "Unexpected power check"
+        )));
+    }
+    assert!(!hibernation_unavailable(Hibernate, || true));
+    assert!(hibernation_unavailable(Hibernate, || false));
+    assert!(HIBERNATION_WARNING.contains("powercfg /a"));
+}
+
 async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     let mut server = app.lock().await;
     server.authorize(&headers)?;
@@ -405,16 +427,12 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     }
     let (raw, config) = edit.parse(&server)?;
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    if config.shutdown.action == config::PowerAction::Hibernate
-        && !config.shutdown.dry_run
+    if !config.shutdown.dry_run
         && (server.config.shutdown.dry_run
             || server.config.shutdown.action != config.shutdown.action)
-        && !suspend::hibernate_available()
+        && hibernation_unavailable(config.shutdown.action, suspend::hibernate_available)
     {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Hibernation unavailable. Check powercfg /a or choose another action.".into(),
-        ));
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, HIBERNATION_WARNING.into()));
     }
     let io_error = |_| {
         (
@@ -756,6 +774,14 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
     let secrets = Arc::new(Secrets::load(dir)?);
     let mut config = config::parse(&raw, &secrets)?;
+    #[cfg(all(windows, not(feature = "test-recorder")))]
+    if hibernation_unavailable(config.shutdown.action, suspend::hibernate_available) {
+        if args.check {
+            eprintln!("Warning: {HIBERNATION_WARNING}");
+        } else {
+            log::record(dir, format_args!("Warning: {HIBERNATION_WARNING}"));
+        }
+    }
     if config
         .shutdown
         .reason

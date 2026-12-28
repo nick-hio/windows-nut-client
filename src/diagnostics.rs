@@ -29,39 +29,76 @@ fn tail(dir: &Path, secrets: &Secrets) -> std::io::Result<Vec<String>> {
     if offset > 0 {
         lines.next();
     }
+    let password = secrets.get("NUT_PASSWORD");
+    let escaped = nut::escape(password);
+    let credentials = [password, &escaped, secrets.get("WNC_ADMIN_TOKEN")];
     Ok(lines
         .rev()
         .take(250)
-        .map(|line| {
-            let mut safe = line.to_owned();
-            for key in ["WNC_ADMIN_TOKEN", "NUT_PASSWORD"] {
-                let value = secrets.get(key);
-                if !value.is_empty() {
-                    safe = safe.replace(value, "•••");
-                }
-            }
-            let user = secrets.get("NUT_USERNAME");
-            if user.is_empty() || !safe.contains(user) {
-                return safe;
-            }
-            // Match whole names, including names with spaces. A user named
-            // "monitor" must not obscure words such as "monitoring".
-            let mut out = String::new();
-            let mut from = 0;
-            for (start, _) in safe.match_indices(user) {
-                let end = start + user.len();
-                if !safe[..start].ends_with(char::is_alphanumeric)
-                    && !safe[end..].starts_with(char::is_alphanumeric)
-                {
-                    out.push_str(&safe[from..start]);
-                    out.push_str("•••");
-                    from = end;
-                }
-            }
-            out.push_str(&safe[from..]);
-            out
-        })
+        .map(|line| mask(line, credentials, secrets.get("NUT_USERNAME")))
         .collect())
+}
+
+// Match on the original text so one replacement cannot expose part of
+// another credential. Hide the whole field rather than pinpointing a short
+// password in a recognizable word or timestamp.
+fn mask(line: &str, credentials: [&str; 3], user: &str) -> String {
+    let mut hidden = vec![false; line.len()];
+    for secret in credentials.into_iter().filter(|s| !s.is_empty()) {
+        for (start, _) in line.match_indices(secret) {
+            hidden[start..start + secret.len()].fill(true);
+        }
+    }
+    let mut start = 0;
+    for field in line.split_inclusive(char::is_whitespace) {
+        let end = start + field.trim_end().len();
+        if hidden[start..end].contains(&true) {
+            hidden[start..end].fill(true);
+        }
+        start += field.len();
+    }
+    // A user named "monitor" must not obscure "monitoring".
+    if !user.is_empty() {
+        for (start, _) in line.match_indices(user) {
+            let end = start + user.len();
+            if !line[..start].ends_with(char::is_alphanumeric)
+                && !line[end..].starts_with(char::is_alphanumeric)
+            {
+                hidden[start..end].fill(true);
+            }
+        }
+    }
+    let mut out = String::new();
+    for (i, c) in line.char_indices() {
+        if !hidden[i] {
+            out.push(c);
+        } else if i == 0 || !hidden[i - 1] {
+            out.push_str("•••");
+        }
+    }
+    out
+}
+
+#[test]
+fn mask_entire_fields_including_escaped_and_overlapping_secrets() {
+    assert_eq!(
+        mask("2026-12-24T15:45:00Z UPS offline", ["2026", "", ""], ""),
+        "••• UPS offline"
+    );
+    assert_eq!(
+        mask("read abcDEF ghi! done", ["abcDEF", "DEF ghi", ""], ""),
+        "read ••• done"
+    );
+    let password = r#"é"c\d"#;
+    let escaped = nut::escape(password);
+    assert_eq!(
+        mask(
+            &format!("({password}) {escaped} (Jane Doe)"),
+            [password, &escaped, ""],
+            "Jane Doe"
+        ),
+        "••• ••• (•••)"
+    );
 }
 
 // Build the export from typed values only. Never include arbitrary NUT strings,
