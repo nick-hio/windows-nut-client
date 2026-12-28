@@ -402,7 +402,7 @@ def main():
                 if not sys.stdin.isatty():
                     sys.exit(str(error))
                 print(error, flush=True)
-        if not received_command and not sys.stdin.isatty():
+        if not received_command:
             sys.exit("Stdin closed without commands. Pipe 'wait 600' to hold the dashboard open.")
 
 
@@ -411,6 +411,8 @@ if __name__ == "__main__":
         sys.exit(128 + signum)
 
     signal.signal(signal.SIGTERM, stop)
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, stop)
     if hasattr(signal, "SIGHUP"):
         signal.signal(signal.SIGHUP, stop)
     try:

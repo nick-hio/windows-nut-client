@@ -41,7 +41,9 @@ Commands affect `office`, the UPS protecting this PC. Prefix a command with `rac
 
 Fixed readings accept optional integer charge, runtime and load values in that order. Each command starts from its preset. Use `--state countdown` to start in a specific state.
 
-The dashboard starts in **Dry run**. Use `--record` or turn off **Dry run** in the simulator to exercise power requests. Check `status` or `requests.txt` in the printed folder before quitting. Try **Discover**, **Test connection**, variable descriptions and **Diagnostics**. To test secondary registration, enable **Authentication** and **Register as secondary** for `office` with dry run off. The launcher supplies dummy credentials.
+The dashboard starts in **Dry run**. Use `--record` or turn off **Dry run** in the simulator’s dashboard to exercise power requests. Check `status` or `requests.txt` in the printed folder before quitting. Try **Discover**, **Test connection**, variable descriptions and **Diagnostics**. To test secondary registration, enable **Authentication** and **Register as secondary** for `office` with dry run off. The launcher supplies dummy credentials.
+
+To test **Lost contact on battery**, set the rule to 5 seconds. Type `battery`, wait for the dashboard to show battery power, then type `stale`. Check `status` after 7 seconds. Use `online` to restore contact.
 
 ## Script a run
 

@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import DEFAULT, patch
 from urllib.parse import urlparse
 
-from simulate import DEVICES, api, reading, runtime_directory, simulation
+from simulate import DEVICES, api, runtime_directory, simulation
 
 CLI = [sys.executable, Path(__file__).with_name("simulate.py")]
 
@@ -51,6 +51,11 @@ class SimulationTest(unittest.TestCase):
             self.assertIn("Other commands", output)
             self.assertEqual(cli.returncode, 0)
 
+    def test_empty_input_fails_run(self):
+        run = subprocess.run(CLI, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Stdin closed without commands", run.stderr)
+
     def test_invalid_script_cleans_up(self):
         run = subprocess.run(CLI, input="battery 101\n", text=True, capture_output=True, timeout=60)
         self.assertNotEqual(run.returncode, 0)
@@ -65,15 +70,6 @@ class SimulationTest(unittest.TestCase):
                 process.kill()
                 process.wait(timeout=10)
         self.assertFalse(directory.exists())
-
-    def test_outage(self):
-        for elapsed, expected in [(0, "OB DISCHRG"), (24, "OB LB"), (30, "OL CHRG"), (50, "OL")]:
-            with patch("time.monotonic", return_value=elapsed):
-                self.assertEqual(reading("outage", {}, 0)[0], expected)
-        with patch("time.monotonic", return_value=21):
-            flags, _, runtime = reading("outage", {}, 0)
-            self.assertEqual(flags, "OB DISCHRG")
-            self.assertLessEqual(runtime, 300)  # Countdown before urgent low battery.
 
     @patch.dict(os.environ, WNC_HOST="invalid", WNC_ADMIN_TOKEN="ignore-me", NUT_PASSWORD="ignore-me")
     def test_monitor(self):
@@ -111,8 +107,20 @@ class SimulationTest(unittest.TestCase):
             wait_for(lambda s: s["nut_error"] == "NUT data is stale")
             requests = directory / "requests.txt"
             self.assertFalse(requests.exists())
-            nut.change(["low"])
-            wait_for(lambda s: s["action"] == "sent")
+            # Advance only the simulated UPS clock. WNC still polls the real server.
+            with patch("simulate.time") as clock:
+                clock.monotonic.return_value = 0
+                nut.change(["outage"])
+                wait_for(lambda s: s["state"]["power"] == "on_battery" and s["action"] == "idle")
+                clock.monotonic.return_value = 21
+                wait_for(lambda s: s["action"] == "pending")
+                clock.monotonic.return_value = 24
+                wait_for(lambda s: s["action"] == "sent")
+                clock.monotonic.return_value = 30
+                wait_for(lambda s: s["state"]["power"] == "online" and s["action"] == "idle"
+                         and s["state"]["battery_percent"] == 10)
+                clock.monotonic.return_value = 50
+                wait_for(lambda s: s["state"]["battery_percent"] == 100)
             self.assertEqual(requests.read_text().splitlines(), ["/s /t 0"])
         self.assertFalse(directory.exists())
 
