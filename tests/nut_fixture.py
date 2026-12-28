@@ -57,6 +57,5 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
-    Path("port.tmp").write_text(str(server.server_address[1]))
-    Path("port.tmp").replace("port")
+    print(server.server_address[1], flush=True)
     server.serve_forever()
