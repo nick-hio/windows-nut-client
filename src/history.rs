@@ -577,6 +577,9 @@ impl Archive {
                             }
                             prune_at = 0;
                         } else {
+                            if reported_cleanup && days > 0 {
+                                crate::log::record(&dir, "History cleanup resumed");
+                            }
                             reported_cleanup = false;
                             prune_at = now + 3600000;
                         }
@@ -1210,22 +1213,34 @@ fn a_locked_database_logs_each_failure_once() {
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap()
     );
-    // The writer waits on the lock while these overflow its queue.
-    for n in 1..400 {
+    db.execute_batch("COMMIT").unwrap();
+    history.record(now + 1, &Sample::default(), 5);
+    assert!(
+        history
+            .checkpoint()
+            .unwrap()
+            .1
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    );
+
+    // Use an undrained queue to force consecutive drops without a timing race.
+    let (writer, _reader) = mpsc::sync_channel(1);
+    history.archive.as_mut().unwrap().writer = writer;
+    for n in 2..6 {
         history.record(now + n, &Sample::default(), 5);
     }
     for _ in 0..150 {
         crate::log::record(dir.path(), "All failures logged");
         let log = std::fs::read_to_string(dir.path().join("monitor.log")).unwrap_or_default();
         if log.contains("All failures logged") {
-            // The writer can free a slot between two of the 140 or so drops.
-            for (failure, limit) in [
-                ("cleanup failed", 1),
-                ("write failed", 1),
-                ("queue full", 20),
+            for message in [
+                "cleanup failed",
+                "cleanup resumed",
+                "write failed",
+                "queue full",
             ] {
-                let count = log.matches(failure).count();
-                assert!((1..=limit).contains(&count), "{failure}: {log}");
+                assert_eq!(log.matches(message).count(), 1, "{message}: {log}");
             }
             return;
         }
