@@ -194,6 +194,25 @@ mod tests {
         Ok(initialize(path, seed, updating)?.hash)
     }
 
+    // cargo passes these on to each platform's C compiler.
+    #[test]
+    fn bundled_sqlite_leaves_out_the_parts_named_in_the_cargo_config() {
+        let db = Connection::open_in_memory().unwrap();
+        for (option, expected) in [
+            ("ENABLE_FTS3", false),
+            ("ENABLE_FTS5", false),
+            ("ENABLE_RTREE", false),
+            ("OMIT_LOAD_EXTENSION", true),
+        ] {
+            let used: bool = db
+                .query_row("SELECT sqlite_compileoption_used(?1)", [option], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(used, expected, "{option}");
+        }
+    }
+
     #[test]
     fn passwordless_is_persistent_and_check_has_no_side_effects() {
         let dir = tempfile::tempdir().unwrap();
