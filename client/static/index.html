@@ -73,7 +73,7 @@
         <section class="local sheet">
           <div class="computer">
             <div>
-              <h2 class="pc">This PC</h2>
+              <h2 class="pc">Protection</h2>
               <button type="button" class="pointer upsLink" id="pcSource">
                 <span id="pcName"></span><span class="source" id="pcEndpoint"></span>
               </button>
@@ -188,9 +188,8 @@
                   </div>
                   <strong id="battery"></strong>
                   <div class="cell">
-                    <div id="charge">
-                      <svg aria-hidden="true"><use href="/icons.svg#zap" /></svg>
-                    </div>
+                    <div id="charge"></div>
+                    <svg aria-hidden="true"><use href="/icons.svg#zap" /></svg>
                   </div>
                 </div>
                 <div class="metric">
@@ -390,27 +389,44 @@
           <form id="connectionForm">
             <div class="row heading">
               <h1>Configuration</h1>
-              <button class="pointer primary" type="button" id="addUps">
-                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
-                Add UPS
-              </button>
+              <div class="row configTools">
+                <button class="pointer" type="button" id="showConfig" aria-expanded="false" aria-controls="savedConfig">
+                  <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>Saved configuration
+                </button>
+                <button class="pointer primary" type="button" id="addUps">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
+                  Add UPS
+                </button>
+              </div>
             </div>
-            <div class="row connectionHeading">
-              <h2>UPS connections</h2>
-              <button class="pointer" type="button" id="sharedSettings" aria-expanded="false" aria-controls="sharedFields">
-                <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>
-                Shared settings
-              </button>
+            <section class="sheet code" id="savedConfig" hidden>
+              <div class="row">
+                <h2>
+                  <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>
+                  config.yaml
+                </h2>
+                <button class="pointer copy" type="button" id="copy">
+                  <svg aria-hidden="true"><use href="/icons.svg#copy" /></svg>
+                  Copy YAML
+                </button>
+              </div>
+              <pre id="preview" tabindex="0" aria-label="Saved YAML"></pre>
+              <div class="row">
+                <button class="pointer" type="button" id="editYaml">
+                  <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg>
+                  Edit YAML
+                </button>
+              </div>
+            </section>
+            <div class="sheet" id="sharedFields">
+              <h2>Shared settings</h2>
+              <div class="formrow">
+                <label class="row" for="poll_seconds">Poll interval (seconds)</label>
+                <button type="button" class="pointer info" id="pollInfo" aria-label="How often WNC checks each UPS. The “Lost contact on battery” timeout must be at least twice this interval.">i</button>
+                <input id="poll_seconds" aria-describedby="pollInfo" type="number" min="1" max="60" required />
+              </div>
             </div>
-            <div class="sheet" id="sharedFields" hidden>
-              <label class="formrow">
-                <span class="row">
-                  <svg aria-hidden="true"><use href="/icons.svg#refresh-cw" /></svg>
-                  Poll interval (seconds)
-                </span>
-                <input id="poll_seconds" type="number" min="1" max="60" required />
-              </label>
-            </div>
+            <h2 class="connectionHeading">UPS connections</h2>
             <div id="targets"></div>
             <div class="fields" id="connectionFields">
               <div class="connectionGrid">
@@ -444,15 +460,16 @@
                     <span class="square">
                       <svg aria-hidden="true"><use href="/icons.svg#lock-keyhole" /></svg>
                     </span>
-                    <span><b>Authentication</b><span class="hint" id="authLimit" hidden>Available only on this PC’s NUT server and port.</span></span>
+                    <span><b>Authentication</b><span class="hint" id="authLimit" hidden>Available only on the main UPS’s NUT server and port.</span></span>
                     <input type="checkbox" role="switch" class="switch pointer" id="authenticate" aria-label="Authentication" />
                   </label>
                 </div>
               </div>
-              <label class="formrow pointer" id="secondaryRow">
-                <span><b>Register as secondary</b><span class="hint">Requires authentication. Inactive in dry run.</span></span>
-                <input type="checkbox" role="switch" class="switch pointer" id="secondary" />
-              </label>
+              <div class="formrow" id="secondaryRow">
+                <label class="pointer" for="secondary"><b>Register as secondary</b></label>
+                <button type="button" class="pointer info" id="secondaryInfo" aria-label="Register this machine with the NUT server for coordinated shutdown. Requires authentication and live mode.">i</button>
+                <input type="checkbox" role="switch" class="switch pointer" id="secondary" aria-describedby="secondaryInfo" />
+              </div>
               <div class="probeRow">
                 <button class="pointer test" type="button" id="test">
                   <svg aria-hidden="true"><use href="/icons.svg#plug-zap" /></svg>
@@ -468,28 +485,6 @@
               </footer>
             </div>
           </form>
-          <details class="sheet savedConfig">
-            <summary class="pointer">Saved configuration</summary>
-            <section class="sheet code">
-              <div class="row">
-                <h2>
-                  <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>
-                  config.yaml
-                </h2>
-                <button class="pointer copy" type="button" id="copy">
-                  <svg aria-hidden="true"><use href="/icons.svg#copy" /></svg>
-                  Copy YAML
-                </button>
-              </div>
-              <pre id="preview" tabindex="0" aria-label="Saved YAML"></pre>
-              <div class="row">
-                <button class="pointer" type="button" id="editYaml">
-                  <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg>
-                  Edit YAML
-                </button>
-              </div>
-            </section>
-          </details>
         </section>
         <section id="prefs" hidden>
           <div class="row heading"><h1>Preferences</h1></div>
@@ -593,7 +588,7 @@
             Edit rules
             <span class="scope">
               <svg aria-hidden="true"><use href="/icons.svg#monitor" /></svg>
-              This PC
+              This machine
             </span>
           </h2>
           <button type="button" class="close pointer" id="editorClose" aria-label="Close">
@@ -791,5 +786,6 @@
         </footer>
       </form>
     </dialog>
+    <div id="help" popover="manual" role="tooltip"></div>
   </body>
 </html>

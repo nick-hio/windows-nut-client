@@ -248,7 +248,7 @@ function renderTimeline(pages, names, end) {
     button.title = data.source;
     button.onclick = () => loadArchive(end, data.source);
     row.pcLabel = document.createElement("span");
-    row.pcLabel.textContent = "This PC";
+    row.pcLabel.textContent = "Main UPS";
     button.append(row.pcLabel);
     const bar = document.createElement("div");
     bar.className = "timelineBar";

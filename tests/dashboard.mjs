@@ -30,11 +30,25 @@ function dashboard(passwordless = false) {
   for (const [,id,body] of read("index.html").matchAll(/<form[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/form>/g)) {
     ui[id].elements = Array.from(body.matchAll(/id="([^"]+)"/g), m => ui[m[1]]);
   }
+  const info = {
+    top: 80,
+    getBoundingClientRect() { return { left: 200, top: this.top, bottom: this.top + 20, width: 20 }; },
+    getAttribute() { return "Help"; },
+    matches() { return this.focused; },
+  };
+  Object.assign(ui.help, {
+    matches() { return this.open; },
+    offsetWidth: 200, offsetHeight: 60,
+    showPopover() { this.open = true; },
+    hidePopover() { this.open = false; },
+  });
   let poll, tick, now = 0;
   const replies = [], writes = [], reads = [], document = {};
   const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
-    window: {}, structuredClone,
+    window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
     document: Object.assign(document, {
+      querySelectorAll() { return [info]; },
+      querySelector() { return this.hovered; },
       getElementById: (id) => ui[id],
       createElement: () => ({
         setAttribute(key, value) { this[key] = value; }, focus() {},
@@ -62,7 +76,7 @@ function dashboard(passwordless = false) {
     },
   });
   return {
-    ui, replies, writes, reads, document, history,
+    ui, replies, writes, reads, document, history, info,
     async openYaml() {
       await ui.settings.onclick();
       await ui.editYaml.onclick();
@@ -979,7 +993,7 @@ test("monitor details follow the source through reordering and clear on removal"
   assert.equal(ui.directory.hidden, true);
 });
 
-test("inspecting and editing another UPS keeps This PC pinned to the live primary", async () => {
+test("inspecting and editing another UPS keeps Main UPS pinned to the live primary", async () => {
   const app = dashboard();
   const { ui, replies } = app;
   const tower = { ups: "tower", host: "office", port: 3493, authenticate: false };
@@ -1004,7 +1018,7 @@ test("inspecting and editing another UPS keeps This PC pinned to the live primar
   replies.push(status);
   await ui.pcSource.onclick();
   assert.equal(ui.devicePicker.children[0].hidden, false);
-  assert.equal(ui.deviceRole.textContent, "This PC");
+  assert.equal(ui.deviceRole.textContent, "Main UPS");
   await ui.home.onclick();
   replies.push({ ...config, config: { nut: tower, additional: [rack], poll_seconds: 5 } });
   await ui.monitorList.children[0].children[4].children[1].onclick();
@@ -1066,4 +1080,64 @@ test("timeline aligns devices, filters events and ignores late replies after dri
   assert.equal(ui.timeline.hidden, true);
   assert.equal(ui.sourceFilter.value, "tower @ office:3493");
   assert.equal(ui.readingSection.hidden, false);
+});
+
+test("battery hue follows the charge and clamps at red and green", async () => {
+  const app = dashboard();
+  await app.login();
+  for (const [percent, hue] of [[0,0], [5,0], [25,20], [50,45], [75,93.47], [99,140], [100,140]]) {
+    app.replies.push({ ...dry, state: { ...dry.state, battery_percent: percent } });
+    await app.poll();
+    assert.equal(app.ui.charge.style.width, percent + "%");
+    assert.equal(Math.round(parseFloat(app.ui.charge.style.backgroundColor.slice(4)) * 100) / 100, hue);
+  }
+});
+
+test("shared polling stays visible when opening saved YAML", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push(config);
+  await app.ui.settings.onclick();
+  assert.equal(app.ui.savedConfig.hidden, true);
+  app.ui.showConfig.onclick();
+  assert.equal(app.ui.savedConfig.hidden, false);
+  assert.equal(app.ui.sharedFields.hidden, false);
+  await app.ui.editYaml.onclick();
+  assert.equal(app.ui.savedConfig.hidden, false);
+  app.ui.rawcancel.onclick();
+  assert.equal(app.ui.savedConfig.hidden, false);
+  assert.equal(app.ui.showConfig["aria-expanded"], "true");
+});
+
+test("help follows keyboard focus across pointer movement and scrolling until dismissed", () => {
+  const { info, ui, document } = dashboard();
+  info.focused = true;
+  info.onfocus();
+  info.onmouseleave();
+  assert.equal(ui.help.open, true);
+  info.top = -30;
+  document.onscroll();
+  assert.equal(ui.help.open, false);
+  info.top = 50;
+  document.onscroll();
+  assert.equal(ui.help.open, true);
+  document.onkeydown({ key: "Escape" });
+  document.onscroll();
+  assert.equal(ui.help.open, false);
+  info.focused = false;
+  info.onmouseenter();
+  assert.equal(ui.help.open, true);
+  info.onmouseleave();
+  assert.equal(ui.help.open, false);
+});
+
+test("help returns to the hovered control on blur and closes on disconnect", async () => {
+  const app = dashboard();
+  await app.login();
+  app.document.hovered = { ...app.info, getAttribute() { return "Other help"; } };
+  app.info.onfocus();
+  app.info.onblur();
+  assert.equal(app.ui.help.textContent, "Other help");
+  await app.poll();
+  assert.equal(app.ui.help.open, false);
 });
