@@ -1720,3 +1720,24 @@ summary:hover { color: var(--accent); }
   overflow-wrap: anywhere;
   margin-bottom: 0;
 }
+
+.targets { padding: 8px 0 18px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.targets select { flex: 1 1 170px; min-width: 0; max-width: 100%; }
+#devicePicker { max-width: min(100%, 540px); }
+#monitorList > div {
+  display: grid;
+  grid-template-columns: minmax(130px, 1fr) minmax(105px, auto) minmax(180px, 1.4fr) auto;
+  gap: 16px;
+  align-items: center;
+  padding: 12px 0;
+}
+#monitorList > div + div { border-top: 1px solid var(--border); }
+#monitorList .healthy { color: var(--success); }
+#monitorList .problem { color: var(--warn); }
+#monitorList span { color: var(--muted); font-size: 15px; overflow-wrap: anywhere; }
+.monitorName { justify-content: start; text-align: left; color: var(--accent); border: 0; padding: 0; overflow-wrap: anywhere; }
+.monitorName:hover { text-decoration: underline; }
+@media (max-width: 1100px) {
+  #monitorList > div { grid-template-columns: 1fr auto; gap: 6px 12px; }
+  #monitorList > div > :nth-child(even) { justify-self: end; }
+}

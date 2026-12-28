@@ -1,5 +1,5 @@
 //! Bounded overview cache and asynchronous SQLite archive. Never used for shutdown decisions.
-use crate::config::Config;
+use crate::config::{Config, Nut};
 use crate::nut::{Power, Sample};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,8 @@ pub struct Point {
     load: Option<f64>,
     gap: bool,
     update: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    monitor_only: bool,
 }
 
 #[derive(Default)]
@@ -104,11 +106,16 @@ impl History {
             load: sample.load_percent,
             gap,
             update: None,
+            monitor_only: self.archive.as_ref().is_some_and(|a| a.monitor_only),
         };
         if let Some(archive) = &mut self.archive {
             archive.send(point);
         }
-        self.push(point);
+        if point.monitor_only {
+            self.latest = Some(point);
+        } else {
+            self.push(point);
+        }
     }
     fn push(&mut self, point: Point) {
         let Point { at, gap, .. } = point;
@@ -282,6 +289,7 @@ fn dashboards_extend_their_history_to_exactly_the_current_snapshot() {
         load: None,
         gap: false,
         update: None,
+        monitor_only: false,
     };
     let online = |at| point(at, Power::Online);
     let start = 10 * DAY;
@@ -441,15 +449,12 @@ pub struct Archive {
     days: Arc<AtomicU32>,
     healthy: Arc<AtomicBool>,
     dropped: bool,
+    monitor_only: bool,
     recovered: Arc<OnceLock<(String, Point)>>,
 }
 
-fn source(config: &Config) -> String {
-    let n = &config.nut;
-    format!("{} @ {}:{}", n.ups, n.host, n.port)
-}
 pub fn same_source(a: &Config, b: &Config) -> bool {
-    source(a) == source(b)
+    a.nut.source() == b.nut.source()
 }
 
 // Retry from the writer thread so filesystem contention cannot block UPS
@@ -467,7 +472,9 @@ fn recover_update(
     let start: i64 = raw.trim().parse()?;
     let (source, data): (String, String) = db.query_row(
         // The final outgoing reading can share the marker's millisecond.
-        "SELECT source,point FROM samples WHERE at>?1 ORDER BY at,source LIMIT 1",
+        // Only the PC poller participates in the update checkpoint.
+        "SELECT source,point FROM samples WHERE at>?1
+         AND json_extract(point,'$.monitor_only') IS NOT 1 ORDER BY at,source LIMIT 1",
         [start],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -605,7 +612,7 @@ impl Archive {
                                 ])
                             })
                             .is_ok();
-                        if saved && pending_marker {
+                        if saved && pending_marker && !point.monitor_only {
                             match recover_update(db, &marker, &published) {
                                 Ok(()) => pending_marker = false,
                                 Err(e) if !reported_marker => {
@@ -651,10 +658,11 @@ impl Archive {
         Ok(Self {
             path,
             writer,
-            source: source(config),
+            source: config.nut.source(),
             days,
             healthy,
             dropped: false,
+            monitor_only: false,
             prior: Arc::default(),
             recovered,
         })
@@ -685,8 +693,8 @@ impl Archive {
         }
     }
     pub fn configure(&mut self, config: &Config) {
-        if self.source != source(config) {
-            self.source = source(config);
+        if self.source != config.nut.source() {
+            self.source = config.nut.source();
             self.prior = Arc::default();
         }
         if self.days.swap(config.history_days, Ordering::Relaxed) != config.history_days {
@@ -702,6 +710,16 @@ impl Archive {
         // Each request scans once and closes. The default cache would keep 2 MB of pages.
         db.execute_batch("PRAGMA cache_size=-64")?;
         Ok(db)
+    }
+
+    pub fn for_monitor(&self, nut: &Nut) -> Self {
+        // Share the writer and retention policy. Only the PC needs a cached
+        // overview, so skip loading prior readings for monitor-only devices.
+        let mut archive = self.clone();
+        archive.source = nut.source();
+        archive.monitor_only = true;
+        archive.prior = Arc::new(OnceLock::from(Vec::new()));
+        archive
     }
 
     pub fn restore(&self) -> History {
@@ -832,6 +850,12 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     };
     history.record(now - 2 * DAY, &sample, 5);
     history.record(now - 3000, &sample, 5);
+    let mut rack = config.nut.clone();
+    rack.ups = "rack".into();
+    archive
+        .for_monitor(&rack)
+        .restore()
+        .record(now - 1000, &sample, 5);
     assert!(!history.recorded_after(now - 3000));
     history.record(now, &sample, 5);
     assert!(history.recorded_after(now - 3000));
@@ -853,7 +877,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
         }
         panic!("Expected {expected} rows");
     };
-    count(3);
+    count(4);
     let page = archive
         .page(Page {
             end: None,
@@ -870,7 +894,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     assert!(!same_source(&original, &config));
     config.history_days = 1;
     archive.configure(&config);
-    count(2);
+    count(3);
     assert!(archive.recent().unwrap().snapshot().is_empty());
 }
 

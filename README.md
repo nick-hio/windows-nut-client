@@ -1,6 +1,6 @@
 # Windows NUT Client
 
-Monitor a UPS through a Network UPS Tools (NUT) server. Each Windows PC can use its own shutdown rules, even when several PCs share one UPS. Each client controls only its own PC.
+Monitor multiple UPS devices through Network UPS Tools (NUT). Each Windows PC can use its own shutdown rules, even when several PCs share one UPS. Each client controls only its own PC.
 
 ![Overview with simulated UPS readings, a 12-minute outage and power restored](docs/overview.png)
 
@@ -57,6 +57,16 @@ If NUT requires a login, save the server address and port before adding `NUT_USE
 For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#secondary-registration). **Test connection** checks read access only. Check **Device** for the actual registration status.
 
 ![Configuration showing a successful connection test and the saved YAML for a simulated UPS](docs/configuration.png)
+
+### Monitor additional UPS devices
+
+**This PC** identifies the UPS that controls power actions. Only this device can start or cancel a countdown, trigger hooks, register as a secondary or change the tray icon and notifications. Diagnostics, the Overview chart and the public power API also follow this device.
+
+1. In **Configuration**, select **Add UPS**. Check the server and port. Authentication is available only on the same server and port as **This PC**.
+2. Discover or enter another UPS name. Select **Test connection**, then **Save changes**.
+3. Check **Monitor only** on **Overview**. Select a UPS name to inspect its variables, or **History** for its readings.
+
+Use the selector in **Configuration** to edit a connection or remove a monitor. Save to apply all edits. Removing a monitor keeps its history. The [poll interval and history retention](CONFIGURATION.md#multiple-ups-devices) apply to every device.
 
 ### Inspect the UPS
 

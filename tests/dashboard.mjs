@@ -38,6 +38,7 @@ function dashboard(passwordless = false) {
       getElementById: (id) => ui[id],
       createElement: () => ({
         setAttribute() {},
+        get children() { return this.cells; },
         append(...nodes) { this.input = nodes[0]; this.lastElementChild = nodes.at(-1); this.cells = nodes; },
         prepend(input) { this.input = input; },
         get valueAsNumber() { return Number(this.value); },
@@ -906,4 +907,54 @@ test("complete replies and late refreshes do not break the history", async () =>
   await app.poll();
   assert.equal(app.reads.at(-1), "/api/status?since=a.3");
   assert.deepEqual(times(), [1, 2, 3, 5, 6]);
+});
+
+test("monitor drafts keep secondary registration and the PC connection separate", async () => {
+  const app = dashboard();
+  const { ui, replies, writes } = app;
+  await app.login();
+  const nut = {host: "office", port: 3493, ups: "desktop", authenticate: true, secondary: true};
+  const doc = { ...config, config: {nut, poll_seconds: 5, additional: []} };
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.ups.focus = () => {};
+  ui.addUps.onclick();
+  assert.equal(ui.secondaryRow.hidden, true);
+  ui.ups.value = "rack";
+  replies.push({connected: true});
+  await ui.test.onclick();
+  const rack = {...nut, ups: "rack", secondary: false};
+  assert.deepEqual(writes[0].config.nut, rack);
+  ui.target.value = "0";
+  ui.target.onchange();
+  assert.equal(ui.secondary.checked, true);
+  replies.push({...doc, config: {...doc.config, additional: [rack]}}, dry);
+  await ui.connectionForm.onsubmit(submit);
+  assert.deepEqual(writes[1].config, {...doc.config, additional: [rack]});
+  ui.target.value = "1";
+  ui.target.onchange();
+  ui.removeUps.onclick();
+  replies.push(doc, dry);
+  await ui.connectionForm.onsubmit(submit);
+  assert.deepEqual(writes[2].config, doc.config);
+});
+
+test("monitor details follow the source through reordering and clear on removal", async () => {
+  const app = dashboard();
+  const { ui, replies } = app;
+  const rack = {host:"server", ups:"rack", port:3493, state:{power:"forced_shutdown", sampled_at:"2026-12-24T00:00:00Z"}};
+  const missing = {...rack, port:3494, state:{power:"unknown"}, nut_error:"Unavailable"};
+  const data = {...dry, additional:[rack, missing]};
+  await app.login(data);
+  assert.equal(ui.power.textContent, "Online");
+  assert.equal(ui.monitorList.children[1].children[2].textContent, "Unavailable");
+  replies.push({...data, additional:[missing, {...rack, variables:{"ups.serial":"rack-42"}}]});
+  await ui.monitorList.children[0].children[0].onclick();
+  assert.match(app.reads.at(-1), /source=rack%20%40%20server%3A3493/);
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
+  replies.push(dry);
+  await app.poll();
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "—");
+  assert.equal(ui.monitors.hidden, true);
+  assert.equal(ui.devicePicker.hidden, true);
 });

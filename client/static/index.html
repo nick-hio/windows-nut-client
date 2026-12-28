@@ -198,6 +198,10 @@
               </div>
             </div>
           </section>
+          <section class="sheet events" id="monitors" hidden>
+            <h2>Monitor only</h2>
+            <div id="monitorList"></div>
+          </section>
           <section class="sheet history">
             <div class="row">
               <h2>Power history</h2>
@@ -222,7 +226,11 @@
           </section>
         </section>
         <section id="device" hidden>
-          <div class="row heading"><h1>Device</h1><span class="source" id="deviceSource"></span></div>
+          <div class="row heading">
+            <h1>Device</h1>
+            <span class="source" id="deviceSource"></span>
+            <select class="pointer" id="devicePicker" aria-label="Monitored UPS" hidden></select>
+          </div>
           <div id="deviceState" role="status"></div>
           <section class="sheet events">
             <h2>UPS information</h2>
@@ -326,6 +334,11 @@
           </div>
           <div class="connection">
             <form class="sheet fields" id="connectionForm">
+              <div class="row targets">
+                <select class="pointer" id="target" aria-label="UPS to configure"></select>
+                <button class="pointer" type="button" id="addUps">Add UPS</button>
+                <button class="pointer" type="button" id="removeUps" hidden>Remove</button>
+              </div>
               <label class="formrow">
                 <span class="row">
                   <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
@@ -354,7 +367,7 @@
               <label class="formrow">
                 <span class="row">
                   <svg aria-hidden="true"><use href="/icons.svg#refresh-cw" /></svg>
-                  Poll interval (seconds)
+                  <span id="intervalLabel">Poll interval (seconds)</span>
                 </span>
                 <input id="poll_seconds" type="number" min="1" max="60" required />
               </label>
@@ -371,7 +384,7 @@
                   aria-label="Authentication"
                 />
               </label>
-              <label class="formrow pointer">
+              <label class="formrow pointer" id="secondaryRow">
                 <span><b>Register as secondary</b><span class="hint">Requires authentication. Inactive in dry run.</span></span>
                 <input type="checkbox" role="switch" class="switch pointer" id="secondary" />
               </label>

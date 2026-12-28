@@ -181,6 +181,7 @@ try {
     $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth
     $prefs.config.power_api_enabled = $false
     $prefs.config.keep_running_on_close = $false
+    $prefs.config.additional = @(@{host='127.0.0.1'; port=[int]$nutPort; ups='rack'})
     Start-Sleep -Milliseconds 1300
     $before = Invoke-RestMethod "$base/api/status" -Headers $auth
     Expect-Http test-connection 200 $auth $probe
@@ -199,6 +200,7 @@ try {
     }
     $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth
     if ($prefs.config.power_api_enabled -or $prefs.config.keep_running_on_close) { throw 'Preferences lost' }
+    if ($prefs.config.additional[0].ups -ne 'rack') { throw 'Monitor not saved' }
     Expect-Http config 200 $auth @{revision=$prefs.revision; yaml=$doc.yaml}
     Expect-Http power 200
     Set-Sample OL
@@ -222,7 +224,27 @@ try {
     $doc.config.shutdown.dry_run = $false
     $doc.config.shutdown.force = $true
     $doc.config.shutdown.contact_loss_seconds = 3
+    $doc.config.additional = @(
+        @{host='127.0.0.1'; port=[int]$nutPort; ups='rack'},
+        @{host='127.0.0.1'; port=[int]$nutPort; ups='missing'}
+    )
     Expect-Http config 200 $auth @{revision=$doc.revision; config=$doc.config}
+    Wait-State online idle -Live
+    $source = [uri]::EscapeDataString("rack @ 127.0.0.1:$nutPort")
+    for ($i=0; $i -lt 100; $i++) {
+        $status = Invoke-RestMethod "$base/api/status?variables=true&source=$source" -Headers $auth
+        if ($status.additional[0].state.power -eq 'forced_shutdown' -and $status.additional[1].nut_error) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($i -eq 100 -or $status.variables -or $status.additional[0].variables.'ups.serial' -ne 'rack-42') {
+        throw 'Expected isolated status and variables for each UPS'
+    }
+    $description = Invoke-RestMethod "$base/api/description?source=$source" -Headers $auth -Method Put -ContentType application/json -Body '"ups.serial"'
+    if ($description -ne 'Rack serial number') { throw 'Wrong description source' }
+    Wait-State online idle -Live
+    if (Test-Path "$root/requests.txt") { throw 'Monitor-only FSD invoked shutdown' }
+    $archive = Invoke-RestMethod "$base/api/history?source=$source" -Headers $auth
+    if ($archive.history.power -notcontains 'forced_shutdown' -or $archive.history.power -contains 'online') { throw 'Mixed UPS history' }
     Set-Sample OB
     Wait-State on_battery pending -Live
     Set-Sample stale
@@ -233,10 +255,12 @@ try {
     $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
     # A brief missing sample must not restart the normal delay. Later
     # escalation may repeat an accepted, unforced request once per level.
+    $saved.config.additional = @()
     $saved.config.shutdown.force = $false
     $saved.config.shutdown.contact_loss_seconds = $null
     $saved.config.shutdown.delay_seconds = 3
     Expect-Http config 200 $auth @{revision=$saved.revision; config=$saved.config}
+    Expect-Http "description?source=$source" 409 $auth 'ups.serial'
     Set-Sample OB
     Wait-State on_battery pending -Live
     Set-Sample stale

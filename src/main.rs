@@ -104,6 +104,7 @@ struct Server {
     config: Arc<Config>,
     live: Arc<Mutex<Live>>,
     worker: JoinHandle<()>,
+    observers: Vec<monitor::Observer>,
     archive: Option<history::Archive>,
     auth: auth::Auth,
     updates: updates::State,
@@ -138,6 +139,34 @@ impl Server {
         (live, worker)
     }
 
+    async fn sync_observers(&mut self) {
+        // Stop removed targets before starting replacements. Retain readings
+        // and polling schedules across unrelated edits and reorderings.
+        let mut previous = std::mem::take(&mut self.observers);
+        for observer in &mut previous {
+            if !self.config.additional.contains(&observer.nut)
+                || observer.interval != self.config.poll_seconds
+            {
+                observer.stop().await;
+            }
+        }
+        for nut in &self.config.additional {
+            let observer = match previous
+                .iter()
+                .position(|o| &o.nut == nut && o.interval == self.config.poll_seconds)
+            {
+                Some(index) => previous.swap_remove(index),
+                None => monitor::Observer::start(
+                    nut,
+                    self.config.poll_seconds,
+                    self.secrets.clone(),
+                    self.archive.as_ref(),
+                ),
+            };
+            self.observers.push(observer);
+        }
+    }
+
     fn authorize(&self, headers: &HeaderMap) -> Result<(), ApiError> {
         if headers
             .get(header::AUTHORIZATION)
@@ -154,7 +183,7 @@ impl Server {
         config::digest(&self.raw)
     }
 
-    fn status(&self, include_variables: bool, since: Option<&str>) -> Status {
+    fn status(&self, include_variables: bool, since: Option<&str>, source: Option<&str>) -> Status {
         let live = self.live.lock().unwrap();
         let sample = live.current(&self.config);
         let decision = live.decision(&self.config);
@@ -165,9 +194,26 @@ impl Server {
         let shutdown_error = live.shutdown_error.clone();
         drop(live);
         let nut = &self.config.nut;
+        let additional: Vec<_> = self
+            .observers
+            .iter()
+            .map(|observer| {
+                let n = &observer.nut;
+                let state = observer.live.lock().unwrap();
+                let reading = state.current(&self.config);
+                let details = include_variables && source == Some(n.source().as_str());
+                json!({
+                    "host":n.host, "port":n.port, "ups":n.ups,
+                    "state":reading, "nut_error":state.error,
+                    "variables":details.then_some(reading.variables.as_ref()),
+                    "variables_truncated":reading.truncated
+                })
+            })
+            .collect();
         let mut summary = json!({
+            "additional":additional,
             "controls":controls, "registration":registration, "secondary":nut.secondary,
-            "variables":include_variables.then_some(sample.variables.as_ref()),
+            "variables":(include_variables && source.is_none()).then_some(sample.variables.as_ref()),
             "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,
             "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),
             "state":sample, "nut_error":error, "rules":self.config.shutdown, "host":nut.host,"port":nut.port, "ups":nut.ups,
@@ -238,6 +284,7 @@ async fn power(State(app): State<Shared>) -> Result<Json<nut::Sample>, StatusCod
 struct StatusOptions {
     #[serde(default)]
     variables: bool,
+    source: Option<String>,
     /// The `history_cursor` of the last reply, or empty for the first request.
     since: Option<String>,
 }
@@ -249,9 +296,11 @@ async fn status(
 ) -> Reply<Status> {
     let server = app.lock().await;
     server.authorize(&headers)?;
-    Ok(Json(
-        server.status(options.variables, options.since.as_deref()),
-    ))
+    Ok(Json(server.status(
+        options.variables,
+        options.since.as_deref(),
+        options.source.as_deref(),
+    )))
 }
 
 #[derive(Deserialize)]
@@ -283,7 +332,7 @@ async fn countdown(
         ));
     }
     log::record(server.path.parent().unwrap(), message);
-    Ok(Json(server.status(false, None)))
+    Ok(Json(server.status(false, None, None)))
 }
 
 async fn load(State(app): State<Shared>, headers: HeaderMap) -> Reply {
@@ -300,7 +349,7 @@ struct Edit {
 }
 
 impl Edit {
-    fn parse(&self, server: &Server) -> Result<(String, Config), ApiError> {
+    fn parse(&self, server: &Server, saving: bool) -> Result<(String, Config), ApiError> {
         let invalid = |msg| (StatusCode::UNPROCESSABLE_ENTITY, msg);
         let raw = match (&self.yaml, &self.config) {
             (Some(raw), _) => config::normalize(raw),
@@ -315,7 +364,8 @@ impl Edit {
         let saved = &server.config.nut;
         if server.auth.pin_nut()
             && server.secrets.has_nut_login()
-            && (!config.nut.host.eq_ignore_ascii_case(&saved.host) || config.nut.port != saved.port)
+            && (saving || config.nut.authenticate)
+            && !config.nut.same_server(saved)
         {
             return Err((StatusCode::FORBIDDEN,
                 "To move stored NUT credentials, edit the local YAML and restart WNC, or complete password recovery.".into()));
@@ -352,21 +402,37 @@ async fn discover(
     let (config, secrets) = {
         let server = app.lock().await;
         server.authorize(&headers)?;
-        (edit.parse(&server)?.1, server.secrets.clone())
+        (edit.parse(&server, false)?.1, server.secrets.clone())
     };
     probe(nut::discover(&config.nut, &secrets)).await
 }
 
+#[derive(Deserialize)]
+struct DescriptionOptions {
+    source: Option<String>,
+}
+
 async fn description(
     State(app): State<Shared>,
+    axum::extract::Query(options): axum::extract::Query<DescriptionOptions>,
     headers: HeaderMap,
     Json(key): Json<String>,
 ) -> Reply {
     let server = app.lock().await;
     server.authorize(&headers)?;
-    let (config, secrets) = (server.config.clone(), server.secrets.clone());
+    let nut = match options.source {
+        None => &server.config.nut,
+        Some(source) => server
+            .config
+            .additional
+            .iter()
+            .find(|n| n.source() == source)
+            .ok_or_else(|| (StatusCode::CONFLICT, "UPS no longer monitored".into()))?,
+    }
+    .clone();
+    let secrets = server.secrets.clone();
     drop(server);
-    probe(nut::description(&config.nut, &secrets, &key)).await
+    probe(nut::description(&nut, &secrets, &key)).await
 }
 
 async fn test_connection(
@@ -377,9 +443,9 @@ async fn test_connection(
     let (config, secrets) = {
         let server = app.lock().await;
         server.authorize(&headers)?;
-        (edit.parse(&server)?.1, server.secrets.clone())
+        (edit.parse(&server, false)?.1, server.secrets.clone())
     };
-    monitor::read(&config, &secrets)
+    monitor::read(&config.nut, &secrets)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
     Ok(Json(json!({"connected":true})))
@@ -403,7 +469,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     if server.updates.restarting {
         return Err((StatusCode::CONFLICT, "Restarting for update".into()));
     }
-    let (raw, config) = edit.parse(&server)?;
+    let (raw, config) = edit.parse(&server, true)?;
     #[cfg(all(windows, not(feature = "test-recorder")))]
     if config.shutdown.action == config::PowerAction::Hibernate
         && !config.shutdown.dry_run
@@ -437,13 +503,12 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     if let Some(archive) = &mut server.archive {
         archive.configure(&config);
     }
-    // Desktop and API preferences must not interrupt a shutdown countdown.
-    if config.nut == server.config.nut
+    // Observer and preference edits must not interrupt a shutdown countdown.
+    let restart = if config.nut == server.config.nut
         && config.poll_seconds == server.config.poll_seconds
         && config.shutdown == server.config.shutdown
     {
-        server.raw = raw;
-        server.config = Arc::new(config);
+        None
     } else {
         server.worker.abort();
         let _ = (&mut server.worker).await;
@@ -456,8 +521,13 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
                 .map(history::Archive::restore)
                 .unwrap_or_default()
         };
-        server.raw = raw;
-        server.config = Arc::new(config);
+        Some(history)
+    };
+    server.raw = raw;
+    server.config = Arc::new(config);
+    // A device can change roles in one save. Stop its old poller first.
+    server.sync_observers().await;
+    if let Some(history) = restart {
         (server.live, server.worker) = Server::worker(
             &server.path,
             &server.secrets,
@@ -468,7 +538,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     }
     // Return the actual decision, including any preserved pending countdown.
     let mut saved = server.document();
-    saved.0["status"] = json!(server.status(false, None));
+    saved.0["status"] = json!(server.status(false, None, None));
     Ok(saved)
 }
 
@@ -823,7 +893,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         // Ordinary --check stays offline. Validate live monitoring with the
         // service account's settings before the desktop gives up control.
         if args.check_service && !config.shutdown.dry_run {
-            let sample = monitor::read(&config, &secrets)
+            let sample = monitor::read(&config.nut, &secrets)
                 .await
                 .map_err(anyhow::Error::msg)
                 .context(Preflight(
@@ -858,18 +928,21 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         .unwrap_or_default();
     let (live, worker) = Server::worker(path, &secrets, &config, history, &hooks);
     let (restart, mut restarting) = tokio::sync::watch::channel(false);
-    let server = Arc::new(AsyncMutex::new(Server {
+    let mut server = Server {
         path: path.to_owned(),
         raw,
         config,
         secrets,
         live,
         worker,
+        observers: Vec::new(),
         auth,
         archive,
         hooks,
         updates: updates::State::new(restart, path),
-    }));
+    };
+    server.sync_observers().await;
+    let server = Arc::new(AsyncMutex::new(server));
     #[cfg(windows)]
     if let Some(name) = args.ready_event.clone() {
         let monitor = server.clone();

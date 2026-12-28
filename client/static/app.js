@@ -137,6 +137,51 @@ function updateCountdown() {
   }
   if (seconds <= 0) clearInterval(countdown);
 }
+function sourceName(nut) {
+  return nut.ups + " @ " + nut.host + ":" + nut.port;
+}
+
+function showMonitors(data) {
+  const extra = data.additional ?? [];
+  $("monitors").hidden = !extra.length;
+  const list = $("monitorList");
+  const sources = JSON.stringify(extra.map(sourceName));
+  if (list.sources !== sources) {
+    list.sources = sources;
+    list.replaceChildren();
+    for (const nut of extra) {
+      const source = sourceName(nut);
+      const row = document.createElement("div");
+      const device = document.createElement("button");
+      const history = document.createElement("button");
+      device.type = history.type = "button";
+      device.className = "pointer monitorName";
+      device.textContent = source;
+      device.onclick = () => {
+        selectedDevice = source;
+        return openView("device");
+      };
+      history.className = "pointer";
+      history.textContent = "History";
+      history.setAttribute("aria-label", "History for " + source);
+      history.onclick = () => openView("archive", null, source);
+      row.append(device, document.createElement("b"), document.createElement("span"), history);
+      list.append(row);
+    }
+  }
+  extra.forEach(({state, nut_error}, i) => {
+    const [, power, metrics] = list.children[i].children;
+    power.textContent = labels[state.power];
+    power.className = state.power === "online" ? "healthy" : "problem";
+    const seconds = state.runtime_seconds;
+    const duration = seconds == null ? "—" : seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min";
+    const pct = value => value == null ? "—" : value + "%";
+    metrics.textContent = nut_error || (state.sampled_at
+      ? "Charge " + pct(state.battery_percent) + " · Runtime " + duration + " · Load " + pct(state.load_percent)
+      : "No current UPS data");
+  });
+}
+
 function show(data, requestedAt) {
   if (requestedAt !== undefined) {
     clearInterval(countdown);
@@ -156,7 +201,9 @@ function show(data, requestedAt) {
   $("archiveFailure").hidden = data.archive_available !== false;
   if (data.updates) showUpdates(data.updates);
   const state = data.state;
-  for (const id of ["source", "serverSource"]) setText(id, data.ups + " @ " + data.host);
+  const primary = data.additional?.length ? "This PC · " + sourceName(data) : data.ups + " @ " + data.host;
+  for (const id of ["source", "serverSource"]) setText(id, primary);
+  showMonitors(data);
   for (const id of ["power", "serverState"]) setText(id, labels[state.power]);
   for (const id of ["indicator", "serverPower"]) $(id).classList.toggle("alert", state.power !== "online");
   setText("sample", state.sampled_at
@@ -238,7 +285,7 @@ let fullHistoryAt = 0;
 async function fetchStatus() {
   const base = lastStatus;
   const cursor = performance.now() < fullHistoryAt ? base?.history_cursor : "";
-  const variables = page === "device" ? "variables=true&" : "";
+  const variables = page === "device" ? "variables=true&" + (selectedDevice ? "source=" + encodeURIComponent(selectedDevice) + "&" : "") : "";
   const data = await api("status?" + variables + "since=" + (cursor ?? ""));
   if (data.history_keep) {
     const [start, end] = data.history_keep;
@@ -484,17 +531,15 @@ $("authenticate").onchange = () => {
   if ($("secondary").disabled) $("secondary").checked = false;
 };
 
-function fillPage(doc) {
+function fillPage(doc, index = 0) {
   edit = doc;
   dirty = false;
   $("notice").textContent = "";
   resetProbe();
   if (page === "configuration") {
-    for (const key of ["host", "port", "ups"]) $(key).value = doc.config.nut[key];
+    connections = structuredClone([doc.config.nut, ...(doc.config.additional ?? [])]);
     $("poll_seconds").value = doc.config.poll_seconds;
-    $("authenticate").checked = doc.config.nut.authenticate;
-    $("secondary").checked = doc.config.nut.secondary ?? false;
-    $("authenticate").onchange();
+    editTarget(index);
     $("preview").replaceChildren();
     for (const [index, line] of doc.yaml.trimEnd().split("\n").entries()) {
       const row = document.createElement("span");
@@ -542,7 +587,7 @@ function setPage(next) {
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 }
 setPage("overview");
-async function openView(next, archiveEnd) {
+async function openView(next, archiveEnd, archiveSource) {
   if (saving || modal) return;
   const current = session,
     request = ++editorRequest;
@@ -562,7 +607,7 @@ async function openView(next, archiveEnd) {
       fillPage(doc);
       if (next === "device") await refresh();
       if (next === "diagnostics") await loadDiagnostics();
-      if (next === "archive") await loadArchive(archiveEnd);
+      if (next === "archive") await loadArchive(archiveEnd, archiveSource);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
@@ -591,6 +636,73 @@ $("copy").onclick = async () => {
     $("notice").textContent = "Clipboard unavailable. Select and copy the YAML manually.";
   }
 };
+let connections, targetIndex;
+function editTarget(index) {
+  resetProbe();
+  targetIndex = index;
+  const picker = $("target");
+  picker.replaceChildren();
+  connections.forEach((nut, i) => {
+    const role = i ? "Monitor only" : "This PC";
+    picker.add(new Option(role + " · " + (nut.ups ? sourceName(nut) : "New UPS"), String(i)));
+  });
+  picker.value = String(index);
+  $("addUps").disabled = connections.length >= 16;
+  $("removeUps").hidden = index === 0;
+  $("secondaryRow").hidden = index !== 0;
+  setText("intervalLabel", connections.length > 1 ? "Poll interval for all UPS devices (seconds)" : "Poll interval (seconds)");
+  const nut = connections[index];
+  for (const key of ["host", "port", "ups"]) $(key).value = nut[key];
+  $("authenticate").checked = nut.authenticate;
+  $("secondary").checked = nut.secondary ?? false;
+  $("authenticate").onchange();
+}
+
+function readTarget() {
+  return {
+    host: $("host").value, ups: $("ups").value,
+    port: $("port").value === "" ? 3493 : $("port").valueAsNumber,
+    authenticate: $("authenticate").checked,
+    secondary: targetIndex === 0 && $("secondary").checked,
+  };
+}
+
+$("target").onchange = () => {
+  if (!$("connectionForm").reportValidity()) {
+    $("target").value = String(targetIndex);
+    return;
+  }
+  connections[targetIndex] = readTarget();
+  editTarget(Number($("target").value));
+};
+$("addUps").onclick = () => {
+  if (!$("connectionForm").reportValidity()) return;
+  connections[targetIndex] = readTarget();
+  connections.push({ ...connections[targetIndex], ups: "", secondary: false });
+  dirty = true;
+  editTarget(connections.length - 1);
+  $("ups").focus();
+};
+$("removeUps").onclick = () => {
+  if (!targetIndex) return;
+  connections.splice(targetIndex, 1);
+  dirty = true;
+  editTarget(0);
+};
+
+// Probe only the visible draft. An incomplete or duplicate name in another
+// draft should never redirect discovery or a connection test.
+function probeDraft() {
+  const { revision, config } = structuredClone(edit);
+  const nut = readTarget();
+  if (targetIndex && nut.authenticate && (nut.port !== connections[0].port ||
+      nut.host.toLowerCase() !== connections[0].host.toLowerCase()))
+    throw Error("Authentication is only available on this PC’s NUT server and port.");
+  config.nut = nut;
+  config.additional = [];
+  return { revision, config };
+}
+
 function resetProbe() {
   probeRequest++;
   $("result").className = "";
@@ -609,8 +721,7 @@ $("discover").onclick = async () => {
   $("discover").disabled = true;
   $("result").textContent = "Searching…";
   try {
-    const body = draft("connection");
-    body.config.poll_seconds = edit.config.poll_seconds;
+    const body = probeDraft();
     body.config.nut.secondary = false;
     const devices = await api("discover", body);
     if (request !== probeRequest) return;
@@ -644,7 +755,7 @@ $("test").onclick = async () => {
   $("result").className = "";
   $("result").textContent = "Testing…";
   try {
-    await api("test-connection", draft("connection"));
+    await api("test-connection", probeDraft());
     if (request === probeRequest) {
       $("result").className = "success";
       $("result").textContent = "Connection successful";
@@ -678,10 +789,9 @@ function draft(kind) {
     if (edit.desktop) config.notifications = $("notifications").checked;
     config.power_api_enabled = $("power_api_enabled").checked;
   } else {
-    for (const key of ["host", "ups"]) config.nut[key] = $(key).value;
-    config.nut.port = $("port").value === "" ? 3493 : $("port").valueAsNumber;
-    config.nut.authenticate = $("authenticate").checked;
-    config.nut.secondary = $("secondary").checked;
+    connections[targetIndex] = readTarget();
+    config.nut = connections[0];
+    config.additional = connections.slice(1);
     config.poll_seconds = $("poll_seconds").valueAsNumber;
   }
   return { revision, config };
@@ -698,7 +808,7 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
   };
   if (kind === "connection" || kind === "prefs") {
     $(kind + "Form").oninput = (event) => {
-      if (event?.target === $("devices")) return;
+      if (event?.target === $("devices") || event?.target === $("target")) return;
       dirty = true;
       resetProbe();
     };
@@ -741,7 +851,7 @@ async function save(kind) {
     zone.onchange();
   }
   if (modal) dismiss();
-  fillPage(saved ?? edit);
+  fillPage(saved ?? edit, kind === "connection" ? targetIndex : 0);
   $("notice").textContent = "Changes saved";
   // A status request can disconnect while the save is committing.
   // Retire the saved draft even if the next sign-in is still pending.
@@ -783,8 +893,30 @@ function registrationStatus(data) {
   return data.dry_run ? "Inactive in dry run" : data.registration || "Connecting…";
 }
 
-function showDevice(data) {
-  const source = JSON.stringify([data.host, data.ups, data.port]);
+let selectedDevice = "";
+$("devicePicker").onchange = () => {
+  selectedDevice = $("devicePicker").value;
+  showDevice(lastStatus);
+  return refresh();
+};
+
+function showDevice(primary) {
+  const extra = primary.additional ?? [];
+  const selected = extra.find(nut => sourceName(nut) === selectedDevice);
+  if (!selected) selectedDevice = "";
+  const picker = $("devicePicker");
+  const sources = JSON.stringify([primary, ...extra].map(sourceName));
+  if (picker.sources !== sources) {
+    picker.sources = sources;
+    picker.replaceChildren();
+    picker.add(new Option("This PC · " + sourceName(primary), ""));
+    for (const nut of extra) picker.add(new Option("Monitor only · " + sourceName(nut), sourceName(nut)));
+  }
+  picker.value = selectedDevice;
+  picker.hidden = !extra.length;
+  $("deviceSource").hidden = !!extra.length;
+  const data = selected ?? primary;
+  const source = sourceName(data);
   if (source !== variableSource || !data.state.sampled_at) {
     variableSource = source;
     clearDeviceReading();
@@ -857,8 +989,10 @@ function renderVariables(data) {
         const target = $("variableDescription");
         target.textContent = key + " · Loading…";
         let message;
-        try { message = await api("description", key); }
-        catch (error) { message = error.message; }
+        try {
+          const query = selectedDevice ? "?source=" + encodeURIComponent(selectedDevice) : "";
+          message = await api("description" + query, key);
+        } catch (error) { message = error.message; }
         if (request === descriptionRequest && current === session && page === "device")
           target.textContent = key + " · " + message;
       };
@@ -891,7 +1025,7 @@ function showHealth(data) {
   const [server, protocol] = diagnostics?.versions ?? [];
   facts("health", [
     ["NUT server", server], ["Protocol", protocol], ["Secondary", registrationStatus(data)],
-    ["UPS", data.ups + " @ " + data.host], ["Variables", String(data.variable_count ?? 0)],
+    ["UPS", data.additional?.length ? "This PC · " + sourceName(data) : data.ups + " @ " + data.host], ["Variables", String(data.variable_count ?? 0)],
     ["Last reading", data.state.sampled_at && formatDate(data.state.sampled_at)],
     ["Connection error", data.nut_error], ["Power action error", data.shutdown_error],
   ]);

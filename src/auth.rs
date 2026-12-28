@@ -323,6 +323,7 @@ async fn check_cancelled_login() {
         config: Arc::new(config::parse(&raw, &secrets).unwrap()),
         live: Default::default(),
         worker: tokio::spawn(async {}),
+        observers: Vec::new(),
         archive: None,
         auth: Auth {
             hash: Some(hash_password("correct password").unwrap()),
