@@ -794,7 +794,8 @@ impl Archive {
         let name = request.source.unwrap_or_else(|| self.source.clone());
         let now = chrono::Utc::now().timestamp_millis();
         let end = request.end.unwrap_or(now).clamp(0, now);
-        let start = end - DAY / 4;
+        let span = i64::from(request.timeline.unwrap_or(360).clamp(1, 1440)) * 60_000;
+        let start = end - span;
         let older: Option<i64> = db.query_row(
             "SELECT max(at) FROM samples WHERE source=?1 AND at<?2",
             params![name, start],
@@ -816,18 +817,65 @@ impl Archive {
             history: Vec<Point>,
         }
         let mut history = Vec::new();
-        query(&db, &name, start, end, |point| history.push(point))?;
+        query(&db, &name, start, end, |point| {
+            if request.timeline.is_some() {
+                push_transition(&mut history, point);
+            } else {
+                history.push(point);
+            }
+        })?;
         Ok(serde_json::to_string(&Response {
             start,
             end,
             older,
-            newer: newer.map(|at| (at + DAY / 4).min(now)),
+            newer: newer.map(|at| at.saturating_add(span).min(now)),
             source: name,
             sources,
             history,
         })?)
     }
 }
+// Preserve the first and last samples of each uninterrupted power state.
+// The last sample bounds the observed span when polling stops or a gap follows.
+fn push_transition(history: &mut Vec<Point>, point: Point) {
+    if let [.., previous, last] = history.as_slice()
+        && !point.gap
+        && !last.gap
+        && previous.power == last.power
+        && last.power == point.power
+    {
+        history.pop();
+    }
+    history.push(point);
+}
+
+#[test]
+fn timeline_keeps_both_sides_of_gaps_and_changes() {
+    let mut history = Vec::new();
+    for at in 1..=10 {
+        push_transition(
+            &mut history,
+            Point {
+                at,
+                power: if at < 7 {
+                    Power::Online
+                } else {
+                    Power::OnBattery
+                },
+                battery: None,
+                load: None,
+                gap: at == 4,
+                update: None,
+                monitor_only: false,
+            },
+        );
+    }
+    assert_eq!(
+        history.iter().map(|p| p.at).collect::<Vec<_>>(),
+        [1, 3, 4, 6, 7, 10]
+    );
+}
+
 fn recent(db: &Connection, name: &str, end: i64) -> anyhow::Result<History> {
     let mut history = History::default();
     query(db, name, end - DAY, end, |point| history.push(point))?;
@@ -842,14 +890,23 @@ fn query(
     mut each: impl FnMut(Point),
 ) -> anyhow::Result<()> {
     // One preceding sample distinguishes a continuing outage from a new event.
-    let mut stmt=db.prepare("SELECT point FROM samples WHERE source=?1 AND at BETWEEN COALESCE((SELECT max(at) FROM samples WHERE source=?1 AND at<?2),?2) AND ?3 ORDER BY at")?;
+    let mut stmt=db.prepare("SELECT point,at FROM samples WHERE source=?1 AND at BETWEEN COALESCE((SELECT max(at) FROM samples WHERE source=?1 AND at<?2),?2) AND ?3 ORDER BY at")?;
     let mut rows = stmt.query(params![name, start, end])?;
+    let mut gap = false;
     while let Some(row) = rows.next()? {
         let json = row.get_ref(0)?.as_str()?;
-        if let Ok(point) = serde_json::from_str(json) {
+        if let Ok(mut point) = serde_json::from_str::<Point>(json)
+            && point.at == row.get::<_, i64>(1)?
+        {
+            point.gap |= gap;
             each(point);
-        } else if let Some(path) = db.path().and_then(|s| Path::new(s).parent()) {
-            crate::log::record(path, "Skipping malformed history row");
+            gap = false;
+        } else {
+            // Do not draw a continuous power state through a corrupt sample.
+            gap = true;
+            if let Some(path) = db.path().and_then(|s| Path::new(s).parent()) {
+                crate::log::record(path, "Skipping malformed history row");
+            }
         }
     }
     Ok(())
@@ -859,6 +916,8 @@ fn query(
 pub struct Page {
     pub end: Option<i64>,
     pub source: Option<String>,
+    // A timeline needs power transitions only, for the requested number of minutes.
+    pub timeline: Option<u16>,
 }
 
 // Wait for the FIFO writer to process earlier jobs, including pruning and
@@ -919,6 +978,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     let page = archive
         .page(Page {
             end: None,
+            timeline: None,
             source: None,
         })
         .unwrap();
@@ -927,6 +987,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     let rack_page = archive
         .page(Page {
             end: None,
+            timeline: None,
             source: Some(rack.source()),
         })
         .unwrap();
@@ -978,6 +1039,7 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
     let page = |source: &str| -> serde_json::Value {
         let request = Page {
             end: Some(10),
+            timeline: None,
             source: Some(source.into()),
         };
         serde_json::from_str(&archive.page(request).unwrap()).unwrap()
@@ -988,6 +1050,21 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
     assert_eq!(empty["history"], serde_json::json!([]));
     assert_eq!(empty["source"], "\"quoted\"");
     assert_eq!(empty["sources"], serde_json::json!([archive.source]));
+
+    db.execute(
+        "INSERT INTO samples VALUES (?1,4,?2)",
+        params![archive.source, r#"{"at":4,"power":"online","gap":false}"#],
+    )
+    .unwrap();
+    let request = Page {
+        end: Some(10),
+        timeline: Some(15),
+        source: None,
+    };
+    let timeline: serde_json::Value =
+        serde_json::from_str(&archive.page(request).unwrap()).unwrap();
+    assert_eq!(timeline["start"], 10 - 15 * 60_000);
+    assert_eq!(timeline["history"][1]["gap"], true);
 }
 
 #[test]
