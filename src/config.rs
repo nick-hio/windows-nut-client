@@ -8,7 +8,7 @@ use tempfile::NamedTempFile;
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub nut: Nut,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional: Vec<Nut>,
     #[serde(default = "interval")]
     pub poll_seconds: u64,
@@ -194,10 +194,11 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     );
     let devices = std::iter::once(&config.nut).chain(&config.additional);
     let mut seen = std::collections::HashSet::new();
-    for nut in devices.clone() {
+    for (index, nut) in devices.clone().enumerate() {
         ensure!(
             host(&nut.host) && nut.port != 0 && valid(&nut.ups, 100, "_.-"),
-            "Invalid NUT host, port or UPS name"
+            "Invalid NUT host, port or UPS name for device {}",
+            index + 1
         );
         ensure!(
             seen.insert((nut.host.to_ascii_lowercase(), nut.port, &nut.ups)),
@@ -206,7 +207,8 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
         );
         ensure!(
             !nut.authenticate || nut.same_server(&config.nut),
-            "Authentication is only available on this PC's NUT server and port"
+            "{} cannot authenticate. Use this PC's NUT server and port or turn off authentication.",
+            nut.source()
         );
     }
     ensure!(
@@ -314,7 +316,13 @@ mod tests {
     fn monitor_only_targets_are_distinct_and_cannot_redirect_credentials() {
         let base = "nut: {host: server, ups: pc}\nshutdown: {}\n";
         let secrets = Secrets::test();
-        assert!(parse(base, &secrets).unwrap().additional.is_empty());
+        let single = parse(base, &secrets).unwrap();
+        assert!(single.additional.is_empty());
+        assert!(
+            !serde_saphyr::to_string(&single)
+                .unwrap()
+                .contains("additional")
+        );
         let check = |target| parse(&format!("{base}additional: [{target}]"), &secrets);
         for invalid in [
             "{host: SERVER, ups: pc}",

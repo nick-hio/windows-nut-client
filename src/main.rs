@@ -351,6 +351,8 @@ struct Edit {
     revision: String,
     yaml: Option<String>,
     config: Option<Config>,
+    #[serde(default)]
+    monitor_only: bool,
 }
 
 impl Edit {
@@ -369,7 +371,7 @@ impl Edit {
         let saved = &server.config.nut;
         if server.auth.pin_nut()
             && server.secrets.has_nut_login()
-            && (saving || config.nut.authenticate)
+            && (saving || !self.monitor_only || config.nut.authenticate)
             && !config.nut.same_server(saved)
         {
             return Err((StatusCode::FORBIDDEN,

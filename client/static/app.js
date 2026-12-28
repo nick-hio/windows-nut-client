@@ -653,12 +653,26 @@ function editTarget(index) {
   for (const key of ["host", "port", "ups"]) $(key).value = nut[key];
   $("authenticate").checked = nut.authenticate;
   $("secondary").checked = nut.secondary ?? false;
+  updateAuthentication();
+}
+
+function updateAuthentication() {
+  const {host, port} = readTarget();
+  const remote = targetIndex !== 0 && (port !== connections[0].port ||
+    host.toLowerCase() !== connections[0].host.toLowerCase());
+  $("authLimit").hidden = !remote;
+  $("authenticate").disabled = remote;
+  if (remote) $("authenticate").checked = false;
   $("authenticate").onchange();
 }
 
 function readTarget() {
+  const host = $("host").value;
+  const original = connections[targetIndex].host;
   return {
-    host: $("host").value, ups: $("ups").value,
+    // Keep the existing archive key when only the host's capitalization changes.
+    host: original && host.toLowerCase() === original.toLowerCase() ? original : host,
+    ups: $("ups").value,
     port: $("port").value === "" ? 3493 : $("port").valueAsNumber,
     authenticate: $("authenticate").checked,
     secondary: targetIndex === 0 && $("secondary").checked,
@@ -692,13 +706,10 @@ $("removeUps").onclick = () => {
 // draft should never redirect discovery or a connection test.
 function probeDraft() {
   const { revision, config } = structuredClone(edit);
-  const nut = readTarget();
-  if (targetIndex && nut.authenticate && (nut.port !== connections[0].port ||
-      nut.host.toLowerCase() !== connections[0].host.toLowerCase()))
-    throw Error("Authentication is only available on this PC’s NUT server and port.");
-  config.nut = nut;
+  updateAuthentication();
+  config.nut = readTarget();
   config.additional = [];
-  return { revision, config };
+  return { revision, config, monitor_only: targetIndex !== 0 };
 }
 
 function resetProbe() {
@@ -807,6 +818,7 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
   if (kind === "connection" || kind === "prefs") {
     $(kind + "Form").oninput = (event) => {
       if (event?.target === $("devices") || event?.target === $("target")) return;
+      if (event?.target === $("host") || event?.target === $("port")) updateAuthentication();
       dirty = true;
       resetProbe();
     };
@@ -871,7 +883,7 @@ $("retentionForm").onsubmit = async (event) => {
 
 function facts(id, fields) {
   const list = $(id);
-  fields.forEach(([name, value], index) => {
+  fields.forEach(([name, value, hidden = false], index) => {
     let field = list.children[index];
     if (!field) {
       field = document.createElement("div");
@@ -880,6 +892,7 @@ function facts(id, fields) {
       field.append(label, document.createElement("dd"));
       list.append(field);
     }
+    field.hidden = hidden;
     const reading = field.lastElementChild;
     const text = value || "—";
     if (reading.textContent !== text) reading.textContent = text;
@@ -933,7 +946,7 @@ function showDevice(primary) {
     ["Serial number", v["device.serial"] || v["ups.serial"]],
     ["Firmware", v["ups.firmware"]], ["Driver", v["driver.name"]],
     ["Status", v["ups.status"]],
-    ["Secondary", registrationStatus(data)],
+    ["Secondary", registrationStatus(data), !!selected],
   ]);
   function measurement(key, unit) {
     const raw = v[key]?.trim();

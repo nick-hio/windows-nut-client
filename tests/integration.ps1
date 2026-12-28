@@ -181,7 +181,7 @@ try {
     $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth
     $prefs.config.power_api_enabled = $false
     $prefs.config.keep_running_on_close = $false
-    $prefs.config.additional = @(@{host='127.0.0.1'; port=[int]$nutPort; ups='rack'})
+    $prefs.config | Add-Member -NotePropertyName additional -NotePropertyValue @(@{host='127.0.0.1'; port=[int]$nutPort; ups='rack'})
     Start-Sleep -Milliseconds 1300
     $before = Invoke-RestMethod "$base/api/status" -Headers $auth
     Expect-Http test-connection 200 $auth $probe
@@ -201,6 +201,17 @@ try {
     $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth
     if ($prefs.config.power_api_enabled -or $prefs.config.keep_running_on_close) { throw 'Preferences lost' }
     if ($prefs.config.additional[0].ups -ne 'rack') { throw 'Monitor not saved' }
+    # Swap the two roles in dry run. Only the new PC source should drive the decision.
+    $prefs.config.nut.ups = 'rack'
+    $prefs.config.additional[0].ups = 'test'
+    Expect-Http config 200 $auth @{revision=$prefs.revision; config=$prefs.config}
+    for ($i=0; $i -lt 100; $i++) {
+        $swapped = Invoke-RestMethod "$base/api/status" -Headers $auth
+        if ($swapped.state.power -eq 'forced_shutdown' -and $swapped.additional[0].state.power -eq 'on_battery') { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($i -eq 100 -or $swapped.action -ne 'dry_run') { throw 'UPS role swap failed' }
+    $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth
     Expect-Http config 200 $auth @{revision=$prefs.revision; yaml=$doc.yaml}
     Expect-Http power 200
     Set-Sample OL
@@ -224,7 +235,7 @@ try {
     $doc.config.shutdown.dry_run = $false
     $doc.config.shutdown.force = $true
     $doc.config.shutdown.contact_loss_seconds = 3
-    $doc.config.additional = @(
+    $doc.config | Add-Member -NotePropertyName additional -NotePropertyValue @(
         @{host='127.0.0.1'; port=[int]$nutPort; ups='rack'},
         @{host='127.0.0.1'; port=[int]$nutPort; ups='missing'}
     )
@@ -370,7 +381,15 @@ try {
     Expect-Http test-connection 403 $guest $proposal
     Expect-Http config 403 $guest $proposal
     $proposal.config.nut.authenticate = $false
+    Expect-Http discover 403 $guest $proposal
+    Expect-Http test-connection 403 $guest $proposal
+    $proposal.monitor_only = $true
+    Expect-Http discover 200 $guest $proposal
     Expect-Http config 403 $guest $proposal
+    $proposal.config.nut.authenticate = $true
+    Expect-Http discover 403 $guest $proposal
+    $proposal.config.nut.authenticate = $false
+    $proposal.Remove('monitor_only')
     # Credentials added after a password was set by an open session must
     # also stay on the trusted endpoint.
     Stop-Process -InputObject $client -Force
