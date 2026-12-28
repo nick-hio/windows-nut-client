@@ -1,0 +1,75 @@
+# Simulate WNC
+
+Use a source checkout with [Rust and the build tools](../README.md#development) and Python 3.10 or later. On Linux, use `python3` in place of `python`.
+
+```powershell
+python dev/simulate.py
+```
+
+Open the printed **Dashboard** URL. In the same terminal, type `outage` and press Enter. Watch the charge fall, the countdown start, low battery bypass the delay and mains return. After 50 seconds the UPS is fully charged. Type `online` to restore power early.
+
+**Background runs and agents** need an open input stream. If stdin closes without a command, the script exits with an error. To hold the dashboard open for ten minutes without an interactive terminal, pipe a timed command. The run cleans up automatically when the wait ends.
+
+```powershell
+'wait 600' | python dev/simulate.py --state battery
+```
+
+```sh
+printf 'wait 600\n' | python3 dev/simulate.py --state battery
+```
+
+The launcher builds WNC with `test-recorder` and starts a loopback NUT server. Each run gets free ports, a passwordless dashboard, a temporary configuration and an hour of simulated history. The real monitor polls every second. The launcher isolates the copy from your WNC and NUT environment settings, credentials and hooks. Type `quit` or close stdin to stop both processes and delete the temporary files.
+
+**Never point a production monitor at the simulator.** It emits real NUT low battery and forced shutdown flags. Only the recorder build replaces Windows shutdown, sleep and hibernate with file writes. The simulator excludes the desktop window, tray, service installation and updates.
+
+## Change a reading
+
+Commands affect `office`, the UPS protecting this PC. Prefix a command with `rack`, `network` or `studio` to change a monitor independently. The dashboard refreshes after WNC polls the server.
+
+| Command | Result |
+| --- | --- |
+| `battery 65 900 40` | On battery at 65% charge, 900 seconds remaining and 40% load |
+| `countdown` | Start the default 60-second delay. Try **Add 60 seconds** or **Run now** |
+| `missing` | Omit charge and runtime during a battery outage |
+| `online`, `charging` | Restore mains at full or partial charge |
+| `low`, `fsd` | Trigger an urgent request |
+| `rack fsd` | Show forced shutdown on a monitor without triggering a PC action |
+| `calibration`, `unknown` | Report calibration or conflicting status flags |
+| `stale`, `disconnected`, `denied` | Return a NUT stale data, disconnected driver or access error |
+| `outage` | Run the automatic discharge and recharge sequence |
+| `status` | Print the latest WNC status and recorded requests as one JSON line |
+
+Fixed readings accept optional integer charge, runtime and load values in that order. Each command starts from its preset. Use `--state countdown` to start in a specific state.
+
+The dashboard starts in **Dry run**. Use `--record` or turn off **Dry run** in the simulator’s dashboard to exercise power requests. Check `status` or `requests.txt` in the printed folder before quitting. Try **Discover**, **Test connection**, variable descriptions and **Diagnostics**. To test secondary registration, enable **Authentication** and **Register as secondary** for `office` with dry run off. The launcher supplies dummy credentials.
+
+To test **Lost contact on battery**, set the rule to 5 seconds. Type `battery`, wait for the dashboard to show battery power, then type `stale`. Check `status` after 7 seconds. Use `online` to restore contact.
+
+## Script a run
+
+Keep stdin open for the duration of the run. Send one command per line and allow time for polling between changes. An invalid command or unexpected recorder exit fails the script. Use `quit` or close stdin for cleanup. Force-killing the launcher can leave the recorder and its temporary folder behind.
+
+During `wait`, the launcher detects a recorder exit immediately. While idle at the terminal, it checks on the next command or end of input.
+
+For example, in PowerShell:
+
+```powershell
+'countdown', 'wait 2', 'status', 'online', 'wait 2', 'status' | python dev/simulate.py
+```
+
+Read lines starting with `{` for JSON. If you set a dashboard password, `status` returns an `error` and the recorded `requests`. The simulator keeps running. Use the dashboard to inspect readings.
+
+For assertions, wait for the expected state as in [the integration test](test_simulate.py). Run it with `python dev/test_simulate.py`.
+
+## Capture documentation screenshots
+
+Only screenshot capture needs Playwright and its Chromium headless shell.
+
+```powershell
+python -m pip install playwright
+python -m playwright install chromium --only-shell
+python dev/simulate.py --screenshots target/screenshots
+python dev/simulate.py --state countdown --screenshots target/countdown
+```
+
+This opens the dashboard in a clean browser, selects the rack UPS and tests its connection. It writes or replaces `overview.png`, `rules.png`, `devices.png`, `history.png` and `configuration.png` in the selected folder, then exits. Review them before copying them into `docs`. Times use UTC. Timestamps and ports vary between runs.

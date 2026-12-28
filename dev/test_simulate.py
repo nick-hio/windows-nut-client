@@ -1,0 +1,129 @@
+"""Exercise the simulator through the recorder build and real dashboard API."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import DEFAULT, patch
+from urllib.parse import urlparse
+
+from simulate import DEVICES, api, runtime_directory, simulation
+
+CLI = [sys.executable, Path(__file__).with_name("simulate.py")]
+
+
+class SimulationTest(unittest.TestCase):
+    def test_cleanup_retries_a_locked_recorder(self):
+        with patch("simulate.shutil.rmtree", wraps=shutil.rmtree, side_effect=[PermissionError(), DEFAULT]):
+            with runtime_directory() as directory:
+                (directory / "wnc.exe").touch()
+        self.assertFalse(directory.exists())
+
+    def test_cli_sessions(self):
+        command = [*CLI, "--state", "low"]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as cli:
+            url = cli.stdout.readline().removeprefix("Dashboard: ").strip()
+            port = urlparse(url).port
+            self.assertIsNotNone(port)
+            # src/auth.rs::issue retains the last 16 logins. Evict the CLI's original token.
+            for _ in range(16):
+                browser = api(port, "login", body={})["token"]
+            deadline = time.monotonic() + 10
+            while api(port, "status", browser)["action"] != "dry_run":
+                if time.monotonic() >= deadline:
+                    self.fail("Low battery did not trigger dry run")
+                time.sleep(0.1)
+            cli.stdin.write("status\n")
+            cli.stdin.flush()
+            status = json.loads(next(line for line in cli.stdout if line.startswith("{")))
+            self.assertEqual(status["action"], "dry_run")
+            self.assertEqual(status["requests"], [])
+            self.assertEqual(status["rules"]["delay_seconds"], 60)
+
+            # Setting a password invalidates every previous session.
+            api(port, "password", browser, {"password": "temporary-test-password"})
+            output, _ = cli.communicate("status\nhelp\nquit\n", timeout=10)
+            self.assertIn("error", json.loads(output.splitlines()[0]))
+            self.assertIn("Other commands", output)
+            self.assertEqual(cli.returncode, 0)
+
+    def test_empty_input_fails_run(self):
+        run = subprocess.run(CLI, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Stdin closed without commands", run.stderr)
+
+    def test_invalid_script_cleans_up(self):
+        run = subprocess.run(CLI, input="battery 101\n", text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("charge must be between 0 and 100", run.stderr)
+        directory = next(line.removeprefix("Temporary files: ") for line in run.stdout.splitlines()
+                         if line.startswith("Temporary files: "))
+        self.assertFalse(Path(directory).exists())
+
+    def test_stopped_recorder_fails_run(self):
+        with self.assertRaisesRegex(RuntimeError, "WNC exited unexpectedly"):
+            with simulation() as (_, directory, _, process):
+                process.kill()
+                process.wait(timeout=10)
+        self.assertFalse(directory.exists())
+
+    @patch.dict(os.environ, WNC_HOST="invalid", WNC_ADMIN_TOKEN="ignore-me", NUT_PASSWORD="ignore-me")
+    def test_monitor(self):
+        with simulation(record=True) as (nut, directory, port, _):
+            token = api(port, "login", body={})["token"]
+
+            def wait_for(ready):
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    status = api(port, "status", token)
+                    if ready(status):
+                        return status
+                    time.sleep(0.1)
+                self.fail(f"Last state: {status['state']}, action: {status['action']}")
+
+            doc = api(port, "config", token)
+            doc["config"]["nut"].update(authenticate=True, secondary=True)
+            edit = {"revision": doc["revision"], "config": doc["config"]}
+            self.assertEqual(set(api(port, "discover", token, edit)), set(DEVICES))
+            api(port, "config", token, edit)
+            self.assertEqual(api(port, "description", token, "battery.charge"), "Battery charge (%)")
+            nut.change(["rack", "fsd"])
+            status = wait_for(lambda s: s["registration"] == "Registered"
+                              and s["additional"][0]["state"]["power"] == "forced_shutdown"
+                              and len(s["history"]) >= 120)
+            self.assertEqual(status["action"], "idle")
+            self.assertIn("on_battery", {p["power"] for p in status["history"]})
+
+            nut.change(["battery", "21", "180", "42"])
+            status = wait_for(lambda s: s["action"] == "pending")
+            self.assertEqual(status["state"]["load_percent"], 42)
+            nut.change(["online"])
+            wait_for(lambda s: s["state"]["power"] == "online" and s["action"] == "idle")
+            nut.change(["stale"])
+            wait_for(lambda s: s["nut_error"] == "NUT data is stale")
+            requests = directory / "requests.txt"
+            self.assertFalse(requests.exists())
+            # Advance only the simulated UPS clock. WNC still polls the real server.
+            with patch("simulate.time") as clock:
+                clock.monotonic.return_value = 0
+                nut.change(["outage"])
+                wait_for(lambda s: s["state"]["power"] == "on_battery" and s["action"] == "idle")
+                clock.monotonic.return_value = 21
+                wait_for(lambda s: s["action"] == "pending")
+                clock.monotonic.return_value = 24
+                wait_for(lambda s: s["action"] == "sent")
+                clock.monotonic.return_value = 30
+                wait_for(lambda s: s["state"]["power"] == "online" and s["action"] == "idle"
+                         and s["state"]["battery_percent"] == 10)
+                clock.monotonic.return_value = 50
+                wait_for(lambda s: s["state"]["battery_percent"] == 100)
+            self.assertEqual(requests.read_text().splitlines(), ["/s /t 0"])
+        self.assertFalse(directory.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
