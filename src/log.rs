@@ -39,7 +39,16 @@ fn enqueue(dir: &Path, message: impl std::fmt::Display, done: Option<mpsc::Sende
     });
 }
 
+// Accelerated monitor tests can fill the shared queue before the writer
+// runs. Silence only the simulated task so other tests still see their logs.
+#[cfg(test)]
+tokio::task_local! { pub static SILENT: (); }
+
 pub fn record(dir: &Path, message: impl std::fmt::Display) {
+    #[cfg(test)]
+    if SILENT.try_with(|_| ()).is_ok() {
+        return;
+    }
     enqueue(dir, message, None);
 }
 

@@ -420,7 +420,7 @@ fn refresh(window: HWND) {
     };
     let (previous, tray) = if live.fresh(&server.config) {
         let previous = Tray::previous_for(&server.config, LAST.get());
-        let tray = Tray::new(&live.sample, live.decision(&server.config).action, previous);
+        let tray = Tray::from_live(&live, previous);
         (previous, tray)
     } else {
         let Some(last) = LAST.get() else { return };
