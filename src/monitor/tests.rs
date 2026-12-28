@@ -2945,7 +2945,7 @@ async fn tray_distinguishes_resumed_and_new_countdowns_after_one_miss() {
     let battery = |charge, runtime| {
         Ok(Sample {
             power: Power::OnBattery,
-            battery_percent: Some(charge),
+            battery_percent: charge,
             runtime_seconds: Some(runtime),
             ..Default::default()
         })
@@ -2958,14 +2958,24 @@ async fn tray_distinguishes_resumed_and_new_countdowns_after_one_miss() {
         alert
     };
     assert!(
-        poll(battery(20., 600.))
+        poll(battery(Some(20.), 600.))
             .unwrap()
             .contains("Countdown started")
     );
-    for (charge, runtime, new) in [(20., 600., false), (40., 200., true)] {
+    for (missing, charge, runtime, new) in [
+        (false, Some(20.), 600., false),
+        (true, Some(20.), 600., false),
+        (true, None, 200., true),
+        (false, Some(20.), 600., true),
+        (true, Some(40.), 200., true),
+    ] {
         sleep(Duration::from_secs(5)).await;
         assert_eq!(poll(Err("offline".into())), None);
         sleep(Duration::from_secs(5)).await;
+        if missing {
+            assert_eq!(poll(battery(None, 600.)), None);
+            sleep(Duration::from_secs(5)).await;
+        }
         let alert = poll(battery(charge, runtime));
         assert_eq!(
             alert,
@@ -3059,6 +3069,7 @@ async fn randomized_polls_only_dispatch_authorized_power_actions() {
             sample(power)
         };
         let calls = Cell::new([0; 4]);
+        let escalated_offline = Cell::new(false);
         let send = |level| {
             assert!(!config.shutdown.dry_run, "seed {seed}");
             let power = last_poll.get();
@@ -3069,6 +3080,9 @@ async fn randomized_polls_only_dispatch_authorized_power_actions() {
                 LowBattery => Urgency::LowBattery,
                 ForcedShutdown => Urgency::ForcedShutdown,
                 Unknown if level > Urgency::Normal => {
+                    if level == Urgency::ForcedShutdown {
+                        escalated_offline.set(true);
+                    }
                     let (urgent, at) = escalation.expect("emergency must have been queued");
                     assert!(at.elapsed() <= Duration::from_secs(config.poll_seconds + 8));
                     urgent
@@ -3116,6 +3130,9 @@ async fn randomized_polls_only_dispatch_authorized_power_actions() {
         )
         .await
         .unwrap_err();
+        if seed == 690319 {
+            assert!(escalated_offline.get(), "Lost the queued forced shutdown");
+        }
         for (sum, count) in dispatched.iter_mut().zip(calls.get()) {
             *sum += count;
         }

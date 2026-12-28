@@ -982,7 +982,6 @@ fn preserve_update_end_and_power_transitions_across_failed_inserts() {
         },
         5,
     );
-
     let (sequence, blocked) = history.checkpoint().unwrap();
     assert!(
         !blocked
