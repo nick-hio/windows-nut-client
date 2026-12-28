@@ -11,6 +11,7 @@ pub struct Tray {
     charge: Option<u8>,
     minutes: Option<u32>,
     pending: bool,
+    countdown_start: Option<tokio::time::Instant>,
     mains_restored: bool,
     outage: bool,
     expired: bool,
@@ -36,6 +37,13 @@ impl Tray {
         if live.first_miss && !tray.pending {
             tray.alert_power = previous.and_then(|p| p.alert_power);
             tray.pending = previous.is_some_and(|p| p.pending);
+        }
+        if tray.pending {
+            // The control ID changes after a gap even if the same timer
+            // resumes. The original start time survives that interruption.
+            tray.countdown_start = live
+                .countdown_start()
+                .or_else(|| previous.and_then(|p| p.countdown_start));
         }
         tray
     }
@@ -65,6 +73,7 @@ impl Tray {
             charge: sample.battery_percent.map(|n| n.round() as u8),
             minutes: sample.runtime_seconds.map(|n| (n / 60.) as u32),
             pending,
+            countdown_start: None,
         }
     }
 
@@ -132,8 +141,10 @@ impl Tray {
                 _ => {}
             }
         }
-        (self.pending && !previous.is_some_and(|p| p.pending))
-            .then_some("Countdown started. Open the dashboard for details.")
+        let continued = previous.is_some_and(|p| {
+            p.pending && (p.power != Unknown || p.countdown_start == self.countdown_start)
+        });
+        (self.pending && !continued).then_some("Countdown started. Open the dashboard for details.")
     }
 
     // Top-down BGRA icon. A dim segment shows unused capacity. Gray with a

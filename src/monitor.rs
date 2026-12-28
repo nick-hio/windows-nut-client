@@ -646,6 +646,11 @@ impl Live {
     }
 
     #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+    pub fn countdown_start(&self) -> Option<Instant> {
+        self.control.map(|control| control.start)
+    }
+
+    #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
     pub fn tray_action(&self) -> Action {
         // A running suspend or its failure can replace the dashboard action
         // between a missed poll and the tray refresh. Keep the warning until

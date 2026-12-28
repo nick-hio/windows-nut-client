@@ -2931,6 +2931,51 @@ fn tray_waits_for_two_failed_polls_but_never_delays_protection() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn tray_distinguishes_resumed_and_new_countdowns_after_one_miss() {
+    use crate::tray::Tray;
+
+    let mut config = example();
+    config.shutdown.battery_below = Some(25);
+    config.shutdown.runtime_below_seconds = Some(300);
+    config.shutdown.contact_loss_seconds = None;
+    let dir = tempfile::tempdir().unwrap();
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let mut previous = None;
+    let battery = |charge, runtime| {
+        Ok(Sample {
+            power: Power::OnBattery,
+            battery_percent: Some(charge),
+            runtime_seconds: Some(runtime),
+            ..Default::default()
+        })
+    };
+    let mut poll = |reading| {
+        rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
+        let tray = Tray::from_live(&live.lock().unwrap(), previous);
+        let alert = tray.alert(previous);
+        previous = Some(tray);
+        alert
+    };
+    assert!(
+        poll(battery(20., 600.))
+            .unwrap()
+            .contains("Countdown started")
+    );
+    for (charge, runtime, new) in [(20., 600., false), (40., 200., true)] {
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(poll(Err("offline".into())), None);
+        sleep(Duration::from_secs(5)).await;
+        let alert = poll(battery(charge, runtime));
+        assert_eq!(
+            alert,
+            new.then_some("Countdown started. Open the dashboard for details.")
+        );
+        assert_eq!(poll(battery(charge, runtime)), None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn randomized_polls_only_dispatch_authorized_power_actions() {
     use Power::*;
     use std::cell::Cell;
@@ -3065,7 +3110,12 @@ async fn randomized_polls_only_dispatch_authorized_power_actions() {
             }
         };
         let worker = drive(&config, dir.path(), &live, poll, send);
-        timeout(Duration::from_secs(180), worker).await.unwrap_err();
+        timeout(
+            Duration::from_secs(180),
+            crate::log::SILENT.scope((), worker),
+        )
+        .await
+        .unwrap_err();
         for (sum, count) in dispatched.iter_mut().zip(calls.get()) {
             *sum += count;
         }
