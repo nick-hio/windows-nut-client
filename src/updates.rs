@@ -11,7 +11,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    io::Write,
+    io::{Read, Seek, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -305,16 +305,40 @@ fn newer(tag: &str) -> Result<Option<String>> {
     );
     Ok((v > Version::parse(CURRENT)?).then(|| v.to_string()))
 }
-fn verify(bytes: &[u8], asset: &Asset) -> Result<()> {
-    let sha: String = Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+// Hash while writing to a private temporary file. Windows opens it unshared,
+// without an .exe name, and deletes it on close even if this process dies.
+fn download(mut body: impl Read, asset: &Asset, dir: &Path) -> Result<std::fs::File> {
+    let mut file = tempfile::tempfile_in(dir)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 16384];
+    loop {
+        let n = match body.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        hash.update(&buffer[..n]);
+        file.write_all(&buffer[..n])?;
+    }
+    let sha: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     ensure!(
         asset.digest.as_deref() == Some(&format!("sha256:{sha}")),
         "Release checksum mismatch"
     );
-    Ok(())
+    file.rewind()?;
+    Ok(file)
+}
+#[cfg(test)]
+fn verify(bytes: &[u8], asset: &Asset) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let result = download(bytes, asset, dir.path()).map(|mut file| {
+        let mut saved = Vec::new();
+        file.read_to_end(&mut saved).unwrap();
+        assert_eq!(saved, bytes);
+    });
+    assert_eq!(std::fs::read_dir(&dir)?.count(), 0);
+    result
 }
 fn stage(
     install: bool,
@@ -324,6 +348,10 @@ fn stage(
     let agent = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_global(Some(Duration::from_secs(120)))
+        // A TLS connection allocates both buffers twice, 128 KiB each by default.
+        // Keep room for the largest response header ureq accepts (64 KiB).
+        .input_buffer_size(65536)
+        .output_buffer_size(16384)
         .build()
         .new_agent();
     let response = agent
@@ -345,26 +373,27 @@ fn stage(
         .iter()
         .find(|a| a.name == "wnc.exe")
         .context("Missing wnc.exe")?;
-    let bytes = agent
-        .get(format!(
-            "https://github.com/{REPO}/releases/download/{}/wnc.exe",
-            release.tag_name
-        ))
-        .call()?
-        .body_mut()
-        .with_config()
-        .limit(100_000_000)
-        .read_to_vec()?;
-    verify(&bytes, asset)?;
     let exe = std::env::current_exe()?;
     ensure!(
         exe.file_name() == Some("wnc.exe".as_ref()),
         "Run as wnc.exe to update"
     );
+    let body = agent
+        .get(format!(
+            "https://github.com/{REPO}/releases/download/{}/wnc.exe",
+            release.tag_name
+        ))
+        .call()?
+        .into_body()
+        .into_with_config()
+        .limit(100_000_000)
+        .reader();
+    let mut verified = download(body, asset, exe.parent().unwrap())?;
     let mut file = tempfile::Builder::new()
         .suffix(".exe")
         .tempfile_in(exe.parent().unwrap())?;
-    file.write_all(&bytes)?;
+    std::io::copy(&mut verified, &mut file)?;
+    drop(verified); // Release the download before allocating the rollback copy.
     file.as_file().sync_all()?;
     let staged = file.into_temp_path();
     #[cfg(windows)]
@@ -809,6 +838,22 @@ fn versions_and_integrity() {
             "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
         ),
     };
+    // A short read followed by an interrupted read must preserve the digest.
+    struct Interrupted(bool);
+    impl Read for Interrupted {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::take(&mut self.0) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            Ok(0)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let chunks = (&b"a"[..]).chain(Interrupted(true)).chain(&b"bc"[..]);
+    let mut file = download(chunks, &asset, dir.path()).unwrap();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"abc");
     verify(b"abc", &asset).unwrap();
     assert!(verify(b"abd", &asset).is_err());
 }
