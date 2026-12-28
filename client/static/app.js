@@ -14,9 +14,12 @@ let page = "overview",
   saving = false,
   dirty = false;
 const zone = $("timezone");
-const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+let localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const localOptions = [];
 for (const select of [zone, $("prefZone")]) {
-  select.add(new Option(`Local (${local})`, ""));
+  const option = new Option(`Local (${localZone})`, "");
+  localOptions.push(option);
+  select.add(option);
   select.add(new Option("UTC", "UTC"));
   for (const name of Intl.supportedValuesOf?.("timeZone") ?? [])
     select.add(new Option(name.replaceAll("_", " "), name));
@@ -43,20 +46,24 @@ const clockOptions = {
   timeZoneName: "short",
 };
 // Building a formatter costs far more than using one, so keep the last few.
-// The key follows a time zone change on this PC. Reading the PC's zone also
-// builds a formatter, so check it at most once a second.
+// Keep local and explicit zones separate. Some browsers report a local
+// zone name that they cannot accept as an explicit timeZone.
 const formatters = new Map();
-let localZone;
 let localZoneRead = -Infinity;
 function formatter(options, select = zone) {
   if (performance.now() - localZoneRead >= 1000) {
-    localZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const current = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (current !== localZone) {
+      localZone = current;
+      formatters.clear();
+      for (const option of localOptions) option.text = `Local (${current})`;
+    }
     localZoneRead = performance.now();
   }
-  const key = JSON.stringify([select.value || localZone, options]);
+  const key = JSON.stringify([select.value, options]);
   if (!formatters.has(key)) {
     if (formatters.size === 12) formatters.clear();
-    formatters.set(key, new Intl.DateTimeFormat("en-US", { timeZone: select.value || localZone, ...options }));
+    formatters.set(key, new Intl.DateTimeFormat("en-US", { timeZone: select.value || undefined, ...options }));
   }
   return formatters.get(key);
 }

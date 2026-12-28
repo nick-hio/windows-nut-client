@@ -16,7 +16,7 @@ function dashboard(passwordless = false) {
   const ui = {};
   for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
-      style: {}, classList: { toggle() {} }, add() {}, open: false, value: "",
+      style: {}, classList: { toggle() {} }, add(option) { this.firstOption ??= option; }, open: false, value: "",
       setAttribute(key,value) { this[key] = value; },
       removeAttribute(key) { delete this[key]; },
       required: tag.includes("required"), disabled: false, hidden: tag.includes("hidden"),
@@ -43,7 +43,7 @@ function dashboard(passwordless = false) {
         get valueAsNumber() { return Number(this.value); },
       }),
     }),
-    Option: function () {},
+    Option: function (text) { this.text = text; },
     AbortSignal,
     performance: { now: () => now },
     Date: class extends Date { static now() { return now; } },
@@ -407,6 +407,16 @@ test("time zone preview can be saved without rewriting server config", async () 
   assert.equal(app.ui.timezone.value,"America/New_York");
 });
 
+test("the dashboard stays usable when the PC reports an unknown zone", async (t) => {
+  const original = process.env.TZ;
+  t.after(() => { if (original === undefined) delete process.env.TZ; else process.env.TZ = original; });
+  process.env.TZ = "Etc/Unknown";
+  const app = dashboard();
+  await app.login({ ...dry, state: { power: "online", sampled_at: "2025-07-01T12:00:00Z" } });
+  assert.match(app.ui.sample.textContent, /^Updated /);
+  assert.equal(app.ui.dashboard.hidden, false);
+});
+
 test("dates follow a PC time zone change that keeps today's offset", async (t) => {
   const original = new Intl.DateTimeFormat().resolvedOptions().timeZone;
   t.after(() => { process.env.TZ = original; });
@@ -421,6 +431,9 @@ test("dates follow a PC time zone change that keeps today's offset", async (t) =
   app.replies.push(summer);
   await app.poll();
   assert.match(app.ui.sample.textContent, /05:00:00 MST/);
+  for (const field of [app.ui.timezone, app.ui.prefZone]) {
+    assert.equal(field.firstOption.text, "Local (America/Phoenix)");
+  }
 });
 
 test("changing the local time zone keeps explicit time zones accurate", async (t) => {
