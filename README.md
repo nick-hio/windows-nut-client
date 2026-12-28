@@ -64,7 +64,7 @@ For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#second
 
 1. In **Configuration**, select **Add UPS**. Check the server and port. Authentication is available only on the same server and port as **This PC**.
 2. Discover or enter another UPS name. Select **Test connection**, then **Save changes**.
-3. Check **Monitor only** on **Overview**. Select a UPS name to inspect its variables, or **History** for its readings.
+3. On **Overview**, find the **Monitor only** section. Select a UPS name to inspect its variables, or **History** for its readings.
 
 Use the selector in **Configuration** to edit a connection or remove a monitor. Save to apply all edits. Removing a monitor keeps its history. The [poll interval and history retention](CONFIGURATION.md#multiple-ups-devices) apply to every device.
 

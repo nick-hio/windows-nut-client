@@ -584,6 +584,7 @@ test("History shows the configured limit and saves a blank field as unlimited", 
   app.ui.history_days.value = "";
   app.replies.push(settings(0), dry, data);
   await app.ui.retentionForm.onsubmit(submit);
+  assert.equal(app.reads.at(-1), "/api/history?source=A");
   assert.equal(app.writes[0].config.history_days, 0);
   assert.equal(app.ui.history_days.value, "");
 });
@@ -951,6 +952,15 @@ test("monitor details follow the source through reordering and clear on removal"
   replies.push({...data, additional:[missing, {...rack, variables:{"ups.serial":"rack-42"}}]});
   await ui.monitorList.children[0].children[0].onclick();
   assert.match(app.reads.at(-1), /source=rack%20%40%20server%3A3493/);
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
+  await ui.home.onclick();
+  replies.push(data);
+  await ui.deviceNav.onclick();
+  assert.equal(ui.devicePicker.value, "");
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "—");
+  await ui.home.onclick();
+  replies.push({...data, additional:[{...rack, variables:{"ups.serial":"rack-42"}}]});
+  await ui.monitorList.children[0].children[0].onclick();
   assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
   replies.push(dry);
   await app.poll();

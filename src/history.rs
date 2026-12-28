@@ -34,6 +34,7 @@ pub struct History {
     points: VecDeque<Point>,
     latest: Option<Point>,
     archive: Option<Archive>,
+    monitor_only: bool,
     sequence: u64,
     run: Run,
 }
@@ -58,6 +59,20 @@ pub struct Changes {
 }
 
 impl History {
+    pub fn for_monitor(archive: Option<&Archive>, nut: &Nut) -> Self {
+        // Share the writer and retention policy. Only the PC needs a cached
+        // overview, even when storage is unavailable.
+        Self {
+            archive: archive.map(|a| Archive {
+                source: nut.source(),
+                prior: Arc::new(OnceLock::from(Vec::new())),
+                ..a.clone()
+            }),
+            monitor_only: true,
+            ..Default::default()
+        }
+    }
+
     // Enqueue under the poller's lock but wait for the writer only after
     // releasing it. The sequence catches polls racing the acknowledgement.
     pub fn checkpoint(&self) -> anyhow::Result<(u64, mpsc::Receiver<bool>)> {
@@ -106,7 +121,7 @@ impl History {
             load: sample.load_percent,
             gap,
             update: None,
-            monitor_only: self.archive.as_ref().is_some_and(|a| a.monitor_only),
+            monitor_only: self.monitor_only,
         };
         if let Some(archive) = &mut self.archive {
             archive.send(point);
@@ -420,13 +435,48 @@ type Backlog = VecDeque<(String, Write)>;
 // outages keep the first post-update reading and the most recent readings.
 fn trim_backlog(queue: &mut Backlog, missing: &mut std::collections::HashSet<String>) {
     if queue.len() > BACKLOG {
-        let (source, _) = queue.remove(1).unwrap();
-        if let Some((_, next)) = queue.iter_mut().skip(1).find(|(name, _)| *name == source) {
+        // Keep the earliest PC reading, even if a monitor reported first.
+        let index = usize::from(!queue[0].1.point.monitor_only);
+        let (source, _) = queue.remove(index).unwrap();
+        if let Some((_, next)) = queue
+            .iter_mut()
+            .skip(index)
+            .find(|(name, _)| *name == source)
+        {
             next.point.gap = true;
         } else {
             missing.insert(source);
         }
     }
+}
+
+#[test]
+fn backlog_preserves_the_first_pc_reading_and_marks_each_dropped_source() {
+    let mut queue = Backlog::new();
+    let mut missing = std::collections::HashSet::new();
+    for at in 0..BACKLOG + 3 {
+        let monitor_only = at % 2 == 0;
+        let source = if monitor_only { "rack" } else { "pc" };
+        let point = Point {
+            at: at as i64,
+            power: Power::Online,
+            battery: None,
+            load: None,
+            gap: false,
+            update: None,
+            monitor_only,
+        };
+        queue.push_back((source.to_owned(), Write { point, prior: None }));
+        trim_backlog(&mut queue, &mut missing);
+    }
+    assert_eq!(queue.len(), BACKLOG);
+    assert_eq!(queue[0].1.point.at, 1);
+    assert!(!queue[0].1.point.gap);
+    assert_eq!(queue[1].1.point.at, 4);
+    assert!(queue[1].1.point.gap);
+    assert_eq!(queue[2].1.point.at, 5);
+    assert!(queue[2].1.point.gap);
+    assert!(!queue[3].1.point.gap);
 }
 
 fn persisted(db: &Connection, source: &str, expected: &Point) -> bool {
@@ -449,7 +499,6 @@ pub struct Archive {
     days: Arc<AtomicU32>,
     healthy: Arc<AtomicBool>,
     dropped: bool,
-    monitor_only: bool,
     recovered: Arc<OnceLock<(String, Point)>>,
 }
 
@@ -662,7 +711,6 @@ impl Archive {
             days,
             healthy,
             dropped: false,
-            monitor_only: false,
             prior: Arc::default(),
             recovered,
         })
@@ -710,16 +758,6 @@ impl Archive {
         // Each request scans once and closes. The default cache would keep 2 MB of pages.
         db.execute_batch("PRAGMA cache_size=-64")?;
         Ok(db)
-    }
-
-    pub fn for_monitor(&self, nut: &Nut) -> Self {
-        // Share the writer and retention policy. Only the PC needs a cached
-        // overview, so skip loading prior readings for monitor-only devices.
-        let mut archive = self.clone();
-        archive.source = nut.source();
-        archive.monitor_only = true;
-        archive.prior = Arc::new(OnceLock::from(Vec::new()));
-        archive
     }
 
     pub fn restore(&self) -> History {
@@ -852,10 +890,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     history.record(now - 3000, &sample, 5);
     let mut rack = config.nut.clone();
     rack.ups = "rack".into();
-    archive
-        .for_monitor(&rack)
-        .restore()
-        .record(now - 1000, &sample, 5);
+    History::for_monitor(Some(&archive), &rack).record(now - 1000, &sample, 5);
     assert!(!history.recorded_after(now - 3000));
     history.record(now, &sample, 5);
     assert!(history.recorded_after(now - 3000));
@@ -886,6 +921,15 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
         .unwrap();
     let page: serde_json::Value = serde_json::from_str(&page).unwrap();
     assert_eq!(page["older"], now - 2 * DAY);
+    let rack_page = archive
+        .page(Page {
+            end: None,
+            source: Some(rack.source()),
+        })
+        .unwrap();
+    let rack_page: serde_json::Value = serde_json::from_str(&rack_page).unwrap();
+    assert_eq!(rack_page["history"][0]["at"], now - 1000);
+    assert!(rack_page["history"][0]["update"].is_null());
     assert_eq!(
         archive.recent().unwrap().snapshot().last().unwrap().update,
         Some(now - 3000)

@@ -157,10 +157,7 @@ function showMonitors(data) {
       device.type = history.type = "button";
       device.className = "pointer monitorName";
       device.textContent = source;
-      device.onclick = () => {
-        selectedDevice = source;
-        return openView("device");
-      };
+      device.onclick = () => openView("device", null, source);
       history.className = "pointer";
       history.textContent = "History";
       history.setAttribute("aria-label", "History for " + source);
@@ -587,7 +584,7 @@ function setPage(next) {
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 }
 setPage("overview");
-async function openView(next, archiveEnd, archiveSource) {
+async function openView(next, archiveEnd, source) {
   if (saving || modal) return;
   const current = session,
     request = ++editorRequest;
@@ -603,11 +600,12 @@ async function openView(next, archiveEnd, archiveSource) {
       $(modal + "Problem").textContent = "";
       $(modal).showModal();
     } else {
+      if (next === "device") selectedDevice = source ?? "";
       setPage(next);
       fillPage(doc);
       if (next === "device") await refresh();
       if (next === "diagnostics") await loadDiagnostics();
-      if (next === "archive") await loadArchive(archiveEnd, archiveSource);
+      if (next === "archive") await loadArchive(archiveEnd, source);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
@@ -868,7 +866,7 @@ $("retentionForm").onsubmit = async (event) => {
   const days = $("history_days").valueAsNumber;
   if (days && !confirm("Permanently delete readings older than " + days + " days for all UPS sources?")) return;
   await save("retention");
-  if (!dirty && page === "archive") await loadArchive();
+  if (!dirty && page === "archive") await loadArchive(null, $("sourceFilter").value);
 };
 
 function facts(id, fields) {

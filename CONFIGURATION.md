@@ -56,6 +56,8 @@ Each device polls independently. A timeout or forced shutdown on a monitor-only 
 
 The archive stores each device separately. Disk use grows with the number of devices. Retention also applies to devices you remove.
 
+All devices share a 256-entry history queue and a 256-entry retry buffer. More devices fill these buffers sooner during storage outages. The dashboard reports storage trouble for the entire archive. Missing readings can leave gaps in any device’s history. Polling and power decisions continue.
+
 ### Secondary registration
 
 Leave `nut.secondary` off for read-only monitoring. To join coordinated shutdowns, give the account `upsmon secondary` permission on the NUT server. Set `nut.authenticate` and `nut.secondary` to `true`. Turning off **Authentication** in the dashboard also clears **Register as secondary**. Changing either setting restarts monitoring and resets active countdowns. Verify the installation before enabling live actions. Dry run, discovery and connection tests never register.

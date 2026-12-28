@@ -707,11 +707,8 @@ impl Observer {
         nut: &Nut,
         interval: u64,
         secrets: Arc<Secrets>,
-        archive: Option<&crate::history::Archive>,
+        history: crate::history::History,
     ) -> Self {
-        let history = archive
-            .map(|a| a.for_monitor(nut).restore())
-            .unwrap_or_default();
         let live = Arc::new(Mutex::new(Live::with_history(history)));
         let target = nut.clone();
         let state = live.clone();

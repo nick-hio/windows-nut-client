@@ -151,19 +151,24 @@ impl Server {
             }
         }
         for nut in &self.config.additional {
-            let observer = match previous
-                .iter()
-                .position(|o| &o.nut == nut && o.interval == self.config.poll_seconds)
-            {
-                Some(index) => previous.swap_remove(index),
-                None => monitor::Observer::start(
-                    nut,
-                    self.config.poll_seconds,
-                    self.secrets.clone(),
-                    self.archive.as_ref(),
-                ),
-            };
-            self.observers.push(observer);
+            let history =
+                if let Some(index) = previous.iter().position(|o| o.nut.source() == nut.source()) {
+                    let observer = previous.swap_remove(index);
+                    if &observer.nut == nut && observer.interval == self.config.poll_seconds {
+                        self.observers.push(observer);
+                        continue;
+                    }
+                    // Preserve the last timestamp across authentication and interval edits.
+                    std::mem::take(&mut observer.live.lock().unwrap().history)
+                } else {
+                    history::History::for_monitor(self.archive.as_ref(), nut)
+                };
+            self.observers.push(monitor::Observer::start(
+                nut,
+                self.config.poll_seconds,
+                self.secrets.clone(),
+                history,
+            ));
         }
     }
 
