@@ -391,6 +391,7 @@ fn stage(
         .suffix(".exe")
         .tempfile_in(exe.parent().unwrap())?;
     std::io::copy(&mut verified, &mut file)?;
+    drop(verified); // Release the download before allocating the rollback copy.
     file.as_file().sync_all()?;
     let staged = file.into_temp_path();
     #[cfg(windows)]
