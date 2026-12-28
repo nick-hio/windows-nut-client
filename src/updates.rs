@@ -312,10 +312,12 @@ fn download(mut body: impl Read, asset: &Asset, dir: &Path) -> Result<std::fs::F
     let mut hash = Sha256::new();
     let mut buffer = [0; 16384];
     loop {
-        let n = body.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
+        let n = match body.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
         hash.update(&buffer[..n]);
         file.write_all(&buffer[..n])?;
     }
@@ -836,6 +838,22 @@ fn versions_and_integrity() {
             "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
         ),
     };
+    // A short read followed by an interrupted read must preserve the digest.
+    struct Interrupted(bool);
+    impl Read for Interrupted {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::take(&mut self.0) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            Ok(0)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let chunks = (&b"a"[..]).chain(Interrupted(true)).chain(&b"bc"[..]);
+    let mut file = download(chunks, &asset, dir.path()).unwrap();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"abc");
     verify(b"abc", &asset).unwrap();
     assert!(verify(b"abd", &asset).is_err());
 }
