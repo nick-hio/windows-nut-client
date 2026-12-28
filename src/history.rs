@@ -861,6 +861,18 @@ pub struct Page {
     pub source: Option<String>,
 }
 
+// Wait for the FIFO writer to process earlier jobs, including pruning and
+// marker recovery, before inspecting SQLite. Keep a bound for a stuck writer.
+#[cfg(test)]
+fn checkpoint(history: &History) -> bool {
+    history
+        .checkpoint()
+        .unwrap()
+        .1
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("History writer did not acknowledge the checkpoint")
+}
+
 #[test]
 fn archive_pages_separate_sources_and_prune_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
@@ -894,23 +906,14 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     assert!(!history.recorded_after(now - 3000));
     history.record(now, &sample, 5);
     assert!(history.recorded_after(now - 3000));
-    let archive_ready = archive.healthy.clone();
-    let count = |expected| {
-        for _ in 0..100 {
-            if !archive_ready.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                continue;
-            }
-            let n: i64 = Connection::open(path.with_added_extension("sqlite3"))
-                .unwrap()
-                .query_row("SELECT count(*) FROM samples", [], |r| r.get(0))
-                .unwrap();
-            if n == expected && !marker.exists() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        panic!("Expected {expected} rows");
+    let count = |expected: i64| {
+        assert!(checkpoint(&history));
+        let n: i64 = Connection::open(path.with_added_extension("sqlite3"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, expected);
+        assert!(!marker.exists());
     };
     count(4);
     let page = archive
@@ -1008,19 +1011,10 @@ fn restore_failure_preserves_writer() {
     .unwrap();
     let mut history = archive.restore();
     history.record(chrono::Utc::now().timestamp_millis(), &Sample::default(), 5);
-    for _ in 0..100 {
-        if db
-            .query_row("SELECT count(*) FROM samples WHERE at>1", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .unwrap()
-            == 1
-        {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    panic!("No readings persisted after a failed restore");
+    assert!(
+        checkpoint(&history),
+        "No readings persisted after a failed restore"
+    );
 }
 
 #[test]
@@ -1040,18 +1034,10 @@ fn preserve_update_end_and_power_transitions_across_failed_inserts() {
     assert!(!archive.available());
     let mut history = archive.restore();
     std::fs::remove_dir(&db_path).unwrap();
-    let wait = |expected: bool| {
-        for _ in 0..150 {
-            if archive.available() == expected {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        panic!("History availability did not become {expected}");
-    };
     let now = chrono::Utc::now().timestamp_millis();
     history.record(now - 2000, &Sample::default(), 5);
-    wait(true);
+    assert!(!checkpoint(&history)); // Unreadable marker blocks handoff.
+    assert!(archive.available());
     let db = Connection::open(&db_path).unwrap();
     db.execute_batch("CREATE TRIGGER test_failure BEFORE INSERT ON samples BEGIN SELECT RAISE(FAIL, 'test'); END;").unwrap();
     std::fs::remove_dir(&marker).unwrap();
@@ -1064,31 +1050,21 @@ fn preserve_update_end_and_power_transitions_across_failed_inserts() {
         },
         5,
     );
-    wait(false);
     let (sequence, blocked) = history.checkpoint().unwrap();
     assert!(
         !blocked
-            .recv_timeout(std::time::Duration::from_secs(3))
+            .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap()
     );
+    assert!(!archive.available());
     assert!(marker.exists());
     db.execute_batch("DROP TRIGGER test_failure;").unwrap();
-    let (_, flushed) = history.checkpoint().unwrap();
-    assert!(
-        flushed
-            .recv_timeout(std::time::Duration::from_secs(3))
-            .unwrap()
-    );
+    assert!(checkpoint(&history));
     assert!(history.unchanged_since(sequence));
     history.record(now, &Sample::default(), 5);
     assert!(!history.unchanged_since(sequence));
-    let (_, flushed) = history.checkpoint().unwrap();
-    assert!(
-        flushed
-            .recv_timeout(std::time::Duration::from_secs(3))
-            .unwrap()
-    );
-    wait(true);
+    assert!(checkpoint(&history));
+    assert!(archive.available());
     let points = archive.recent().unwrap().snapshot();
     assert_eq!(points.len(), 3);
     assert!(points[1].gap);
@@ -1096,13 +1072,7 @@ fn preserve_update_end_and_power_transitions_across_failed_inserts() {
     assert_eq!(points[1].power, Power::LowBattery);
     assert_eq!(points[1].update, Some(now - 1500));
     assert_eq!(points[2].update, None);
-    for _ in 0..100 {
-        if !marker.exists() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("Marker remained after successful write");
+    assert!(!marker.exists());
 }
 
 #[test]
@@ -1117,15 +1087,6 @@ fn retry_locked_marker_across_sources_and_replay_only_once() {
     .unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     let start = now - 5000;
-    let wait = |condition: &dyn Fn() -> bool| {
-        for _ in 0..150 {
-            if condition() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        panic!("History writer timed out");
-    };
     // Simulate a temporarily unreadable marker while SQLite remains writable.
     std::fs::create_dir(&marker).unwrap();
     let mut archive = Archive::open(&path, &config).unwrap();
@@ -1133,11 +1094,13 @@ fn retry_locked_marker_across_sources_and_replay_only_once() {
     archive.configure(&config);
     let mut history = archive.restore();
     history.record(now - 3000, &Sample::default(), 1);
-    wait(&|| archive.available() && !archive.recent().unwrap().snapshot().is_empty());
+    assert!(!checkpoint(&history)); // Marker is still unreadable.
+    assert!(archive.available() && !archive.recent().unwrap().snapshot().is_empty());
     std::fs::remove_dir(&marker).unwrap();
     std::fs::write(&marker, start.to_string()).unwrap();
     history.record(now - 2000, &Sample::default(), 1);
-    wait(&|| !marker.exists());
+    assert!(checkpoint(&history));
+    assert!(!marker.exists());
     assert_eq!(history.snapshot()[0].update, Some(start));
     drop(history);
     drop(archive);
@@ -1146,7 +1109,8 @@ fn retry_locked_marker_across_sources_and_replay_only_once() {
     let archive = Archive::open(&path, &config).unwrap();
     let mut history = archive.restore();
     history.record(now - 1000, &Sample::default(), 1);
-    wait(&|| !marker.exists());
+    assert!(checkpoint(&history));
+    assert!(!marker.exists());
     for points in [history.snapshot(), archive.recent().unwrap().snapshot()] {
         assert_eq!(points.iter().filter(|p| p.update.is_some()).count(), 1);
         assert_eq!(points[0].update, Some(start));
@@ -1180,27 +1144,17 @@ fn locked_database_does_not_delay_monitoring_or_record_an_outgoing_poll() {
     // A separate sender's later point is a barrier for the FIFO writer.
     let mut next = archive.restore();
     next.record(now + 3000, &Sample::default(), 1);
-    for _ in 0..150 {
-        if let Ok(rows) = archive.reader().and_then(|db| {
-            db.query_row(
-                "SELECT count(*) FROM samples WHERE at>=?1",
-                [now + 2000],
-                |row| row.get::<_, i64>(0),
-            )
-        }) && rows > 0
-        {
-            let db = archive.reader().unwrap();
-            let latest: i64 = db
-                .query_row("SELECT max(at) FROM samples", [], |row| row.get(0))
-                .unwrap();
-            if latest == now + 3000 {
-                assert_eq!(rows, 1);
-                return;
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    panic!("History did not recover");
+    assert!(checkpoint(&next), "History did not recover");
+    let rows: i64 = archive
+        .reader()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM samples WHERE at>=?1",
+            [now + 2000],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1);
 }
 
 #[test]
@@ -1217,13 +1171,6 @@ fn full_backlog_preserves_mains_recovery_before_acknowledging_handoff() {
     let archive = Archive::open(&path, &config).unwrap();
     let mut history = archive.restore();
     let now = chrono::Utc::now().timestamp_millis();
-    let ack = |h: &History| {
-        h.checkpoint()
-            .unwrap()
-            .1
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap()
-    };
     for n in 0..BACKLOG {
         history.record(
             now - ((BACKLOG - n) * 1000) as i64,
@@ -1234,7 +1181,7 @@ fn full_backlog_preserves_mains_recovery_before_acknowledging_handoff() {
             1,
         );
         if n % 64 == 63 {
-            assert!(!ack(&history));
+            assert!(!checkpoint(&history));
         }
     }
     std::fs::remove_dir(&db_path).unwrap();
@@ -1246,7 +1193,7 @@ fn full_backlog_preserves_mains_recovery_before_acknowledging_handoff() {
         },
         1,
     );
-    assert!(ack(&history));
+    assert!(checkpoint(&history));
     let db = Connection::open(&db_path).unwrap();
     let count: i64 = db
         .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
@@ -1256,7 +1203,7 @@ fn full_backlog_preserves_mains_recovery_before_acknowledging_handoff() {
     assert!(persisted(&db, &archive.source, &last));
     db.execute("DELETE FROM samples WHERE at=?1", [now])
         .unwrap();
-    assert!(!ack(&history));
+    assert!(!checkpoint(&history));
 }
 
 #[test]
@@ -1275,22 +1222,10 @@ fn a_locked_database_logs_each_failure_once() {
     let mut history = Archive::open(&path, &config).unwrap().restore();
     let now = chrono::Utc::now().timestamp_millis();
     history.record(now, &Sample::default(), 5);
-    let (_, blocked) = history.checkpoint().unwrap();
-    assert!(
-        !blocked
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap()
-    );
+    assert!(!checkpoint(&history));
     db.execute_batch("COMMIT").unwrap();
     history.record(now + 1, &Sample::default(), 5);
-    assert!(
-        history
-            .checkpoint()
-            .unwrap()
-            .1
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap()
-    );
+    assert!(checkpoint(&history));
 
     // Use an undrained queue to force consecutive drops without a timing race.
     let (writer, _reader) = mpsc::sync_channel(1);

@@ -529,6 +529,7 @@ pub struct Live {
     pub hooks: Hooks,
     pub history: crate::history::History,
     pub sample: Sample,
+    pub first_miss: bool,
     pub error: Option<String>,
     pub shutdown_error: Option<String>,
     pub registration: String,
@@ -647,6 +648,9 @@ impl Live {
             &sample,
             interval,
         );
+        // The desktop can refresh several times between completed polls.
+        self.first_miss = sample.power == Power::Unknown
+            && (self.observed.is_none() || self.sample.power != Power::Unknown);
         self.sample = sample;
         self.error = error;
         self.checked = Some(acquired);
@@ -660,6 +664,25 @@ impl Live {
             && control.shortcut == Shortcut::Requested
         {
             control.shortcut = Shortcut::Confirming;
+        }
+    }
+
+    #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+    pub fn countdown_start(&self) -> Option<Instant> {
+        self.control.map(|control| control.start)
+    }
+
+    #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+    pub fn tray_action(&self) -> Action {
+        // A running suspend or its failure can replace the dashboard action
+        // between a missed poll and the tray refresh. Keep the warning until
+        // another poll, a shutdown in progress or an accepted request.
+        if self.sample.power == Power::Unknown
+            && !matches!(self.decision.action, Action::Shutdown | Action::Sent)
+        {
+            self.latest_decision.action
+        } else {
+            self.decision.action
         }
     }
 

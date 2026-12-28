@@ -1483,7 +1483,15 @@ async fn contact_loss_preempts_stalled_suspend() {
     ]
     .into_iter();
     let sent = RefCell::new(Vec::new());
-    let poll = || std::future::ready(polls.next().unwrap_or_else(|| sample(Power::OnBattery)));
+    let mut alert = None;
+    let poll = || {
+        let state = live.lock().unwrap();
+        if state.first_miss {
+            assert_eq!(state.decision(&config).action, Action::Sleep);
+            alert = crate::tray::Tray::from_live(&state, None).alert(None);
+        }
+        std::future::ready(polls.next().unwrap_or_else(|| sample(Power::OnBattery)))
+    };
     let send = |level| {
         sent.borrow_mut().push(level);
         async move {
@@ -1498,7 +1506,60 @@ async fn contact_loss_preempts_stalled_suspend() {
         drive(&config, dir.path(), &live, poll, send),
     )
     .await;
+    assert_eq!(
+        alert,
+        Some("UPS readings unavailable. Contact loss countdown started.")
+    );
     assert_eq!(*sent.borrow(), [Urgency::Suspend, Urgency::Normal]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_suspend_before_tray_refresh_preserves_contact_loss_alert() {
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.action = PowerAction::Hibernate;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 0;
+    config.shutdown.contact_loss_seconds = Some(2);
+    let dir = tempfile::tempdir().unwrap();
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let request = rule
+        .observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(Power::OnBattery),
+            SystemTime::now(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(request.level, Urgency::Suspend);
+    let prior = crate::tray::Tray::from_live(&live.lock().unwrap(), None);
+    sleep(Duration::from_secs(1)).await;
+    rule.observe(
+        &config,
+        dir.path(),
+        &live,
+        Err("offline".into()),
+        SystemTime::now(),
+        Some(request.level),
+    );
+    rule.finish(
+        &config,
+        dir.path(),
+        &live,
+        request.level,
+        Err("rejected".into()),
+    );
+    let state = live.lock().unwrap();
+    assert_eq!(state.decision(&config).action, Action::LocalError);
+    let tray = crate::tray::Tray::from_live(&state, Some(prior));
+    assert_eq!(
+        tray.alert(Some(prior)),
+        Some("UPS readings unavailable. Contact loss countdown started.")
+    );
+    assert_eq!(tray.alert(Some(tray)), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2814,4 +2875,267 @@ fn service_handoff_requires_idle_mains_for_live_monitoring() {
     live.decision.action = Action::Pending;
     config.shutdown.dry_run = true;
     assert!(!safe_to_install(&live, &config));
+}
+
+#[test]
+fn tray_waits_for_two_failed_polls_but_never_delays_protection() {
+    use crate::tray::Tray;
+    use Power::*;
+    let dir = tempfile::tempdir().unwrap();
+    for power in [Online, OnBattery, LowBattery, ForcedShutdown] {
+        let mut config = example();
+        config.shutdown.contact_loss_seconds = None;
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let mut previous = None;
+        let mut refresh = |reading: Option<Reading>| {
+            if let Some(reading) = reading {
+                rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
+            }
+            let state = live.lock().unwrap();
+            let tray = Tray::from_live(&state, previous);
+            let alert = tray.alert(previous);
+            previous = Some(tray);
+            (tray, alert)
+        };
+        let miss = || Some(Err("offline".into()));
+        assert_eq!(refresh(miss()).1, None);
+        let initial = refresh(Some(sample(power))).1;
+        assert_eq!(initial.is_some(), power != Online);
+        let (tray, alert) = refresh(miss());
+        assert!(tray.tip().contains("unavailable"));
+        assert_eq!(alert, None);
+        assert_eq!(refresh(None).1, None);
+        assert_eq!(refresh(Some(sample(power))).1, None);
+        assert_eq!(refresh(miss()).1, None);
+        assert!(refresh(miss()).1.unwrap().contains("unavailable"));
+        assert_eq!(refresh(miss()).1, None);
+        assert!(
+            refresh(Some(sample(Online)))
+                .1
+                .unwrap()
+                .contains("restored")
+        );
+    }
+
+    let mut config = example();
+    config.shutdown.contact_loss_seconds = Some(30);
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    for reading in [sample(OnBattery), Err("offline".into())] {
+        rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
+    }
+    let state = live.lock().unwrap();
+    let tray = Tray::from_live(&state, None);
+    assert!(tray.alert(None).unwrap().contains("Contact loss countdown"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn tray_distinguishes_resumed_and_new_countdowns_after_one_miss() {
+    use crate::tray::Tray;
+
+    let mut config = example();
+    config.shutdown.battery_below = Some(25);
+    config.shutdown.runtime_below_seconds = Some(300);
+    config.shutdown.contact_loss_seconds = None;
+    let dir = tempfile::tempdir().unwrap();
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let mut previous = None;
+    let battery = |charge, runtime| {
+        Ok(Sample {
+            power: Power::OnBattery,
+            battery_percent: charge,
+            runtime_seconds: Some(runtime),
+            ..Default::default()
+        })
+    };
+    let mut poll = |reading| {
+        rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
+        let tray = Tray::from_live(&live.lock().unwrap(), previous);
+        let alert = tray.alert(previous);
+        previous = Some(tray);
+        alert
+    };
+    assert!(
+        poll(battery(Some(20.), 600.))
+            .unwrap()
+            .contains("Countdown started")
+    );
+    for (missing, charge, runtime, new) in [
+        (false, Some(20.), 600., false),
+        (true, Some(20.), 600., false),
+        (true, None, 200., true),
+        (false, Some(20.), 600., true),
+        (true, Some(40.), 200., true),
+    ] {
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(poll(Err("offline".into())), None);
+        sleep(Duration::from_secs(5)).await;
+        if missing {
+            assert_eq!(poll(battery(None, 600.)), None);
+            sleep(Duration::from_secs(5)).await;
+        }
+        let alert = poll(battery(charge, runtime));
+        assert_eq!(
+            alert,
+            new.then_some("Countdown started. Open the dashboard for details.")
+        );
+        assert_eq!(poll(battery(charge, runtime)), None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn randomized_polls_only_dispatch_authorized_power_actions() {
+    use Power::*;
+    use std::cell::Cell;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut dispatched = [0; 4];
+    // Seed 690319 queues forced shutdown behind a low-battery request,
+    // then loses contact before the first request completes.
+    for seed in (1..=36u64).chain([690319]) {
+        let mut config = example();
+        config.poll_seconds = 2;
+        let rules = &mut config.shutdown;
+        rules.action = [
+            PowerAction::Shutdown,
+            PowerAction::Hibernate,
+            PowerAction::Sleep,
+        ][seed as usize % 3];
+        rules.force = seed % 2 == 0;
+        rules.dry_run = seed % 5 == 0;
+        rules.contact_loss_seconds = (seed % 4 != 0).then_some(5);
+        rules.on_battery_seconds = Some(0);
+        rules.battery_below = None;
+        rules.runtime_below_seconds = None;
+        rules.delay_seconds = seed % 6;
+        // A fixed seed makes every failure reproducible. Track authorization
+        // independently of the monitor, using only completed polls.
+        let random = Cell::new(seed);
+        let draw = || {
+            let n = random
+                .get()
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1);
+            random.set(n);
+            n >> 32
+        };
+        let live = Mutex::new(Live::default());
+        let outage = Cell::new(None);
+        let last_battery = Cell::new(None);
+        let last_poll = Cell::new(Unknown);
+        let misses = Cell::new(0);
+        let running = Cell::new(None);
+        let queued = Cell::new(None);
+        let poll = || async {
+            sleep(Duration::from_millis(draw() % 4000)).await;
+            let power = match draw() % 12 {
+                0..=2 => Online,
+                3 => Calibrating,
+                4 => ForcedShutdown,
+                5 => LowBattery,
+                6..=8 => Unknown,
+                _ => OnBattery,
+            };
+            last_poll.set(power);
+            if power == Unknown {
+                misses.set(misses.get() + 1);
+                return Err("offline".into());
+            }
+            misses.set(0);
+            if power == Online {
+                running.set(None);
+            }
+            let emergency = match power {
+                LowBattery => Some(Urgency::LowBattery),
+                ForcedShutdown => Some(Urgency::ForcedShutdown),
+                _ => None,
+            };
+            // Any valid reading supersedes the earlier emergency. Only a
+            // missed poll can leave the queued escalation in effect.
+            queued.set(
+                emergency
+                    .filter(|&new| running.get().is_some_and(|old| new > old))
+                    .map(|level| (level, Instant::now())),
+            );
+            if matches!(power, Online | Calibrating) {
+                outage.set(None);
+                last_battery.set(None);
+            } else {
+                outage.set(outage.get().or(Some(Instant::now())));
+                last_battery.set(Some(Instant::now()));
+            }
+            sample(power)
+        };
+        let calls = Cell::new([0; 4]);
+        let escalated_offline = Cell::new(false);
+        let send = |level| {
+            assert!(!config.shutdown.dry_run, "seed {seed}");
+            let power = last_poll.get();
+            assert_eq!(live.lock().unwrap().sample.power, power, "seed {seed}");
+            let escalation = queued.take();
+            let expected = match power {
+                Online | Calibrating => panic!("dispatch on {power:?}, seed {seed}"),
+                LowBattery => Urgency::LowBattery,
+                ForcedShutdown => Urgency::ForcedShutdown,
+                Unknown if level > Urgency::Normal => {
+                    if level == Urgency::ForcedShutdown {
+                        escalated_offline.set(true);
+                    }
+                    let (urgent, at) = escalation.expect("emergency must have been queued");
+                    assert!(at.elapsed() <= Duration::from_secs(config.poll_seconds + 8));
+                    urgent
+                }
+                Unknown => {
+                    assert!(misses.get() >= 2, "seed {seed}");
+                    let limit = config.shutdown.contact_loss_seconds.unwrap();
+                    assert!(
+                        last_battery.get().unwrap().elapsed().as_secs() >= limit,
+                        "seed {seed}"
+                    );
+                    Urgency::Normal
+                }
+                OnBattery => {
+                    assert!(
+                        outage.get().unwrap().elapsed().as_secs() >= config.shutdown.delay_seconds,
+                        "seed {seed}"
+                    );
+                    if config.shutdown.action == PowerAction::Shutdown {
+                        Urgency::Normal
+                    } else {
+                        Urgency::Suspend
+                    }
+                }
+            };
+            assert_eq!(level, expected, "seed {seed}");
+            let mut counts = calls.get();
+            counts[level as usize] += 1;
+            calls.set(counts);
+            running.set(Some(level));
+            async {
+                sleep(Duration::from_millis(draw() % 5000)).await;
+                running.set(None);
+                if draw() % 3 == 0 {
+                    Err("failed".into())
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        let worker = drive(&config, dir.path(), &live, poll, send);
+        timeout(
+            Duration::from_secs(180),
+            crate::log::SILENT.scope((), worker),
+        )
+        .await
+        .unwrap_err();
+        if seed == 690319 {
+            assert!(escalated_offline.get(), "Lost the queued forced shutdown");
+        }
+        for (sum, count) in dispatched.iter_mut().zip(calls.get()) {
+            *sum += count;
+        }
+    }
+    assert!(dispatched.iter().all(|&n| n > 0), "{dispatched:?}");
 }
