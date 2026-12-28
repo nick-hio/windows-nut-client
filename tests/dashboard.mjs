@@ -423,6 +423,22 @@ test("dates follow a PC time zone change that keeps today's offset", async (t) =
   assert.match(app.ui.sample.textContent, /05:00:00 MST/);
 });
 
+test("changing the local time zone keeps explicit time zones accurate", async (t) => {
+  const original = process.env.TZ;
+  t.after(() => { if (original === undefined) delete process.env.TZ; else process.env.TZ = original; });
+  process.env.TZ = "America/Denver";
+  const app = dashboard();
+  app.ui.timezone.value = "UTC";
+  await app.login();
+  process.env.TZ = "America/Phoenix";
+  app.ui.timezone.value = "";
+  app.replies.push({ ...dry, state: { power: "online", sampled_at: "2025-07-01T06:30:00Z" } });
+  await app.poll();
+  app.ui.timezone.value = "America/Denver";
+  app.ui.timezone.onchange();
+  assert.match(app.ui.sample.textContent, /Jul 1, 2025/);
+});
+
 test("range and time zone apply to real events and metrics", async () => {
   const app = dashboard();
   await app.login({ ...dry, generated_at_ms: 3600000,

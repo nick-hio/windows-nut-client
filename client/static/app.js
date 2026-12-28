@@ -56,7 +56,7 @@ function formatter(options, select = zone) {
   const key = JSON.stringify([select.value || localZone, options]);
   if (!formatters.has(key)) {
     if (formatters.size === 12) formatters.clear();
-    formatters.set(key, new Intl.DateTimeFormat("en-US", { timeZone: select.value || undefined, ...options }));
+    formatters.set(key, new Intl.DateTimeFormat("en-US", { timeZone: select.value || localZone, ...options }));
   }
   return formatters.get(key);
 }
