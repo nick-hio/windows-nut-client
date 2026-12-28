@@ -95,11 +95,21 @@ try {
     $exe = Join-Path $root (Split-Path $Binary -Leaf)
     Copy-Item -LiteralPath $Binary -Destination $exe
     Set-Sample OL
-    Copy-Item "$PSScriptRoot/nut_fixture.py" $root
     $python = if ($IsWindows) { 'python' } else { 'python3' }
-    $fixture = Start-Process $python -ArgumentList 'nut_fixture.py' -WorkingDirectory $root -PassThru -NoNewWindow
-    for ($i=0; $i -lt 100 -and !(Test-Path "$root/port"); $i++) { Start-Sleep -Milliseconds 100 }
-    $nutPort = Get-Content "$root/port"
+    $start = [Diagnostics.ProcessStartInfo]::new($python)
+    $start.UseShellExecute = $false
+    $start.WorkingDirectory = $root
+    $start.ArgumentList.Add("$PSScriptRoot/nut_fixture.py")
+    # The fixture prints its port once it is listening. Leave stderr visible in CI.
+    $start.RedirectStandardOutput = $true
+    $fixture = [Diagnostics.Process]::Start($start)
+    $ready = $fixture.StandardOutput.ReadLineAsync()
+    if (!$ready.Wait(30000)) { throw 'Timed out waiting for the NUT fixture to listen' }
+    if ($null -eq $ready.Result) { throw 'NUT fixture exited before reporting its port' }
+    [uint16]$nutPort = 0
+    if (![uint16]::TryParse($ready.Result, [ref]$nutPort) -or !$nutPort) {
+        throw "Invalid NUT fixture port: $($ready.Result)"
+    }
     # A live handoff must prove access with the service's settings. A
     # normal offline validation cannot distinguish stale NUT credentials.
     @("nut: {host: 127.0.0.1, port: $nutPort, ups: test, authenticate: true, secondary: true}",'shutdown: {dry_run: false}') |
