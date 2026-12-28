@@ -275,13 +275,7 @@ pub async fn read(nut: &Nut, secrets: &Secrets) -> Result<Sample> {
                 "authkey",
             ]
             .iter()
-            .any(|word| {
-                // Cheaper than building a substring searcher for every short name.
-                lower
-                    .as_bytes()
-                    .windows(word.len())
-                    .any(|part| part == word.as_bytes())
-            })
+            .any(|word| lower.contains(word))
         {
             continue;
         }
