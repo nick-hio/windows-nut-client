@@ -92,6 +92,12 @@ def variables(ups, mode, overrides, started):
 class NutHandler(socketserver.StreamRequestHandler):
     def handle(self):
         self.connection.settimeout(30)
+        try:
+            self.serve_commands()
+        except (ConnectionError, TimeoutError):
+            pass  # The client disconnected or left the socket idle.
+
+    def serve_commands(self):
         username_ok = authenticated = False
         while line := self.rfile.readline(1024):
             command = line.decode("ascii", errors="replace").strip()
@@ -133,8 +139,10 @@ class NutHandler(socketserver.StreamRequestHandler):
                 rows = [f'VAR {ups} {key} "{value}"' for key, (value, _) in fields.items()
                         if value is not None]
                 return "\n".join([f"BEGIN LIST VAR {ups}", *rows, f"END LIST VAR {ups}"])
-            case _:
+            case ["LIST", "VAR", _] | ["LOGIN", _] | ["GET", "DESC", _, _] | ["GET", "NUMLOGINS", _]:
                 return "ERR UNKNOWN-UPS"
+            case _:
+                return "ERR UNKNOWN-COMMAND"
 
 
 class NutServer(socketserver.ThreadingTCPServer):
@@ -193,11 +201,15 @@ def build():
     raise RuntimeError("Cargo did not report a WNC executable")
 
 
+def check_running(process):
+    if process.poll() is not None:
+        raise RuntimeError(f"WNC exited unexpectedly with code {process.returncode}")
+
+
 def dashboard_port(process, directory):
     log = directory / "monitor.log"
     for _ in range(600):
-        if process.poll() is not None:
-            raise RuntimeError(f"WNC exited with code {process.returncode}")
+        check_running(process)
         if log.exists():
             match = re.search(r"Dashboard listening on http://127\.0\.0\.1:(\d+)/", log.read_text())
             if match:
@@ -232,11 +244,18 @@ shutdown:
         command = [binary, "--record-shutdown", "--port", "0"]
         threading.Thread(target=nut.serve_forever, daemon=True).start()
         try:
-            with subprocess.Popen(command, cwd=directory, env=env) as process:
+            with subprocess.Popen(command, cwd=directory, env=env, stdin=subprocess.DEVNULL) as process:
                 try:
-                    yield nut, directory, dashboard_port(process, directory)
+                    yield nut, directory, dashboard_port(process, directory), process
+                    check_running(process)  # Also catch a crash before EOF or quit.
                 finally:
                     process.terminate()
+                    # Release the executable before Windows removes the directory, even on Ctrl+C.
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
         finally:
             nut.shutdown()
 
@@ -265,11 +284,7 @@ def dashboard_status(port, token):
     return status, token
 
 
-def screenshots(url, output):
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        sys.exit("Screenshots need Playwright. See dev/README.md.")
+def screenshots(url, output, sync_playwright):
     output.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -315,16 +330,22 @@ def main():
     parser.add_argument("--record", action="store_true", help="start with dry run off, recording power actions")
     parser.add_argument("--screenshots", type=Path, metavar="DIR", help="capture README views and exit")
     args = parser.parse_args()
-    with simulation(args.state, args.record) as (nut, directory, port):
+    if args.screenshots:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            parser.error("Screenshots need Playwright. See dev/README.md.")
+    with simulation(args.state, args.record) as (nut, directory, port, process):
         url = f"http://{HOST}:{port}/"
         if not args.screenshots:
             token = api(port, "login", body={})["token"]
         print(f"Dashboard: {url}\nNUT: {HOST}:{nut.server_address[1]}\nTemporary files: {directory}", flush=True)
         if args.screenshots:
-            screenshots(url, args.screenshots)
+            screenshots(url, args.screenshots, sync_playwright)
             return
         print(HELP, flush=True)
         for line in sys.stdin:
+            check_running(process)
             words = line.split()
             if not words:
                 continue
@@ -335,7 +356,14 @@ def main():
                     case ["help"]:
                         print(HELP, flush=True)
                     case ["wait", seconds]:
-                        time.sleep(float(seconds))
+                        delay = float(seconds)
+                        if not 0 <= delay <= threading.TIMEOUT_MAX:
+                            raise ValueError("Expected a non-negative wait within the system timeout limit")
+                        try:
+                            process.wait(timeout=delay)
+                        except subprocess.TimeoutExpired:
+                            continue
+                        check_running(process)
                     case ["status"]:
                         try:
                             status, token = dashboard_status(port, token)
@@ -353,8 +381,15 @@ def main():
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    def stop(signum, _frame):
+        sys.exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, stop)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, stop)
     try:
         main()
     except KeyboardInterrupt:
         pass
+    except RuntimeError as error:
+        sys.exit(str(error))

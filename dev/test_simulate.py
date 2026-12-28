@@ -20,7 +20,7 @@ class SimulationTest(unittest.TestCase):
             url = cli.stdout.readline().removeprefix("Dashboard: ").strip()
             port = urlparse(url).port
             self.assertIsNotNone(port)
-            # Each dashboard reload opens a session. Evict the CLI's original token.
+            # src/auth.rs::issue retains the last 16 logins. Evict the CLI's original token.
             for _ in range(16):
                 browser = api(port, "login", body={})["token"]
             deadline = time.monotonic() + 10
@@ -42,14 +42,25 @@ class SimulationTest(unittest.TestCase):
             self.assertIn("Other commands", output)
             self.assertEqual(cli.returncode, 0)
 
+    def test_stopped_recorder_fails_run(self):
+        with self.assertRaisesRegex(RuntimeError, "WNC exited unexpectedly"):
+            with simulation() as (_, directory, _, process):
+                process.kill()
+                process.wait(timeout=10)
+        self.assertFalse(directory.exists())
+
     def test_outage(self):
         for elapsed, expected in [(0, "OB DISCHRG"), (24, "OB LB"), (30, "OL CHRG"), (50, "OL")]:
             with patch("time.monotonic", return_value=elapsed):
                 self.assertEqual(reading("outage", {}, 0)[0], expected)
+        with patch("time.monotonic", return_value=21):
+            flags, _, runtime = reading("outage", {}, 0)
+            self.assertEqual(flags, "OB DISCHRG")
+            self.assertLessEqual(runtime, 300)  # Countdown before urgent low battery.
 
     @patch.dict(os.environ, WNC_HOST="invalid", WNC_ADMIN_TOKEN="ignore-me", NUT_PASSWORD="ignore-me")
     def test_monitor(self):
-        with simulation(record=True) as (nut, directory, port):
+        with simulation(record=True) as (nut, directory, port, _):
             token = api(port, "login", body={})["token"]
 
             def wait_for(ready):

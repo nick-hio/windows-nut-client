@@ -62,6 +62,7 @@ jobs:
           }
       - run: cargo build --locked --features test-recorder
       - run: python dev/test_simulate.py
+        timeout-minutes: 3
       - name: Exercise the local monitor with shutdown replaced by a recorder
         run: ./tests/integration.ps1 ./target/debug/wnc.exe
       - name: Check the update restart and rollback helper

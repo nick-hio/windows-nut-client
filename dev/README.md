@@ -35,7 +35,7 @@ The dashboard starts in **Dry run**. Use `--record` or turn off **Dry run** in t
 
 ## Script a run
 
-Keep stdin open for the duration of the run. Send one command per line and allow time for polling between changes. An invalid command in a script exits with an error. Use `quit` or close stdin for cleanup. Force-killing the launcher on Windows can leave the recorder running.
+Keep stdin open for the duration of the run. Send one command per line and allow time for polling between changes. An invalid command or unexpected recorder exit fails the script. Use `quit` or close stdin for cleanup. Force-killing the launcher can leave the recorder and its temporary folder behind.
 
 For example, in PowerShell:
 
