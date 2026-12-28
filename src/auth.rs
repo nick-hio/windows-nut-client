@@ -12,6 +12,7 @@ use std::{
     collections::VecDeque,
     fs,
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -47,6 +48,8 @@ pub struct Auth {
     pinned: bool,
     sessions: VecDeque<(String, Instant)>,
     next: Option<Instant>,
+    // Each hash takes 19 MB, and a busy PC can need longer than `next` allows.
+    hashing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Auth {
@@ -195,7 +198,8 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         ));
     }
     let password = input.password.ok_or_else(invalid)?;
-    if server.auth.next.is_some_and(|t| t > Instant::now()) {
+    let hashing = server.auth.hashing.clone().try_lock_owned();
+    if hashing.is_err() || server.auth.next.is_some_and(|t| t > Instant::now()) {
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
             "Wait a moment before trying again.".into(),
@@ -224,6 +228,8 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
     drop(server);
     let expected = old.clone();
     let result = tokio::task::spawn_blocking(move || {
+        // Held here because a client that disconnects does not stop the hash.
+        let _hashing = hashing;
         if changing {
             return hash_password(&password).map(Some).map_err(failure);
         }
@@ -295,4 +301,68 @@ pub async fn logout(State(app): State<Shared>, headers: axum::http::HeaderMap) -
         .sessions
         .retain(|(token, _)| value != format!("Bearer {token}"));
     Ok(Json(json!({})))
+}
+
+#[test]
+fn a_login_must_wait_for_the_previous_hash_even_after_its_client_left() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(check_cancelled_login());
+}
+
+#[cfg(test)]
+async fn check_cancelled_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let raw = include_str!("../config.example.yaml").to_owned();
+    let secrets = Arc::new(config::Secrets::test());
+    let app: Shared = Arc::new(tokio::sync::Mutex::new(crate::Server {
+        config: Arc::new(config::parse(&raw, &secrets).unwrap()),
+        live: Default::default(),
+        worker: tokio::spawn(async {}),
+        archive: None,
+        auth: Auth {
+            hash: Some(hash_password("correct password").unwrap()),
+            ..Auth::default()
+        },
+        updates: crate::updates::State::new(tokio::sync::watch::channel(false).0, &path),
+        hooks: Default::default(),
+        path,
+        secrets,
+        raw,
+    }));
+    let attempt = || {
+        let password = Some("correct password".into());
+        login(
+            State(app.clone()),
+            Json(Login {
+                password,
+                code: None,
+            }),
+        )
+    };
+    // Hold the only blocking worker until the cancelled login has queued its
+    // hash. This makes the test independent of how fast the hash completes.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let blocker = tokio::task::spawn_blocking(move || held.recv());
+    tokio::select! {
+        biased;
+        _ = attempt() => panic!("Hash finished before the worker was released"),
+        _ = std::future::ready(()) => {}
+    }
+    app.lock().await.auth.next = None;
+    let rejected = tokio::time::timeout(Duration::from_secs(5), attempt())
+        .await
+        .expect("Overlapping login queued a second hash");
+    assert_eq!(rejected.unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
+    release.send(()).unwrap();
+    blocker.await.unwrap().unwrap();
+    let hashing = app.lock().await.auth.hashing.clone();
+    drop(hashing.lock().await);
+    assert!(attempt().await.is_ok());
+    // A finished login must not delay the next one.
+    assert!(attempt().await.is_ok());
 }
