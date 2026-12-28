@@ -771,13 +771,12 @@ impl Drop for Observer {
 }
 
 pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live: Arc<Mutex<Live>>) {
-    let hooks = live.lock().unwrap().hooks.clone();
     let monitor = drive(
         &config,
         &dir,
         &live,
         || read(&config.nut, &secrets),
-        |level| execute(&config, &dir, &live, &hooks, level),
+        |level| execute(&config, &dir, &live, level),
     );
     if config.nut.secondary && !config.shutdown.dry_run {
         let (release, released) = tokio::sync::watch::channel(false);
@@ -791,14 +790,8 @@ pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live:
     }
 }
 
-async fn execute(
-    config: &Config,
-    dir: &Path,
-    live: &Mutex<Live>,
-    hooks: &Hooks,
-    level: Urgency,
-) -> CommandResult {
-    hooks.fire(dir, Event::Shutdown);
+async fn execute(config: &Config, dir: &Path, live: &Mutex<Live>, level: Urgency) -> CommandResult {
+    live.lock().unwrap().hooks.fire(dir, Event::Shutdown);
     if level == Urgency::Suspend {
         suspend_pc(config.shutdown.action, dir).await
     } else {

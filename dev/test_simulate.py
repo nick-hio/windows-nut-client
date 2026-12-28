@@ -23,6 +23,55 @@ class SimulationTest(unittest.TestCase):
                 (directory / "wnc.exe").touch()
         self.assertFalse(directory.exists())
 
+    def test_hooks_editor(self):
+        with simulation() as (nut, directory, port, process):
+            token = api(port, "login", body={})["token"]
+
+            def unlock():
+                return subprocess.check_output([process.args[0], "--record-shutdown", "--edit-hooks"],
+                                               text=True, cwd=directory).strip()
+
+            with self.assertRaisesRegex(RuntimeError, "403"):
+                api(port, "hooks", token, {"code": "invalid"})
+            code = unlock()
+            with self.assertRaises(PermissionError):
+                api(port, "hooks", body={"code": code})
+            doc = api(port, "hooks", token, {"code": code})
+            self.assertEqual(doc["entries"], [])
+            marker = directory / "event.txt"
+            entry = dict(event="on_battery", program=sys.executable, after_seconds=0,
+                         args=["-c", "from pathlib import Path; Path('event.txt').touch()"])
+            draft = dict(code=code, revision=doc["revision"], entries=[entry])
+            preview = api(port, "hooks", token, draft)
+            path = directory / "hooks.yaml"
+            self.assertFalse(path.exists())
+            with self.assertRaisesRegex(RuntimeError, "422"):
+                api(port, "hooks", token, dict(draft, save=True, entries=[dict(entry, program="relative")]))
+            bad = dict(entry, event="before_shutdown", after_seconds=1)
+            with self.assertRaisesRegex(RuntimeError, "422"):
+                api(port, "hooks", token, dict(draft, entries=[bad], save=True))
+            self.assertFalse(path.exists())
+            saved = api(port, "hooks", token, dict(draft, save=True))
+            self.assertEqual(saved["yaml"], preview["yaml"])
+            self.assertEqual(path.read_text(), saved["yaml"])
+            with self.assertRaisesRegex(RuntimeError, "403"):
+                api(port, "hooks", token, {"code": code})
+            nut.change(["battery"])
+            deadline = time.monotonic() + 10
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            self.assertTrue(marker.exists())
+            code = unlock()
+            with self.assertRaisesRegex(RuntimeError, "409"):
+                api(port, "hooks", token, dict(draft, code=code, save=True))
+            with self.assertRaisesRegex(RuntimeError, "409"):
+                api(port, "hooks", token, dict(draft, code=code))
+            empty = api(port, "hooks", token, dict(code=code, revision=saved["revision"], entries=[]))
+            self.assertEqual(empty["entries"], [])
+            raw = "# No hooks\n[]\n"
+            api(port, "hooks", token, dict(code=code, revision=saved["revision"], save=True, yaml=raw))
+            self.assertEqual(path.read_text(), raw)
+
     def test_cli_sessions(self):
         command = [*CLI, "--state", "low"]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as cli:

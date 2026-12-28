@@ -2,7 +2,7 @@
 //! Never interpolate NUT data into a command line.
 use crate::nut::Power;
 use anyhow::{Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -15,7 +15,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Event {
     Online,
@@ -41,7 +41,7 @@ impl From<Power> for Event {
         }
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Hook {
     event: Event,
@@ -70,17 +70,7 @@ impl Default for Hooks {
 impl Hooks {
     pub fn load(dir: &Path) -> Result<Self> {
         let path = dir.join("hooks.yaml");
-        if !path.try_exists()? {
-            return Ok(Self::default());
-        }
-        let hooks: Vec<Hook> = serde_saphyr::from_str(&crate::config::read(&path)?)?;
-        ensure!(
-            hooks.len() <= MAX_JOBS
-                && hooks.iter().all(|h| h.program.is_absolute()
-                    && h.after_seconds <= 3600
-                    && (h.event != Event::BeforeShutdown || h.after_seconds == 0)),
-            "Invalid hook path, count or delay"
-        );
+        let hooks = parse(&read(&path)?)?;
         Ok(Self {
             entries: Arc::new(hooks),
             ..Self::default()
@@ -137,6 +127,131 @@ impl Hooks {
         }
         jobs
     }
+}
+
+fn read(path: &Path) -> Result<String> {
+    if !path.try_exists()? {
+        return Ok("[]\n".to_owned());
+    }
+    crate::config::read(path)
+}
+
+fn parse(raw: &str) -> Result<Vec<Hook>> {
+    let entries: Vec<Hook> = serde_saphyr::from_str(raw)?;
+    ensure!(entries.len() <= MAX_JOBS, "Use at most 64 hooks");
+    for (i, h) in entries.iter().enumerate() {
+        ensure!(
+            h.program.is_absolute()
+                && !h.program.as_os_str().as_encoded_bytes().contains(&0)
+                && !h.args.iter().any(|arg| arg.contains('\0')),
+            "Hook {} needs an absolute program path and arguments without NUL characters",
+            i + 1
+        );
+        ensure!(
+            h.after_seconds <= 3600 && (h.event != Event::BeforeShutdown || h.after_seconds == 0),
+            "Use a delay of 0–3600 seconds, or 0 for before_shutdown"
+        );
+    }
+    Ok(entries)
+}
+
+// A dashboard session alone must never grant the ability to run programs
+// as the monitor account (potentially SYSTEM). Require proof of write access
+// to the private configuration directory for both read and write.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    code: String,
+    revision: Option<String>,
+    yaml: Option<String>,
+    entries: Option<Vec<Hook>>,
+    #[serde(default)]
+    save: bool,
+}
+
+pub async fn edit(
+    axum::extract::State(app): axum::extract::State<crate::Shared>,
+    headers: axum::http::HeaderMap,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    axum::Json(edit): axum::Json<Edit>,
+) -> crate::Reply {
+    use axum::http::StatusCode;
+    let mut server = app.lock().await;
+    server.authorize(&headers)?;
+    if !peer.ip().is_loopback() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Open the dashboard on the monitor machine using localhost.".into(),
+        ));
+    }
+    let permit = server.path.with_added_extension("hooks-key");
+    if !crate::auth::valid_code(&permit, &edit.code) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Run wnc.exe --edit-hooks and enter a valid code.".into(),
+        ));
+    }
+    let path = server.path.with_file_name("hooks.yaml");
+    let io = |_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot access hooks.yaml".to_owned(),
+        )
+    };
+    let current = read(&path).map_err(io)?;
+    let mut revision = crate::config::digest(&current);
+    let invalid = |e: anyhow::Error| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string());
+    let editing = edit.entries.is_some() || edit.yaml.is_some();
+    // A form/YAML conversion must not silently adopt a newer disk revision.
+    if (editing || edit.save) && edit.revision.as_ref() != Some(&revision) {
+        return Err((
+            StatusCode::CONFLICT,
+            "Hooks changed. Reopen the editor.".into(),
+        ));
+    }
+    let raw = match (edit.yaml, edit.entries) {
+        (Some(raw), None) => crate::config::normalize(&raw),
+        (None, Some(entries)) => {
+            serde_saphyr::to_string(&entries).map_err(|e| invalid(e.into()))?
+        }
+        (None, None) if !edit.save => current,
+        _ => return Err(invalid(anyhow::anyhow!("Supply either entries or YAML"))),
+    };
+    if editing && raw.len() > 65536 {
+        return Err(invalid(anyhow::anyhow!(
+            "Hooks exceed the editor limit of 64 KiB"
+        )));
+    }
+    let entries = match parse(&raw) {
+        Ok(entries) => entries,
+        Err(_) if !editing => {
+            return Ok(axum::Json(serde_json::json!({
+                "revision":revision, "yaml":raw, "entries":null
+            })));
+        }
+        Err(err) => return Err(invalid(err)),
+    };
+    if edit.save {
+        if server.updates.restarting {
+            return Err((StatusCode::CONFLICT, "Restarting for update".into()));
+        }
+        if !crate::auth::valid_code(&permit, &edit.code) || std::fs::remove_file(permit).is_err() {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Run wnc.exe --edit-hooks for a new code.".into(),
+            ));
+        }
+        crate::config::write(&path, &raw).map_err(|_| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot write hooks.yaml. Check permissions and run wnc.exe --edit-hooks for a new code.".into()
+        ))?;
+        revision = crate::config::digest(&raw);
+        server.hooks.entries = Arc::new(entries.clone());
+        server.live.lock().unwrap().hooks = server.hooks.clone();
+    }
+    Ok(axum::Json(serde_json::json!({
+        "revision":revision, "yaml":raw, "entries":entries
+    })))
 }
 
 #[tokio::test]

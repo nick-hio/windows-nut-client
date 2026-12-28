@@ -366,6 +366,7 @@ async function refresh() {
     token = undefined;
     lastStatus = undefined;
     if (modal) $(modal).close();
+    if ($("hooks").open) closeHooks();
     $("passwordDialog").close();
     hideHelp();
     $("dashboard").hidden = true;
@@ -1291,4 +1292,131 @@ $("exportReport").onclick = () => {
   link.download = "wnc-diagnostics.json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+
+// Hook commands require a separate short-lived proof of local file access.
+let hookDoc, hookBusy = false;
+function closeHooks() {
+  hookDoc = undefined;
+  $("hookCode").value = $("hookYaml").value = $("hooksProblem").textContent = "";
+  $("hookList").replaceChildren();
+  $("hooks").close();
+}
+$("openHooks").onclick = () => {
+  if (saving || modal || hookBusy) return;
+  if (!["localhost", "[::1]"].includes(location.hostname) && !/^127(\.\d{1,3}){3}$/.test(location.hostname)) {
+    $("notice").textContent = "Open the dashboard on the monitor machine using localhost to manage hooks.";
+    return;
+  }
+  editorRequest++;
+  $("hookEditor").hidden = true;
+  $("unlockHooks").hidden = false;
+  $("hooksSubmit").textContent = "Open hooks";
+  $("hooks").showModal();
+  $("hookCode").focus();
+};
+$("hooksClose").onclick = $("hooksCancel").onclick = closeHooks;
+$("hooks").oncancel = event => {
+  event.preventDefault();
+  if (!hookBusy) closeHooks();
+};
+
+function hookCount() {
+  const count = $("hookList").children.length;
+  $("noHooks").hidden = count > 0 || !$("hookYaml").hidden;
+  $("addHook").disabled = count >= 64;
+}
+function addHook(entry) {
+  const row = $("hookTemplate").content.firstElementChild.cloneNode(true);
+  const { event, program, args, delay } = row.elements;
+  event.value = entry.event;
+  program.value = entry.program;
+  args.value = JSON.stringify(entry.args);
+  delay.value = entry.after_seconds;
+  event.onchange = () => {
+    delay.readOnly = event.value === "before_shutdown";
+    if (delay.readOnly) delay.value = 0;
+  };
+  event.onchange();
+  row.querySelector(".removeHook").onclick = () => {
+    row.remove();
+    hookCount();
+  };
+  $("hookList").append(row);
+  hookCount();
+  return row;
+}
+$("addHook").onclick = () => {
+  addHook({ event:"on_battery", program:"", args:[], after_seconds:0 }).elements.event.focus();
+};
+
+const hookKeys = ["event", "program", "args", "after_seconds"];
+function hookDraft() {
+  if (!$("hookYaml").hidden) return { yaml: $("hookYaml").value };
+  const entries = Array.from($("hookList").children, (row, i) => {
+    const { event, program, args, delay } = row.elements;
+    let values;
+    try { values = JSON.parse(args.value || "[]"); } catch {}
+    if (!Array.isArray(values) || values.some(value => typeof value !== "string")) {
+      args.focus();
+      throw Error("Use a JSON array of strings for hook " + (i + 1) + " arguments.");
+    }
+    return { event:event.value, program:program.value, args:values, after_seconds:delay.valueAsNumber };
+  });
+  // Preserve comments and formatting when no registration changed.
+  return JSON.stringify(entries, hookKeys) === JSON.stringify(hookDoc.entries, hookKeys) ? { yaml:hookDoc.yaml } : { entries };
+}
+function showHooks(doc, raw) {
+  hookDoc = doc;
+  $("unlockHooks").hidden = true;
+  $("hookEditor").hidden = false;
+  $("hooksSubmit").textContent = "Save hooks";
+  $("toggleHooks").textContent = raw ? "Show registrations" : "Edit hooks.yaml";
+  $("addHook").hidden = $("hookList").hidden = raw;
+  $("hookYaml").hidden = !raw;
+  $("hookYaml").value = doc.yaml;
+  $("hookList").replaceChildren();
+  if (!raw) doc.entries.forEach(addHook);
+  hookCount();
+}
+
+async function updateHooks(toggle) {
+  if (hookBusy || !$("hooksForm").reportValidity()) return;
+  const current = session;
+  const savingHooks = !!hookDoc && !toggle;
+  const problem = $("hooksProblem");
+  problem.textContent = "";
+  const controls = Array.from($("hooksForm").elements).filter(control => !control.disabled);
+  try {
+    const draft = hookDoc ? hookDraft() : {};
+    hookBusy = true;
+    for (const control of controls) control.disabled = true;
+    const doc = await api("hooks", {
+      code: $("hookCode").value.trim(), revision: hookDoc?.revision, save: savingHooks, ...draft
+    });
+    if (current !== session) return;
+    if (savingHooks) {
+      closeHooks();
+      $("notice").textContent = "Hooks saved";
+    } else {
+      showHooks(doc, !doc.entries || (toggle && $("hookYaml").hidden));
+      if (!doc.entries) problem.textContent = "Correct the invalid hooks.yaml before saving.";
+    }
+  } catch (error) {
+    if (current !== session) return;
+    problem.textContent = error.message;
+    if (error.message.includes("--edit-hooks")) {
+      $("unlockHooks").hidden = false;
+      $("hookCode").value = "";
+    }
+  } finally {
+    for (const control of controls) control.disabled = false;
+    hookBusy = false;
+    hookCount();
+  }
+}
+$("toggleHooks").onclick = () => updateHooks(true);
+$("hooksForm").onsubmit = event => {
+  event.preventDefault();
+  return updateHooks(false);
 };

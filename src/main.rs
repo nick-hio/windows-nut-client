@@ -74,6 +74,9 @@ struct Args {
     /// Print a single-use password recovery code, valid for ten minutes
     #[arg(long)]
     reset_password: bool,
+    /// Print a local hooks editor code valid for ten minutes
+    #[arg(long, conflicts_with_all = ["reset_password", "service", "check"])]
+    edit_hooks: bool,
     /// Run under the Windows Service Control Manager
     #[arg(long)]
     service: bool,
@@ -681,6 +684,7 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
         .route("/api/update", axum::routing::put(updates::request))
         .route("/api/countdown", axum::routing::put(countdown))
         .route("/api/status", get(status))
+        .route("/api/hooks", axum::routing::put(hooks::edit))
         .route("/api/config", get(load).put(save))
         .layer(middleware::from_fn_with_state(host, headers))
         .with_state(server)
@@ -736,7 +740,7 @@ fn main() -> Result<()> {
         return service::start();
     }
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    if !args.check && !args.reset_password && service::installed()? {
+    if !args.check && !args.reset_password && !args.edit_hooks && service::installed()? {
         if !args.no_window && desktop::interactive() {
             desktop::service_installed();
         }
@@ -752,6 +756,9 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
     let dir = path
         .parent()
         .context("Expected a configuration file path")?;
+    if args.edit_hooks {
+        return auth::issue_code(&path.with_added_extension("hooks-key"));
+    }
     if args.reset_password {
         return auth::reset(&path);
     }
@@ -1118,7 +1125,11 @@ async fn listen(
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::dashboard_ready(listener.local_addr()?);
     // Passing the router itself would copy every route for each connection.
-    axum::serve(listener, app.into_make_service()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 

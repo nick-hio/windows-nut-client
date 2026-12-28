@@ -390,6 +390,7 @@
             <div class="row heading">
               <h1>Configuration</h1>
               <div class="row configTools">
+                <button type="button" class="pointer" id="openHooks">Power hooks</button>
                 <button class="pointer" type="button" id="showConfig" aria-expanded="false" aria-controls="savedConfig">
                   <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>Saved configuration
                 </button>
@@ -786,6 +787,67 @@
         </footer>
       </form>
     </dialog>
+    <dialog id="hooks" aria-labelledby="hooksTitle">
+      <form id="hooksForm">
+        <div class="row dialoghead">
+          <h2 id="hooksTitle">Power hooks</h2>
+          <button type="button" class="pointer close" id="hooksClose" aria-label="Close">
+            <svg aria-hidden="true"><use href="/icons.svg#x" /></svg>
+          </button>
+        </div>
+        <p class="hint">Hooks run as the monitor account, including SYSTEM for a service. Power events run even in dry run.</p>
+        <div id="unlockHooks">
+          <p>On the monitor machine, run <code>.\wnc.exe --edit-hooks</code> in the installation folder. Use the same <code>--config</code> path as WNC. For a service, run as administrator.</p>
+          <label>Access code (valid for 10 minutes)
+            <input required type="password" autocomplete="one-time-code" id="hookCode" />
+          </label>
+        </div>
+        <div id="hookEditor" hidden>
+          <div class="row">
+            <button type="button" class="pointer" id="toggleHooks">Edit hooks.yaml</button>
+            <button type="button" class="pointer" id="addHook">Add hook</button>
+          </div>
+          <div id="hookList"></div>
+          <p class="empty" id="noHooks">No hooks registered</p>
+          <textarea spellcheck="false" id="hookYaml" aria-label="hooks.yaml" hidden></textarea>
+        </div>
+        <div id="hooksProblem" role="alert"></div>
+        <footer class="actions">
+          <button type="button" class="pointer" id="hooksCancel">Cancel</button>
+          <button type="submit" class="pointer primary" id="hooksSubmit">Open hooks</button>
+        </footer>
+      </form>
+    </dialog>
+    <template id="hookTemplate">
+      <fieldset>
+        <div class="row">
+          <label>Event
+            <select class="pointer" name="event">
+              <option value="online">Online</option>
+              <option value="on_battery">On battery</option>
+              <option value="low_battery">Low battery</option>
+              <option value="forced_shutdown">Forced shutdown</option>
+              <option value="calibrating">Calibrating</option>
+              <option value="unknown">Unknown</option>
+              <option value="pending">Countdown started</option>
+              <option value="before_shutdown">Before shutdown</option>
+              <option value="shutdown">Shutdown requested</option>
+              <option value="after_shutdown">Shutdown accepted</option>
+            </select>
+          </label>
+          <label>Delay (seconds)
+            <input type="number" name="delay" min="0" max="3600" required />
+          </label>
+        </div>
+        <label>Program
+          <input name="program" required spellcheck="false" placeholder="C:\Tools\notify.exe" />
+        </label>
+        <label>Arguments (JSON array)
+          <input name="args" spellcheck="false" placeholder='["--message", "Power lost"]' />
+        </label>
+        <button type="button" class="pointer removeHook">Remove hook</button>
+      </fieldset>
+    </template>
     <div id="help" popover="manual" role="tooltip"></div>
   </body>
 </html>

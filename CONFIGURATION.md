@@ -116,7 +116,11 @@ If the server or switch may shut down before the PC, consider `contact_loss_seco
 
 ## Power event commands
 
-Create `hooks.yaml` beside the configuration. Protect it and the scripts with the same file permissions as the executable. Run `.\wnc.exe --check` before restarting to apply changes. Invalid hooks are logged and skipped at startup. The dashboard cannot edit commands. A service runs them as SYSTEM.
+Open **Configuration → Power hooks** on the monitor machine using the loopback dashboard. In the installation directory, run `.\wnc.exe --edit-hooks`. Use the monitor’s `--config` path if set. Run as administrator for the service. Paste the code within ten minutes. It authorizes access to hook commands until you save or the code expires. A new code replaces the previous one.
+
+Choose **Add hook** to set the event, full program path, arguments and delay. Give arguments as a JSON array of strings. **Edit hooks.yaml** opens the current draft. Form edits replace YAML comments. **Save hooks** applies the file to future events immediately. Jobs already started can finish.
+
+You can also edit `hooks.yaml` beside the configuration. Protect it and the scripts with the same file permissions as the executable. Run `.\wnc.exe --check` before restarting to apply external edits. Invalid hooks are logged and skipped at startup. A service runs them as SYSTEM.
 
 ```yaml
 - event: on_battery

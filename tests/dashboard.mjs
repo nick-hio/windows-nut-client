@@ -45,7 +45,7 @@ function dashboard(passwordless = false) {
   let poll, tick, now = 0;
   const replies = [], writes = [], reads = [], document = {};
   const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
-    window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
+    location: {hostname: "localhost"}, window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
     document: Object.assign(document, {
       querySelectorAll() { return [info]; },
       querySelector() { return this.hovered; },
@@ -1140,4 +1140,32 @@ test("help returns to the hovered control on blur and closes on disconnect", asy
   assert.equal(app.ui.help.textContent, "Other help");
   await app.poll();
   assert.equal(app.ui.help.open, false);
+});
+
+test("hook YAML keeps its revision and pending writes cannot be dismissed", async () => {
+  const app = dashboard();
+  await app.login();
+  const {ui, replies, writes} = app;
+  replies.push(config);
+  await ui.settings.onclick();
+  ui.openHooks.onclick();
+  ui.hookCode.value = "local";
+  const doc = {revision:"r1", yaml:"# preserved\n[]", entries:[]};
+  replies.push(doc, doc);
+  await ui.hooksForm.onsubmit(submit);
+  await ui.toggleHooks.onclick();
+  assert.equal(ui.hookYaml.value, doc.yaml);
+  ui.hookYaml.value = "[]";
+  let resolve;
+  replies.push(new Promise(done => { resolve = done; }));
+  const pending = ui.hooksForm.onsubmit(submit);
+  ui.hooks.oncancel(submit);
+  assert.equal(ui.hooks.open, true);
+  assert.equal(ui.hooksClose.disabled, true);
+  assert.deepEqual(writes.at(-1), {code:"local", revision:"r1", save:true, yaml:"[]"});
+  resolve(doc);
+  await pending;
+  assert.equal(ui.hooks.open, false);
+  assert.equal(ui.hookCode.value, "");
+  assert.equal(ui.hookYaml.value, "");
 });
