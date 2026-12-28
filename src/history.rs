@@ -1,5 +1,5 @@
 //! Bounded overview cache and asynchronous SQLite archive. Never used for shutdown decisions.
-use crate::config::Config;
+use crate::config::{Config, Nut};
 use crate::nut::{Power, Sample};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,8 @@ pub struct Point {
     load: Option<f64>,
     gap: bool,
     update: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    monitor_only: bool,
 }
 
 #[derive(Default)]
@@ -32,6 +34,7 @@ pub struct History {
     points: VecDeque<Point>,
     latest: Option<Point>,
     archive: Option<Archive>,
+    monitor_only: bool,
     sequence: u64,
     run: Run,
 }
@@ -56,6 +59,20 @@ pub struct Changes {
 }
 
 impl History {
+    pub fn for_monitor(archive: Option<&Archive>, nut: &Nut) -> Self {
+        // Share the writer and retention policy. Only the PC needs a cached
+        // overview, even when storage is unavailable.
+        Self {
+            archive: archive.map(|a| Archive {
+                source: nut.source(),
+                prior: Arc::new(OnceLock::from(Vec::new())),
+                ..a.clone()
+            }),
+            monitor_only: true,
+            ..Default::default()
+        }
+    }
+
     // Enqueue under the poller's lock but wait for the writer only after
     // releasing it. The sequence catches polls racing the acknowledgement.
     pub fn checkpoint(&self) -> anyhow::Result<(u64, mpsc::Receiver<bool>)> {
@@ -104,11 +121,16 @@ impl History {
             load: sample.load_percent,
             gap,
             update: None,
+            monitor_only: self.monitor_only,
         };
         if let Some(archive) = &mut self.archive {
             archive.send(point);
         }
-        self.push(point);
+        if point.monitor_only {
+            self.latest = Some(point);
+        } else {
+            self.push(point);
+        }
     }
     fn push(&mut self, point: Point) {
         let Point { at, gap, .. } = point;
@@ -282,6 +304,7 @@ fn dashboards_extend_their_history_to_exactly_the_current_snapshot() {
         load: None,
         gap: false,
         update: None,
+        monitor_only: false,
     };
     let online = |at| point(at, Power::Online);
     let start = 10 * DAY;
@@ -412,13 +435,48 @@ type Backlog = VecDeque<(String, Write)>;
 // outages keep the first post-update reading and the most recent readings.
 fn trim_backlog(queue: &mut Backlog, missing: &mut std::collections::HashSet<String>) {
     if queue.len() > BACKLOG {
-        let (source, _) = queue.remove(1).unwrap();
-        if let Some((_, next)) = queue.iter_mut().skip(1).find(|(name, _)| *name == source) {
+        // Keep the earliest PC reading, even if a monitor reported first.
+        let index = usize::from(!queue[0].1.point.monitor_only);
+        let (source, _) = queue.remove(index).unwrap();
+        if let Some((_, next)) = queue
+            .iter_mut()
+            .skip(index)
+            .find(|(name, _)| *name == source)
+        {
             next.point.gap = true;
         } else {
             missing.insert(source);
         }
     }
+}
+
+#[test]
+fn backlog_preserves_the_first_pc_reading_and_marks_each_dropped_source() {
+    let mut queue = Backlog::new();
+    let mut missing = std::collections::HashSet::new();
+    for at in 0..BACKLOG + 3 {
+        let monitor_only = at % 2 == 0;
+        let source = if monitor_only { "rack" } else { "pc" };
+        let point = Point {
+            at: at as i64,
+            power: Power::Online,
+            battery: None,
+            load: None,
+            gap: false,
+            update: None,
+            monitor_only,
+        };
+        queue.push_back((source.to_owned(), Write { point, prior: None }));
+        trim_backlog(&mut queue, &mut missing);
+    }
+    assert_eq!(queue.len(), BACKLOG);
+    assert_eq!(queue[0].1.point.at, 1);
+    assert!(!queue[0].1.point.gap);
+    assert_eq!(queue[1].1.point.at, 4);
+    assert!(queue[1].1.point.gap);
+    assert_eq!(queue[2].1.point.at, 5);
+    assert!(queue[2].1.point.gap);
+    assert!(!queue[3].1.point.gap);
 }
 
 fn persisted(db: &Connection, source: &str, expected: &Point) -> bool {
@@ -444,12 +502,8 @@ pub struct Archive {
     recovered: Arc<OnceLock<(String, Point)>>,
 }
 
-fn source(config: &Config) -> String {
-    let n = &config.nut;
-    format!("{} @ {}:{}", n.ups, n.host, n.port)
-}
 pub fn same_source(a: &Config, b: &Config) -> bool {
-    source(a) == source(b)
+    a.nut.source() == b.nut.source()
 }
 
 // Retry from the writer thread so filesystem contention cannot block UPS
@@ -467,7 +521,9 @@ fn recover_update(
     let start: i64 = raw.trim().parse()?;
     let (source, data): (String, String) = db.query_row(
         // The final outgoing reading can share the marker's millisecond.
-        "SELECT source,point FROM samples WHERE at>?1 ORDER BY at,source LIMIT 1",
+        // Only the PC poller participates in the update checkpoint.
+        "SELECT source,point FROM samples WHERE at>?1
+         AND json_extract(point,'$.monitor_only') IS NOT 1 ORDER BY at,source LIMIT 1",
         [start],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -605,7 +661,7 @@ impl Archive {
                                 ])
                             })
                             .is_ok();
-                        if saved && pending_marker {
+                        if saved && pending_marker && !point.monitor_only {
                             match recover_update(db, &marker, &published) {
                                 Ok(()) => pending_marker = false,
                                 Err(e) if !reported_marker => {
@@ -651,7 +707,7 @@ impl Archive {
         Ok(Self {
             path,
             writer,
-            source: source(config),
+            source: config.nut.source(),
             days,
             healthy,
             dropped: false,
@@ -685,8 +741,8 @@ impl Archive {
         }
     }
     pub fn configure(&mut self, config: &Config) {
-        if self.source != source(config) {
-            self.source = source(config);
+        if self.source != config.nut.source() {
+            self.source = config.nut.source();
             self.prior = Arc::default();
         }
         if self.days.swap(config.history_days, Ordering::Relaxed) != config.history_days {
@@ -738,7 +794,8 @@ impl Archive {
         let name = request.source.unwrap_or_else(|| self.source.clone());
         let now = chrono::Utc::now().timestamp_millis();
         let end = request.end.unwrap_or(now).clamp(0, now);
-        let start = end - DAY / 4;
+        let span = i64::from(request.timeline.unwrap_or(360).clamp(1, 1440)) * 60_000;
+        let start = end - span;
         let older: Option<i64> = db.query_row(
             "SELECT max(at) FROM samples WHERE source=?1 AND at<?2",
             params![name, start],
@@ -760,18 +817,65 @@ impl Archive {
             history: Vec<Point>,
         }
         let mut history = Vec::new();
-        query(&db, &name, start, end, |point| history.push(point))?;
+        query(&db, &name, start, end, |point| {
+            if request.timeline.is_some() {
+                push_transition(&mut history, point);
+            } else {
+                history.push(point);
+            }
+        })?;
         Ok(serde_json::to_string(&Response {
             start,
             end,
             older,
-            newer: newer.map(|at| (at + DAY / 4).min(now)),
+            newer: newer.map(|at| at.saturating_add(span).min(now)),
             source: name,
             sources,
             history,
         })?)
     }
 }
+// Preserve the first and last samples of each uninterrupted power state.
+// The last sample bounds the observed span when polling stops or a gap follows.
+fn push_transition(history: &mut Vec<Point>, point: Point) {
+    if let [.., previous, last] = history.as_slice()
+        && !point.gap
+        && !last.gap
+        && previous.power == last.power
+        && last.power == point.power
+    {
+        history.pop();
+    }
+    history.push(point);
+}
+
+#[test]
+fn timeline_keeps_both_sides_of_gaps_and_changes() {
+    let mut history = Vec::new();
+    for at in 1..=10 {
+        push_transition(
+            &mut history,
+            Point {
+                at,
+                power: if at < 7 {
+                    Power::Online
+                } else {
+                    Power::OnBattery
+                },
+                battery: None,
+                load: None,
+                gap: at == 4,
+                update: None,
+                monitor_only: false,
+            },
+        );
+    }
+    assert_eq!(
+        history.iter().map(|p| p.at).collect::<Vec<_>>(),
+        [1, 3, 4, 6, 7, 10]
+    );
+}
+
 fn recent(db: &Connection, name: &str, end: i64) -> anyhow::Result<History> {
     let mut history = History::default();
     query(db, name, end - DAY, end, |point| history.push(point))?;
@@ -786,14 +890,23 @@ fn query(
     mut each: impl FnMut(Point),
 ) -> anyhow::Result<()> {
     // One preceding sample distinguishes a continuing outage from a new event.
-    let mut stmt=db.prepare("SELECT point FROM samples WHERE source=?1 AND at BETWEEN COALESCE((SELECT max(at) FROM samples WHERE source=?1 AND at<?2),?2) AND ?3 ORDER BY at")?;
+    let mut stmt=db.prepare("SELECT point,at FROM samples WHERE source=?1 AND at BETWEEN COALESCE((SELECT max(at) FROM samples WHERE source=?1 AND at<?2),?2) AND ?3 ORDER BY at")?;
     let mut rows = stmt.query(params![name, start, end])?;
+    let mut gap = false;
     while let Some(row) = rows.next()? {
         let json = row.get_ref(0)?.as_str()?;
-        if let Ok(point) = serde_json::from_str(json) {
+        if let Ok(mut point) = serde_json::from_str::<Point>(json)
+            && point.at == row.get::<_, i64>(1)?
+        {
+            point.gap |= gap;
             each(point);
-        } else if let Some(path) = db.path().and_then(|s| Path::new(s).parent()) {
-            crate::log::record(path, "Skipping malformed history row");
+            gap = false;
+        } else {
+            // Do not draw a continuous power state through a corrupt sample.
+            gap = true;
+            if let Some(path) = db.path().and_then(|s| Path::new(s).parent()) {
+                crate::log::record(path, "Skipping malformed history row");
+            }
         }
     }
     Ok(())
@@ -803,6 +916,8 @@ fn query(
 pub struct Page {
     pub end: Option<i64>,
     pub source: Option<String>,
+    // A timeline needs power transitions only, for the requested number of minutes.
+    pub timeline: Option<u16>,
 }
 
 // Wait for the FIFO writer to process earlier jobs, including pruning and
@@ -844,6 +959,9 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     };
     history.record(now - 2 * DAY, &sample, 5);
     history.record(now - 3000, &sample, 5);
+    let mut rack = config.nut.clone();
+    rack.ups = "rack".into();
+    History::for_monitor(Some(&archive), &rack).record(now - 1000, &sample, 5);
     assert!(!history.recorded_after(now - 3000));
     history.record(now, &sample, 5);
     assert!(history.recorded_after(now - 3000));
@@ -856,15 +974,26 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
         assert_eq!(n, expected);
         assert!(!marker.exists());
     };
-    count(3);
+    count(4);
     let page = archive
         .page(Page {
             end: None,
+            timeline: None,
             source: None,
         })
         .unwrap();
     let page: serde_json::Value = serde_json::from_str(&page).unwrap();
     assert_eq!(page["older"], now - 2 * DAY);
+    let rack_page = archive
+        .page(Page {
+            end: None,
+            timeline: None,
+            source: Some(rack.source()),
+        })
+        .unwrap();
+    let rack_page: serde_json::Value = serde_json::from_str(&rack_page).unwrap();
+    assert_eq!(rack_page["history"][0]["at"], now - 1000);
+    assert!(rack_page["history"][0]["update"].is_null());
     assert_eq!(
         archive.recent().unwrap().snapshot().last().unwrap().update,
         Some(now - 3000)
@@ -873,7 +1002,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     assert!(!same_source(&original, &config));
     config.history_days = 1;
     archive.configure(&config);
-    count(2);
+    count(3);
     assert!(archive.recent().unwrap().snapshot().is_empty());
 }
 
@@ -910,6 +1039,7 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
     let page = |source: &str| -> serde_json::Value {
         let request = Page {
             end: Some(10),
+            timeline: None,
             source: Some(source.into()),
         };
         serde_json::from_str(&archive.page(request).unwrap()).unwrap()
@@ -920,6 +1050,21 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
     assert_eq!(empty["history"], serde_json::json!([]));
     assert_eq!(empty["source"], "\"quoted\"");
     assert_eq!(empty["sources"], serde_json::json!([archive.source]));
+
+    db.execute(
+        "INSERT INTO samples VALUES (?1,4,?2)",
+        params![archive.source, r#"{"at":4,"power":"online","gap":false}"#],
+    )
+    .unwrap();
+    let request = Page {
+        end: Some(10),
+        timeline: Some(15),
+        source: None,
+    };
+    let timeline: serde_json::Value =
+        serde_json::from_str(&archive.page(request).unwrap()).unwrap();
+    assert_eq!(timeline["start"], 10 - 15 * 60_000);
+    assert_eq!(timeline["history"][1]["gap"], true);
 }
 
 #[test]

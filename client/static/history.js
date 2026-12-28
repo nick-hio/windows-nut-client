@@ -135,14 +135,15 @@ function renderHistory(data) {
   draw("events", eventRows(events.slice(0, 100), daily.events.length, multipleDays));
 }
 
-function eventRows(events, count, multipleDays) {
+function eventRows(events, count, multipleDays, names = []) {
+  const escaped = names.map(name => name.replaceAll("&", "&amp;").replaceAll("<", "&lt;"));
   const day = formatter({ dateStyle: "medium" }).format;
   const clock = formatter(clockOptions).format;
   const icon = (name) => `<svg aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`;
   return events.map((e, index) => {
         const name = e.restored ? "Power restored" : labels[e.power];
         return `<div class="entry"><span class="square ${e.power === "online" ? "" : "alert"}">${icon(e.power === "online" ? "plug-zap" : "battery-medium")}</span>
-      <div><span class="ordinal">#${count-index}</span><b>${name}</b><time>${multipleDays ? day(e.at) + " · " : ""}${clock(e.at)}</time></div>
+      <div><span class="ordinal">${escaped[e.device] ?? "#" + (count-index)}</span><b>${name}</b><time>${multipleDays ? day(e.at) + " · " : ""}${clock(e.at)}</time></div>
       <span class="change">${icon("battery-full")}${e.battery == null ? "—" : e.battery + "%"}</span></div>`;
       })
       .join("") || '<p class="empty">No power events in this range</p>';
@@ -166,47 +167,210 @@ function endOfDay(date, format) {
   return low;
 }
 
+// Each segment needs two observed boundaries. Never colour downtime,
+// the unobserved start of a window, or time after the last sample.
+function powerSegments(history, start) {
+  const segments = [];
+  let previous;
+  for (const point of history) {
+    if (previous && !point.gap && point.at > start) {
+      const last = segments.at(-1);
+      if (last && last.end === previous.at && last.power === previous.power) {
+        last.end = point.at;
+      } else {
+        segments.push({ start: Math.max(previous.at, start), end: point.at, power: previous.power });
+      }
+    }
+    previous = point;
+  }
+  return segments;
+}
+
+function timelineBar(data, time) {
+  const { history, start, end } = data;
+  const scale = 100 / (end - start);
+  const segments = powerSegments(history, start);
+  // A flapping UPS can alternate at every poll. Bound the SVG node count
+  // without filling gaps or hiding a brief change inside a longer state.
+  if (segments.length > 1500) {
+    const paths = new Map();
+    for (const segment of segments) {
+      const from = ((segment.start - start) * scale).toFixed(5);
+      const to = ((segment.end - start) * scale).toFixed(5);
+      const path = (paths.get(segment.power) ?? "") + `M${from} 0H${to}V1H${from}Z`;
+      paths.set(segment.power, path);
+    }
+    return '<svg viewBox="0 0 100 1" preserveAspectRatio="none">' +
+      Array.from(paths, ([power, path]) =>
+        `<g class="band-${power}"><title>${labels[power]}</title><path d="${path}"/></g>`).join("") + "</svg>";
+  }
+  const bars = segments.map(segment => {
+    const left = (segment.start - start) * scale;
+    const width = (segment.end - segment.start) * scale;
+    const seconds = Math.round((segment.end - segment.start) / 1000);
+    const duration = seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min";
+    const title = labels[segment.power] + " · " + time(segment.start) + " – " + time(segment.end);
+    const text = segment.power === "online" || width < 12 ? "" :
+      `<text x="${left + width / 2}%" y="21" text-anchor="middle">${duration}</text>`;
+    return `<g class="band-${segment.power}"><title>${title}</title>
+      <rect x="${left}%" width="${width}%" height="34"/>
+      <rect x="${left}%" width="${width}%" y="30" height="4"/>${text}</g>`;
+  }).join("");
+  return bars ? `<svg>${bars}</svg>` : "No interval recorded";
+}
+
+function refreshTimelineStatus(data) {
+  if ($("timeline").hidden) return;
+  const devices = [data, ...(data.additional ?? [])];
+  for (const row of $("lanes").children) {
+    const device = devices.find(nut => sourceName(nut) === row.source);
+    if (device) showPower(row.status, device);
+    else {
+      row.status.textContent = "Not monitored";
+      row.status.className = "";
+    }
+    row.pcLabel.hidden = device !== data;
+  }
+}
+
+function renderTimeline(pages, names, end) {
+  const {start} = pages[0];
+  const time = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).format;
+  $("ticks").innerHTML = Array.from({length: 7}, (_, i) =>
+    `<span>${time(start + (end - start) * i / 6)}</span>`).join("");
+  const rows = pages.map((data, index) => {
+    const row = document.createElement("div");
+    row.className = "timelineRow";
+    row.source = data.source;
+    const button = document.createElement("button");
+    button.className = "pointer";
+    button.textContent = names[index];
+    button.title = data.source;
+    button.onclick = () => loadArchive(end, data.source);
+    row.pcLabel = document.createElement("span");
+    row.pcLabel.textContent = "This PC";
+    button.append(row.pcLabel);
+    const bar = document.createElement("div");
+    bar.className = "timelineBar";
+    bar.innerHTML = timelineBar(data, time);
+    row.status = document.createElement("span");
+    row.append(button, bar, row.status);
+    return row;
+  });
+  $("lanes").replaceChildren();
+  $("lanes").append(...rows);
+  refreshTimelineStatus(lastStatus);
+}
+
+function archiveEvents(events, names) {
+  const device = $("eventDevice"), type = $("eventType");
+  device.hidden = !names.length;
+  device.replaceChildren();
+  device.add(new Option("All devices", ""));
+  names.forEach((name, index) => device.add(new Option(name, String(index))));
+  device.value = "";
+  type.replaceChildren();
+  type.add(new Option("All events", ""));
+  const eventName = e => e.restored ? "Power restored" : labels[e.power];
+  for (const label of new Set(events.map(eventName))) type.add(new Option(label, label));
+  type.value = "";
+  function filter() {
+    const matches = events.filter(e =>
+      (!device.value || String(e.device) === device.value) && (!type.value || eventName(e) === type.value));
+    $("eventCount").textContent = matches.length + " in this range";
+    let limit = 100;
+    function showEvents() {
+      $("archiveEvents").innerHTML = eventRows(matches.slice(0, limit), matches.length, true, names);
+      $("moreEvents").hidden = limit >= matches.length;
+    }
+    $("moreEvents").onclick = () => { limit += 100; showEvents(); };
+    showEvents();
+  }
+  device.onchange = type.onchange = filter;
+  filter();
+}
+
 let archiveRequest = 0;
-async function loadArchive(end, source) {
+async function loadArchive(end, source, range = 60) {
   const current = session, request = ++archiveRequest;
-  let query = end == null ? "" : "end=" + end;
-  if (source) query += (query ? "&" : "") + "source=" + encodeURIComponent(source);
   const active = () => current === session && request === archiveRequest && page === "archive";
+  const devices = [lastStatus, ...(lastStatus.additional ?? [])];
+  const all = !source && devices.length > 1;
+  $("manageDevices").onclick = () => openView("configuration");
+  $("archive").setAttribute("aria-busy", "true");
   try {
-    const data = await api("history" + (query ? "?" + query : ""));
+    const fetchPage = (until, name) => {
+      const query = [];
+      if (until != null) query.push("end=" + until);
+      if (name) query.push("source=" + encodeURIComponent(name));
+      if (all) query.push("timeline=" + range);
+      return api("history" + (query.length ? "?" + query.join("&") : ""));
+    };
+    // Anchor each UPS to the exact same server timestamp. Limit concurrent
+    // archive readers even when all sixteen devices are configured.
+    const data = await fetchPage(end, all ? sourceName(devices[0]) : source);
     if (!active()) return;
+    const pages = [data];
+    if (all) {
+      for (let i = 1; i < devices.length; i += 2) {
+        pages.push(...await Promise.all(devices.slice(i, i + 2).map(nut => fetchPage(data.end, sourceName(nut)))));
+        if (!active()) return;
+      }
+    }
     $("notice").textContent = "";
     const filter = $("sourceFilter");
     filter.replaceChildren();
-    for (const name of new Set([data.source, ...data.sources])) filter.add(new Option(name, name));
-    filter.value = data.source;
+    if (devices.length > 1) filter.add(new Option("All devices", ""));
+    for (const name of new Set([data.source, ...devices.map(sourceName), ...data.sources])) {
+      filter.add(new Option(name, name));
+    }
+    const value = all ? "" : data.source;
+    filter.value = value;
     filter.onchange = () => {
       // Keep the label paired with the displayed readings until the
       // replacement data arrives, including during failed requests.
       const selected = filter.value;
-      filter.value = data.source;
-      return loadArchive(null, selected);
+      filter.value = value;
+      return loadArchive(end == null ? null : data.end, selected, range);
     };
-    for (const key of ["older", "newer", "latest"]) {
-      $(key).disabled = key !== "latest" && data[key] == null;
-      $(key).onclick = () => loadArchive(data[key], data.source);
-    }
+    const older = pages.map(p => p.older).filter(at => at != null);
+    const newer = pages.map(p => p.newer).filter(at => at != null);
+    $("older").disabled = !older.length;
+    $("newer").disabled = !newer.length;
+    $("older").onclick = () => loadArchive(Math.max(...older), value, range);
+    $("newer").onclick = () => loadArchive(Math.min(...newer), value, range);
+    $("latest").onclick = () => loadArchive(null, value, range);
     const dateFormat = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
     const jump = $("jump");
     jump.value = calendarDate(dateFormat, data.end);
     jump.onchange = () => {
       const date = jump.value;
       jump.value = calendarDate(dateFormat, data.end);
-      if (date) return loadArchive(endOfDay(date, dateFormat), data.source);
+      if (date) return loadArchive(endOfDay(date, dateFormat), value, range);
     };
+    $("archiveTitle").textContent = all ? "Outage timeline" : "Power history";
+    $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
+    $("timelineRanges").hidden = $("timeline").hidden = !all;
+    $("archivePlot").hidden = $("readingSection").hidden = all;
+    if (all) {
+      for (const m of [15, 60, 360, 720, 1440]) {
+        $("timeline" + m).setAttribute("aria-pressed", m === range);
+        $("timeline" + m).onclick = () => loadArchive(end == null ? null : data.end, "", m);
+      }
+      const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
+        ? sourceName(nut) : nut.ups);
+      renderTimeline(pages, names, data.end);
+      const events = pages.flatMap((p, device) =>
+        historyWindow(p.history, p.start, p.end).events.map(e => ({ ...e, device })));
+      archiveEvents(events.sort((a, b) => b.at - a.at), names);
+      return;
+    }
     const { points, events, intervals } = historyWindow(data.history, data.start, data.end);
     const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
-    $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
     $("archivePlot").innerHTML = points.length
       ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
       : '<p class="empty">No readings in this range</p>';
-    $("eventCount").textContent = events.length + " in this range";
-    $("archiveEvents").innerHTML = eventRows(events, events.length, true);
+    archiveEvents(events, []);
     points.reverse();
     const date = formatter({dateStyle:"medium",timeStyle:"medium"}).format;
     const percent = (value) => value == null ? "—" : value + "%";
@@ -223,5 +387,7 @@ async function loadArchive(end, source) {
     rows(0);
   } catch (error) {
     if (active()) $("notice").textContent = error.message;
+  } finally {
+    if (request === archiveRequest) $("archive").removeAttribute("aria-busy");
   }
 }

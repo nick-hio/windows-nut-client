@@ -8,6 +8,8 @@ use tempfile::NamedTempFile;
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub nut: Nut,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional: Vec<Nut>,
     #[serde(default = "interval")]
     pub poll_seconds: u64,
     #[serde(default = "enabled")]
@@ -24,7 +26,7 @@ pub struct Config {
     pub updates: Schedule,
 }
 
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Nut {
     pub host: String,
@@ -169,6 +171,16 @@ fn host(value: &str) -> bool {
         || (valid(value, 253, ".-") && value.as_bytes()[0].is_ascii_alphanumeric())
 }
 
+impl Nut {
+    pub fn same_server(&self, other: &Self) -> bool {
+        self.host.eq_ignore_ascii_case(&other.host) && self.port == other.port
+    }
+
+    pub fn source(&self) -> String {
+        format!("{} @ {}:{}", self.ups, self.host, self.port)
+    }
+}
+
 pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     ensure!(raw.len() <= 65536, "Configuration exceeds 64 KiB");
     let options = serde_saphyr::options! {
@@ -176,16 +188,38 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
         strict_booleans: true,
     };
     let config: Config = serde_saphyr::from_str_with_options(raw, options)?;
-    let nut = &config.nut;
     ensure!(
-        host(&nut.host) && nut.port != 0 && valid(&nut.ups, 100, "_.-"),
-        "Invalid NUT host, port or UPS name"
+        config.additional.len() <= 15,
+        "Monitor up to 16 UPS devices"
+    );
+    let devices = std::iter::once(&config.nut).chain(&config.additional);
+    let mut seen = std::collections::HashSet::new();
+    for (index, nut) in devices.clone().enumerate() {
+        ensure!(
+            host(&nut.host) && nut.port != 0 && valid(&nut.ups, 100, "_.-"),
+            "Invalid NUT host, port or UPS name for device {}",
+            index + 1
+        );
+        ensure!(
+            seen.insert((nut.host.to_ascii_lowercase(), nut.port, &nut.ups)),
+            "Duplicate UPS: {}",
+            nut.source()
+        );
+        ensure!(
+            !nut.authenticate || nut.same_server(&config.nut),
+            "{} cannot authenticate. Use this PC's NUT server and port or turn off authentication.",
+            nut.source()
+        );
+    }
+    ensure!(
+        config.additional.iter().all(|n| !n.secondary),
+        "Monitor-only devices cannot register as secondary"
     );
     ensure!(
-        !nut.secondary || nut.authenticate,
+        !config.nut.secondary || config.nut.authenticate,
         "Secondary registration requires authentication"
     );
-    if nut.authenticate {
+    if devices.into_iter().any(|n| n.authenticate) {
         for key in ["NUT_USERNAME", "NUT_PASSWORD"] {
             let v = secrets.get(key);
             ensure!(
@@ -276,6 +310,40 @@ mod tests {
         assert_eq!(installation_hash(&path, &active).unwrap(), digest(saved));
         fs::write(&path, "shutdown: {dry_run: false}\r\n").unwrap();
         assert!(installation_hash(&path, &active).is_err());
+    }
+
+    #[test]
+    fn monitor_only_targets_are_distinct_and_cannot_redirect_credentials() {
+        let base = "nut: {host: server, ups: pc}\nshutdown: {}\n";
+        let secrets = Secrets::test();
+        let single = parse(base, &secrets).unwrap();
+        assert!(single.additional.is_empty());
+        assert!(
+            !serde_saphyr::to_string(&single)
+                .unwrap()
+                .contains("additional")
+        );
+        let check = |target| parse(&format!("{base}additional: [{target}]"), &secrets);
+        for invalid in [
+            "{host: SERVER, ups: pc}",
+            "{host: server, ups: rack}, {host: SERVER, ups: rack}",
+            "{host: server, ups: rack, authenticate: true, secondary: true}",
+            "{host: elsewhere, ups: rack, authenticate: true}",
+            "{host: server, port: 3494, ups: rack, authenticate: true}",
+            "{host: server, ups: 'bad name'}",
+            "{host: server, ups: rack, port: 0}",
+        ] {
+            assert!(check(invalid).is_err(), "{invalid}");
+        }
+        assert!(
+            check("{host: server, ups: rack, authenticate: true}, {host: elsewhere, ups: pc}")
+                .is_ok()
+        );
+        let targets = (0..16)
+            .map(|i| format!("{{host: server, ups: rack{i}}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(check(&targets).is_err());
     }
 
     #[test]

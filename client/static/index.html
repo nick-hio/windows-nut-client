@@ -50,7 +50,7 @@
           </button>
           <button class="pointer" type="button" id="deviceNav">
             <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
-            Device
+            Devices
           </button>
           <button class="pointer" type="button" id="historyNav">
             <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>
@@ -74,6 +74,9 @@
           <div class="computer">
             <div>
               <h2 class="pc">This PC</h2>
+              <button type="button" class="pointer upsLink" id="pcSource">
+                <span id="pcName"></span><span class="source" id="pcEndpoint"></span>
+              </button>
               <div class="row">
                 <span class="idle" id="action"></span>
                 <span class="mode">
@@ -161,46 +164,62 @@
               <select class="pointer" id="timezone" aria-label="Time zone"></select>
             </div>
           </div>
-          <section class="sheet readings">
-            <div class="line">
-              <div class="online" id="indicator">
-                <svg aria-hidden="true"><use href="/icons.svg#circle-check" /></svg>
-                <span id="power"></span>
-              </div>
-              <span class="source" id="source"></span>
+          <section class="sheet protectedUps">
+            <div class="row">
+              <button class="pointer upsLink" type="button" id="primaryDevice">
+                <span id="primaryName"></span><span class="source" id="source"></span>
+              </button>
+              <button type="button" class="pointer" id="editPrimary">
+                <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg> Edit
+              </button>
             </div>
-            <div class="numbers">
-              <div class="metric">
-                <div class="key">
-                  <span class="series"></span>
-                  Battery charge
+            <div class="readings">
+              <div class="line">
+                <div class="online" id="indicator">
+                  <svg aria-hidden="true"><use href="/icons.svg#circle-check" /></svg>
+                  <span id="power"></span>
                 </div>
-                <strong id="battery"></strong>
-                <div class="cell">
-                  <div id="charge">
-                    <svg aria-hidden="true"><use href="/icons.svg#zap" /></svg>
+              </div>
+              <div class="numbers">
+                <div class="metric">
+                  <div class="key">
+                    <span class="series"></span>
+                    Battery charge
+                  </div>
+                  <strong id="battery"></strong>
+                  <div class="cell">
+                    <div id="charge">
+                      <svg aria-hidden="true"><use href="/icons.svg#zap" /></svg>
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div class="metric">
-                <div class="key">
-                  <svg aria-hidden="true"><use href="/icons.svg#timer" /></svg>
-                  Runtime
+                <div class="metric">
+                  <div class="key">
+                    <svg aria-hidden="true"><use href="/icons.svg#timer" /></svg>
+                    Runtime
+                  </div>
+                  <strong id="runtime"></strong>
                 </div>
-                <strong id="runtime"></strong>
-              </div>
-              <div class="metric">
-                <div class="key">
-                  <span class="series"></span>
-                  UPS load
+                <div class="metric">
+                  <div class="key">
+                    <span class="series"></span>
+                    UPS load
+                  </div>
+                  <strong id="load"></strong>
                 </div>
-                <strong id="load"></strong>
               </div>
             </div>
           </section>
+          <section class="sheet events" id="monitors" hidden>
+            <div class="row">
+              <h2>Monitor only</h2>
+              <button type="button" class="pointer" id="addMonitor">Add UPS</button>
+            </div>
+            <div id="monitorList"></div>
+          </section>
           <section class="sheet history">
             <div class="row">
-              <h2>Power history</h2>
+              <h2>Power history <span class="source" id="plotSource"></span></h2>
               <div class="tabs" role="group" aria-label="History range">
                 <button class="pointer" type="button" id="range15">15 min</button>
                 <button class="pointer" type="button" id="range60">1 hour</button>
@@ -222,54 +241,108 @@
           </section>
         </section>
         <section id="device" hidden>
-          <div class="row heading"><h1>Device</h1><span class="source" id="deviceSource"></span></div>
-          <div id="deviceState" role="status"></div>
-          <section class="sheet events">
-            <h2>UPS information</h2>
-            <dl class="facts" id="identity"></dl>
-          </section>
-          <section class="sheet events">
-            <h2>Electrical readings</h2>
-            <dl class="facts" id="electrical"></dl>
-          </section>
-          <section class="sheet events">
-            <div class="row">
-              <h2>Variables <span id="variableCount"></span></h2>
-              <input id="variableFilter" type="search" aria-label="Filter variables" placeholder="Filter names or values" />
+          <div class="row heading">
+            <h1>Devices</h1>
+            <button class="pointer primary" type="button" id="addDevice">Add UPS</button>
+          </div>
+          <div class="deviceLayout">
+            <section class="sheet directory" id="directory" aria-label="UPS devices">
+              <input type="search" id="deviceSearch" aria-label="Find a UPS" placeholder="Find a UPS" />
+              <div id="devicePicker"></div>
+              <p class="empty" id="noDevice" hidden>No matching devices</p>
+            </section>
+            <div class="deviceDetails">
+              <section class="sheet events">
+                <div class="row">
+                  <h2><span id="deviceName"></span><span id="deviceRole"></span></h2>
+                  <div class="row">
+                    <button type="button" class="pointer" id="deviceHistory">
+                      <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg> History
+                    </button>
+                    <button type="button" class="pointer" id="editDevice">
+                      <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg> Edit
+                    </button>
+                  </div>
+                </div>
+                <div class="row deviceStatus">
+                  <span id="devicePower"></span>
+                  <span class="source" id="deviceSource"></span>
+                  <span id="deviceState" role="status"></span>
+                </div>
+                <dl class="facts" id="deviceMetrics"></dl>
+              </section>
+              <section class="sheet events">
+                <h2>UPS information</h2>
+                <dl class="facts" id="identity"></dl>
+              </section>
+              <section class="sheet events">
+                <h2>Electrical readings</h2>
+                <dl class="facts" id="electrical"></dl>
+              </section>
+              <section class="sheet events">
+                <div class="row">
+                  <h2>Variables <span id="variableCount"></span></h2>
+                  <input id="variableFilter" type="search" aria-label="Filter variables" placeholder="Filter names or values" />
+                </div>
+                <div id="variableDescription" role="status"></div>
+                <div class="tableWrap">
+                  <table>
+                    <thead><tr><th>Name</th><th>Value</th></tr></thead>
+                    <tbody id="variables"></tbody>
+                  </table>
+                </div>
+              </section>
             </div>
-            <div id="variableDescription" role="status"></div>
-            <div class="tableWrap">
-              <table>
-                <thead><tr><th>Name</th><th>Value</th></tr></thead>
-                <tbody id="variables"></tbody>
-              </table>
-            </div>
-          </section>
+          </div>
         </section>
         <section id="archive" hidden>
           <div class="row heading">
             <h1>History</h1>
-            <select class="pointer" id="sourceFilter" aria-label="UPS"></select>
+            <div class="row">
+              <select class="pointer" id="sourceFilter" aria-label="UPS"></select>
+              <button class="pointer" id="manageDevices">
+                <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>Manage devices
+              </button>
+            </div>
           </div>
           <section class="sheet history">
             <div class="row">
-              <h2>Power history</h2>
-              <div class="row browse">
-                <button class="pointer" id="older">Earlier</button>
-                <label for="jump">Date</label>
-                <input class="pointer" type="date" aria-label="Jump to date in the selected time zone" id="jump" />
-                <button class="pointer" id="newer">Later</button>
-                <button class="pointer" id="latest">Latest</button>
+              <h2 id="archiveTitle">Power history</h2>
+              <div class="tabs" id="timelineRanges" role="group" aria-label="Timeline range" hidden>
+                <button class="pointer" id="timeline15">15 min</button>
+                <button class="pointer" id="timeline60">1 hour</button>
+                <button class="pointer" id="timeline360">6 hours</button>
+                <button class="pointer" id="timeline720">12 hours</button>
+                <button class="pointer" id="timeline1440">24 hours</button>
               </div>
             </div>
-            <div class="row sub" id="period"></div>
+            <div class="row browse">
+              <button class="pointer" id="older">Earlier</button>
+              <input class="pointer" type="date" aria-label="Jump to date in the selected time zone" id="jump" />
+              <button class="pointer" id="newer">Later</button>
+              <button class="pointer" id="latest">Latest</button>
+              <span id="period"></span>
+            </div>
+            <div id="timeline" hidden>
+              <div class="timelineRow timelineKey">
+                <span>UPS name</span><div id="ticks"></div><span>Current status</span>
+              </div>
+              <div id="lanes"></div>
+            </div>
             <div id="archivePlot"></div>
           </section>
           <section class="sheet events" id="eventSection" tabindex="-1">
-            <div class="row"><h2>Power events</h2><span class="dates" id="eventCount"></span></div>
+            <div class="row">
+              <h2>Power events <span class="dates" id="eventCount"></span></h2>
+              <div class="row">
+                <select class="pointer" id="eventDevice" aria-label="Filter events by UPS" hidden></select>
+                <select class="pointer" id="eventType" aria-label="Filter by event"></select>
+              </div>
+            </div>
             <div id="archiveEvents"></div>
+            <button class="pointer" id="moreEvents" hidden>Show more</button>
           </section>
-          <details class="sheet events">
+          <details class="sheet events" id="readingSection">
             <summary class="pointer">Readings</summary>
             <div class="tableWrap">
               <table>
@@ -314,43 +387,22 @@
           </section>
         </section>
         <section id="configuration" hidden>
-          <div class="row heading">
-            <h1>Configuration</h1>
-            <div class="row server">
-              <div id="serverPower" class="online">
-                <svg aria-hidden="true"><use href="/icons.svg#circle-check" /></svg>
-                <span id="serverState"></span>
-              </div>
-              <span class="source" id="serverSource"></span>
+          <form id="connectionForm">
+            <div class="row heading">
+              <h1>Configuration</h1>
+              <button class="pointer primary" type="button" id="addUps">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
+                Add UPS
+              </button>
             </div>
-          </div>
-          <div class="connection">
-            <form class="sheet fields" id="connectionForm">
-              <label class="formrow">
-                <span class="row">
-                  <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
-                  NUT server
-                </span>
-                <input id="host" type="text" maxlength="253" spellcheck="false" required />
-              </label>
-              <label class="formrow">
-                <span class="row">
-                  <svg aria-hidden="true"><use href="/icons.svg#ethernet-port" /></svg>
-                  Port
-                </span>
-                <input id="port" type="number" min="1" max="65535" placeholder="3493" />
-              </label>
-              <label class="formrow">
-                <span class="row">
-                  <svg aria-hidden="true"><use href="/icons.svg#plug" /></svg>
-                  UPS name
-                </span>
-                <input id="ups" type="text" maxlength="100" spellcheck="false" required />
-              </label>
-              <div class="row discovery">
-                <button type="button" class="pointer" id="discover">Discover</button>
-                <select class="pointer" id="devices" aria-label="Discovered UPS devices" hidden></select>
-              </div>
+            <div class="row connectionHeading">
+              <h2>UPS connections</h2>
+              <button class="pointer" type="button" id="sharedSettings" aria-expanded="false" aria-controls="sharedFields">
+                <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>
+                Shared settings
+              </button>
+            </div>
+            <div class="sheet" id="sharedFields" hidden>
               <label class="formrow">
                 <span class="row">
                   <svg aria-hidden="true"><use href="/icons.svg#refresh-cw" /></svg>
@@ -358,33 +410,66 @@
                 </span>
                 <input id="poll_seconds" type="number" min="1" max="60" required />
               </label>
-              <label class="formrow pointer" id="authenticateRow">
-                <span class="square">
-                  <svg aria-hidden="true"><use href="/icons.svg#lock-keyhole" /></svg>
-                </span>
-                <span><b>Authentication</b></span>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  class="switch pointer"
-                  id="authenticate"
-                  aria-label="Authentication"
-                />
-              </label>
-              <label class="formrow pointer">
+            </div>
+            <div id="targets"></div>
+            <div class="fields" id="connectionFields">
+              <div class="connectionGrid">
+                <div>
+                  <label class="formrow">
+                    <span class="row">
+                      <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
+                      NUT server
+                    </span>
+                    <input id="host" type="text" maxlength="253" spellcheck="false" required />
+                  </label>
+                  <label class="formrow">
+                    <span class="row">
+                      <svg aria-hidden="true"><use href="/icons.svg#ethernet-port" /></svg>
+                      Port
+                    </span>
+                    <input id="port" type="number" min="1" max="65535" placeholder="3493" />
+                  </label>
+                </div>
+                <div>
+                  <div class="formrow">
+                    <label for="ups" class="row">
+                      <svg aria-hidden="true"><use href="/icons.svg#plug" /></svg>
+                      UPS name
+                    </label>
+                    <input id="ups" type="text" maxlength="100" spellcheck="false" required />
+                    <button type="button" class="pointer" id="discover">Discover</button>
+                  </div>
+                  <select class="pointer" id="devices" aria-label="Discovered UPS devices" hidden></select>
+                  <label class="formrow pointer" id="authenticateRow">
+                    <span class="square">
+                      <svg aria-hidden="true"><use href="/icons.svg#lock-keyhole" /></svg>
+                    </span>
+                    <span><b>Authentication</b><span class="hint" id="authLimit" hidden>Available only on this PC’s NUT server and port.</span></span>
+                    <input type="checkbox" role="switch" class="switch pointer" id="authenticate" aria-label="Authentication" />
+                  </label>
+                </div>
+              </div>
+              <label class="formrow pointer" id="secondaryRow">
                 <span><b>Register as secondary</b><span class="hint">Requires authentication. Inactive in dry run.</span></span>
                 <input type="checkbox" role="switch" class="switch pointer" id="secondary" />
               </label>
-              <footer class="actions">
-                <div role="status" id="result"></div>
+              <div class="probeRow">
                 <button class="pointer test" type="button" id="test">
                   <svg aria-hidden="true"><use href="/icons.svg#plug-zap" /></svg>
                   Test connection
                 </button>
+                <div role="status" id="result"></div>
+                <span id="connectionStats"></span>
+              </div>
+              <footer class="actions">
+                <button class="pointer" type="button" id="removeUps" hidden>Remove UPS</button>
                 <button class="pointer" type="button" id="connectioncancel">Cancel</button>
                 <button class="pointer primary" type="submit" id="connectionsave">Save changes</button>
               </footer>
-            </form>
+            </div>
+          </form>
+          <details class="sheet savedConfig">
+            <summary class="pointer">Saved configuration</summary>
             <section class="sheet code">
               <div class="row">
                 <h2>
@@ -404,7 +489,7 @@
                 </button>
               </div>
             </section>
-          </div>
+          </details>
         </section>
         <section id="prefs" hidden>
           <div class="row heading"><h1>Preferences</h1></div>

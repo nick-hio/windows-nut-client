@@ -19,12 +19,20 @@ class Handler(socketserver.StreamRequestHandler):
                 self.wfile.write(b"OK\n")
                 return
         if command == b"LIST UPS\n":
-            self.wfile.write(b'BEGIN LIST UPS\nUPS test "Office UPS"\nEND LIST UPS\n')
+            self.wfile.write(b'BEGIN LIST UPS\nUPS test "Office UPS"\nUPS rack "Server rack"\nEND LIST UPS\n')
             return
         if command == b"VER\n":
             self.wfile.write(b"Network UPS Tools upsd 2.8.2\n")
             if self.rfile.readline() == b"NETVER\n":
                 self.wfile.write(b"1.3\n")
+            return
+        if command == b"LIST VAR rack\n":
+            self.wfile.write(b'BEGIN LIST VAR rack\nVAR rack ups.status "FSD"\n'
+                             b'VAR rack ups.serial "rack-42"\nVAR rack battery.charge "7"\n'
+                             b'VAR rack battery.runtime "110"\nVAR rack ups.load "30"\nEND LIST VAR rack\n')
+            return
+        if command == b"GET DESC rack ups.serial\n":
+            self.wfile.write(b'DESC rack ups.serial "Rack serial number"\n')
             return
         if command != b"LIST VAR test\n":
             return

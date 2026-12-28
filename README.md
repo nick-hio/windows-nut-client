@@ -1,8 +1,8 @@
 # Windows NUT Client
 
-Monitor a UPS through a Network UPS Tools (NUT) server. Each Windows PC can use its own shutdown rules, even when several PCs share one UPS. Each client controls only its own PC.
+Monitor multiple UPS devices through Network UPS Tools (NUT). Each Windows PC can use its own shutdown rules, even when several PCs share one UPS. Each client controls only its own PC.
 
-![Overview with simulated UPS readings, a 12-minute outage and power restored](docs/overview.png)
+![Overview with the UPS protecting this PC and three simulated monitors](docs/overview.png)
 
 ## Run on Windows
 
@@ -49,20 +49,32 @@ If NUT requires a login, save the server address and port before adding `NUT_USE
 1. Open the [local dashboard](http://127.0.0.1:8080/). Use your chosen port if you changed it.
 2. If prompted, sign in with your existing password or the initial `WNC_ADMIN_TOKEN` value. To add a password later, select **Preferences → Access → Set password**. Use 12 to 256 characters.
 3. Open **Configuration**. Enter the **NUT server** address.
-4. Check the port (default `3493`) and poll interval (default 5 seconds). Turn on **Authentication** if required.
+4. Check the port (default `3493`). **Shared settings** contains the poll interval (default 5 seconds). Turn on **Authentication** if required.
 5. Select **Discover** and choose a UPS, or type the **UPS name**. Discovery uses the connection fields on screen. It does not scan the network.
 6. Select **Test connection**. This reads the UPS once with the proposed settings. It leaves the saved configuration and running monitor unchanged.
 7. After **Connection successful**, select **Save changes**. Check the readings on **Overview**.
 
-For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#secondary-registration). **Test connection** checks read access only. Check **Device** for the actual registration status.
+For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#secondary-registration). **Test connection** checks read access only. Check **Devices** for the actual registration status.
 
-![Configuration showing a successful connection test and the saved YAML for a simulated UPS](docs/configuration.png)
+![Configuration showing a successful connection test for a monitor-only UPS](docs/configuration.png)
+
+### Monitor additional UPS devices
+
+The **This PC** panel shows the name and address of the UPS that controls power actions. Select its name to inspect it. Only this device can start or cancel a countdown, trigger hooks, register as a secondary or change the tray icon and notifications. Diagnostics, the Overview chart and the public power API also follow this device.
+
+1. In **Configuration**, select **Add UPS**. Check the server and port. Authentication is available only on the same server and port as **This PC**.
+2. Discover or enter another UPS name. Select **Test connection**, then **Save changes**.
+3. On **Overview**, find the **Monitor only** section. Select a UPS name to inspect its variables, or **History** for its readings.
+
+In **Configuration**, select a UPS row to edit its connection or remove a monitor. **Save changes** applies all edits, including those in other rows. Removing a monitor keeps its history. The [poll interval and history retention](CONFIGURATION.md#multiple-ups-devices) apply to every device.
 
 ### Inspect the UPS
 
-Open **Device** for identification, electrical readings and status flags. Missing readings show a dash. When measured watts are unavailable, the client can display an estimate using nominal watts and load. Estimates never trigger a power action.
+Open **Devices** and select a UPS to see its identification, electrical readings and status flags. Search by name, host or port. Selecting a monitor does not change which UPS protects this PC. Missing readings show a dash. When measured watts are unavailable, the client can display an estimate using nominal watts and load. Estimates never trigger a power action.
 
 Filter **Variables** by name or value. Select a name to request its description. The list follows the latest valid poll. Driver parameters and common credential fields are omitted. A partial list means the 256 KiB display limit was reached.
+
+![Devices showing identification and live readings for a simulated rack UPS](docs/devices.png)
 
 Open **Diagnostics** to see current errors, NUT server and protocol versions when available, and the latest 250 entries from the last 64 KiB of `monitor.log`. Select **Refresh** to update the log, versions and export snapshot. The log viewer masks whole fields that contain the configured NUT password or setup token. If a matching secret contains whitespace, the viewer hides the entire line. Short secrets can hide unrelated text. Logs and variables may still identify your system. **Export redacted JSON** downloads only version, time, status, numeric readings, counts and monitoring flags. It excludes raw logs, server replies, device names, addresses and credentials.
 
@@ -114,7 +126,11 @@ On **Overview**, choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **2
 - **Power history** plots battery charge and UPS load. Amber shows battery operation. Violet marks gaps during updates.
 - **Power events** lists the latest status changes, including when power returned. Numbers count events within the last 24 hours.
 
-Open **History** to browse saved UPS sources in six-hour windows. Choose **Earlier**, **Later**, **Latest** or jump to the end of a date in your selected time zone. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
+With multiple UPS devices, **History** opens the **Outage timeline**. Each row shows one device over the same time range. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power events** by UPS or event type.
+
+![Outage timeline and power events for four simulated UPS devices](docs/history.png)
+
+Select a UPS name on the timeline or choose a saved source to browse its readings in six-hour windows. Choose **Earlier**, **Later**, **Latest** or jump to the end of a date in your selected time zone. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
 
 WNC stores readings in `config.yaml.sqlite3` beside the configuration. New setups keep **90 days** of readings. Upgrades preserve your settings, including unlimited history. If WNC recreates a missing configuration beside an existing history database, it keeps all readings.
 
@@ -126,7 +142,7 @@ Change the time zone on **Overview**, or preview it in **Preferences** and selec
 
 ## Manage settings
 
-**Configuration** shows the saved [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
+In **Configuration**, expand **Saved configuration** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
 
 The monitor validates each configuration save and backs up the previous file as `config.yaml.bak`. Saving connection settings, rules or app preferences through the forms removes YAML comments. Use **Edit YAML** to keep comments.
 

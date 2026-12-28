@@ -137,6 +137,95 @@ function updateCountdown() {
   }
   if (seconds <= 0) clearInterval(countdown);
 }
+function sourceName(nut) {
+  return nut.ups + " @ " + nut.host + ":" + nut.port;
+}
+
+// Display this separately from the name. sourceName is also the archive key.
+function endpoint(nut) {
+  return nut.host + "@" + nut.port;
+}
+
+function showPower(element, nut) {
+  const power = nut.state.power;
+  const lost = power === "unknown" && nut.nut_error;
+  const style = "powerState " + (lost ? "lost" : power);
+  if (element.className !== style) element.className = style;
+  const text = lost ? "Lost contact" : labels[power];
+  if (element.textContent !== text) element.textContent = text;
+}
+
+function metrics(state) {
+  const seconds = state.runtime_seconds;
+  const pct = value => value == null ? "—" : value + "%";
+  return [
+    pct(state.battery_percent),
+    seconds == null ? "—" : seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min",
+    pct(state.load_percent),
+  ];
+}
+
+function summary(state) {
+  const [charge, duration, load] = metrics(state);
+  return charge + " charge · " + duration + " · " + load + " load";
+}
+
+function upsButton(nut, label, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "pointer";
+  button.setAttribute("aria-label", label + " " + sourceName(nut));
+  button.onclick = action;
+  return button;
+}
+
+function showMonitors(data) {
+  const extra = data.additional ?? [];
+  $("monitors").hidden = !extra.length;
+  $("addMonitor").disabled = $("addDevice").disabled = extra.length >= 15;
+  const list = $("monitorList");
+  const sources = JSON.stringify(extra.map(sourceName));
+  if (list.sources !== sources) {
+    list.sources = sources;
+    list.replaceChildren();
+    for (const nut of extra) {
+      const source = sourceName(nut);
+      const row = document.createElement("div");
+      const device = upsButton(nut, "Inspect", () => openView("device", null, source));
+      device.className = "pointer upsLink";
+      const address = document.createElement("span");
+      address.textContent = endpoint(nut);
+      address.className = "source";
+      device.append(nut.ups, address);
+      const history = upsButton(nut, "History for", () => openView("archive", null, source));
+      history.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>History';
+      const settings = upsButton(nut, "Edit", () => openView("configuration", null, source));
+      settings.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg>';
+      const readings = document.createElement("div");
+      readings.className = "monitorStats";
+      readings.append(document.createElement("b"), document.createElement("b"), document.createElement("b"));
+      const actions = document.createElement("div");
+      actions.className = "row";
+      actions.append(history, settings);
+      row.append(device, document.createElement("span"), document.createElement("span"), readings, actions);
+      list.append(row);
+    }
+  }
+  extra.forEach((nut, i) => {
+    const [, power, error, readings] = list.children[i].children;
+    showPower(power, nut);
+    error.textContent = nut.nut_error || (nut.state.sampled_at ? "" : "No current UPS data");
+    error.hidden = !error.textContent;
+    readings.hidden = !error.hidden;
+    if (readings.hidden) return;
+    const [charge, duration, load] = metrics(nut.state);
+    [charge + " charge", duration, load + " load"].forEach((text, index) => {
+      const field = readings.children[index];
+      if (field.textContent !== text) field.textContent = text;
+    });
+  });
+}
+
 function show(data, requestedAt) {
   if (requestedAt !== undefined) {
     clearInterval(countdown);
@@ -156,9 +245,14 @@ function show(data, requestedAt) {
   $("archiveFailure").hidden = data.archive_available !== false;
   if (data.updates) showUpdates(data.updates);
   const state = data.state;
-  for (const id of ["source", "serverSource"]) setText(id, data.ups + " @ " + data.host);
-  for (const id of ["power", "serverState"]) setText(id, labels[state.power]);
-  for (const id of ["indicator", "serverPower"]) $(id).classList.toggle("alert", state.power !== "online");
+  for (const id of ["primaryName", "pcName"]) setText(id, data.ups);
+  for (const id of ["source", "pcEndpoint"]) setText(id, endpoint(data));
+  setText("plotSource", data.additional?.length ? "· " + data.ups : "");
+  showMonitors(data);
+  setText("power", labels[state.power]);
+  $("indicator").classList.toggle("alert", state.power !== "online");
+  if (page === "configuration") updateConnectionStatus(data);
+  if (page === "archive") refreshTimelineStatus(data);
   setText("sample", state.sampled_at
     ? "Updated " + formatDate(state.sampled_at)
     : data.nut_error || "No current UPS data");
@@ -238,7 +332,7 @@ let fullHistoryAt = 0;
 async function fetchStatus() {
   const base = lastStatus;
   const cursor = performance.now() < fullHistoryAt ? base?.history_cursor : "";
-  const variables = page === "device" ? "variables=true&" : "";
+  const variables = page === "device" ? "variables=true&" + (selectedDevice ? "source=" + encodeURIComponent(selectedDevice) + "&" : "") : "";
   const data = await api("status?" + variables + "since=" + (cursor ?? ""));
   if (data.history_keep) {
     const [start, end] = data.history_keep;
@@ -484,17 +578,23 @@ $("authenticate").onchange = () => {
   if ($("secondary").disabled) $("secondary").checked = false;
 };
 
-function fillPage(doc) {
+function fillPage(doc, index = 0) {
   edit = doc;
   dirty = false;
   $("notice").textContent = "";
   resetProbe();
   if (page === "configuration") {
-    for (const key of ["host", "port", "ups"]) $(key).value = doc.config.nut[key];
+    connections = structuredClone([doc.config.nut, ...(doc.config.additional ?? [])]);
     $("poll_seconds").value = doc.config.poll_seconds;
-    $("authenticate").checked = doc.config.nut.authenticate;
-    $("secondary").checked = doc.config.nut.secondary ?? false;
-    $("authenticate").onchange();
+    $("sharedFields").hidden = true;
+    $("sharedSettings").setAttribute("aria-expanded", "false");
+    if (typeof index === "string") {
+      const target = connections.findIndex(nut => sourceName(nut) === index);
+      editTarget(Math.max(0, target));
+      if (index === "add") $("addUps").onclick();
+      else if (target >= 0) $("host").focus();
+      else $("notice").textContent = "UPS no longer configured.";
+    } else editTarget(index);
     $("preview").replaceChildren();
     for (const [index, line] of doc.yaml.trimEnd().split("\n").entries()) {
       const row = document.createElement("span");
@@ -542,7 +642,7 @@ function setPage(next) {
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 }
 setPage("overview");
-async function openView(next, archiveEnd) {
+async function openView(next, archiveEnd, source) {
   if (saving || modal) return;
   const current = session,
     request = ++editorRequest;
@@ -558,21 +658,28 @@ async function openView(next, archiveEnd) {
       $(modal + "Problem").textContent = "";
       $(modal).showModal();
     } else {
+      if (next === "device") {
+        selectedDevice = source ?? "";
+        $("deviceSearch").value = "";
+        $("deviceSearch").oninput();
+      }
       setPage(next);
-      fillPage(doc);
+      fillPage(doc, next === "configuration" ? source : undefined);
       if (next === "device") await refresh();
       if (next === "diagnostics") await loadDiagnostics();
-      if (next === "archive") await loadArchive(archiveEnd);
+      if (next === "archive") await loadArchive(archiveEnd, source);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
   }
 }
 $("diagnosticsNav").onclick = () => openView("diagnostics");
-$("deviceNav").onclick = () => openView("device");
+$("deviceNav").onclick = $("primaryDevice").onclick = $("pcSource").onclick = () => openView("device");
+$("editPrimary").onclick = () => openView("configuration", null, sourceName(lastStatus));
+$("addDevice").onclick = $("addMonitor").onclick = () => openView("configuration", null, "add");
 $("historyNav").onclick = () => openView("archive");
 $("allEvents").onclick = async () => {
-  await openView("archive", $("allEvents").archiveEnd);
+  await openView("archive", $("allEvents").archiveEnd, sourceName(lastStatus));
   if (page === "archive") {
     $("eventSection").focus();
     $("eventSection").scrollIntoView();
@@ -591,6 +698,137 @@ $("copy").onclick = async () => {
     $("notice").textContent = "Clipboard unavailable. Select and copy the YAML manually.";
   }
 };
+let connections, targetIndex;
+$("sharedSettings").onclick = () => {
+  const fields = $("sharedFields");
+  if (!fields.hidden && !$("poll_seconds").reportValidity()) return;
+  fields.hidden = !fields.hidden;
+  $("sharedSettings").setAttribute("aria-expanded", String(!fields.hidden));
+  if (!fields.hidden) $("poll_seconds").focus();
+};
+
+function updateConnectionStatus(data) {
+  const live = [data, ...(data.additional ?? [])];
+  const saved = [edit.config.nut, ...(edit.config.additional ?? [])];
+  connections.forEach((draft, i) => {
+    const nut = i === targetIndex ? readTarget() : draft;
+    const [name, , address, power] = $("targets").children[i].children[0].children;
+    const title = nut.ups || "New UPS";
+    if (name.textContent !== title) name.textContent = title;
+    if (address.textContent !== endpoint(nut)) address.textContent = endpoint(nut);
+    // Only show live readings beside an unchanged connection, never a draft.
+    const matches = (item, j) => (i === 0) === (j === 0) && sourceName(item) === sourceName(nut);
+    const original = saved.find(matches);
+    const unchanged = original && original.authenticate === nut.authenticate &&
+      !!original.secondary === !!nut.secondary;
+    const current = unchanged && live.find(matches);
+    if (current) showPower(power, current);
+    else {
+      power.className = "draftState";
+      power.textContent = unchanged ? "No data" : "Unsaved";
+    }
+    if (i === targetIndex) {
+      setText("connectionStats", current?.state?.sampled_at && !current.nut_error ? summary(current.state) : "");
+    }
+  });
+}
+
+function editTarget(index) {
+  resetProbe();
+  targetIndex = index;
+  const list = $("targets");
+  // Reuse the editor so native validation, discovery and save only read one draft.
+  const fields = $("connectionFields");
+  list.replaceChildren();
+  connections.forEach((nut, i) => {
+    const row = document.createElement("section");
+    row.className = "sheet connectionRow";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "pointer connectionToggle";
+    button.setAttribute("aria-expanded", String(i === index));
+    if (i === index) {
+      button.setAttribute("aria-controls", "connectionFields");
+      button.setAttribute("aria-disabled", "true");
+    }
+    const role = document.createElement("span");
+    role.className = i ? "monitorRole" : "pcRole";
+    role.textContent = i ? "Monitor only" : "This PC";
+    button.append(document.createElement("b"), role, document.createElement("span"), document.createElement("span"));
+    button.onclick = () => {
+      if (i === targetIndex || saving || !$("connectionForm").reportValidity()) return;
+      connections[targetIndex] = readTarget();
+      editTarget(i);
+      list.children[i].children[0].focus();
+    };
+    if (i === index) row.append(button, fields);
+    else row.append(button);
+    list.append(row);
+  });
+  $("addUps").disabled = connections.length >= 16;
+  $("removeUps").hidden = index === 0;
+  $("secondaryRow").hidden = index !== 0;
+  const nut = connections[index];
+  for (const key of ["host", "port", "ups"]) $(key).value = nut[key];
+  $("authenticate").checked = nut.authenticate;
+  $("secondary").checked = nut.secondary ?? false;
+  updateAuthentication();
+  if (lastStatus) updateConnectionStatus(lastStatus);
+}
+
+function updateAuthentication() {
+  const {host, port} = readTarget();
+  const remote = targetIndex !== 0 && (port !== connections[0].port ||
+    host.toLowerCase() !== connections[0].host.toLowerCase());
+  $("authLimit").hidden = !remote;
+  $("authenticate").disabled = remote;
+  if (remote) $("authenticate").checked = false;
+  $("authenticate").onchange();
+}
+
+function readTarget() {
+  const host = $("host").value;
+  const original = connections[targetIndex].host;
+  return {
+    // Keep the existing archive key when only the host's capitalization changes.
+    host: original && host.toLowerCase() === original.toLowerCase() ? original : host,
+    ups: $("ups").value,
+    port: $("port").value === "" ? 3493 : $("port").valueAsNumber,
+    authenticate: $("authenticate").checked,
+    secondary: targetIndex === 0 && $("secondary").checked,
+  };
+}
+
+$("addUps").onclick = () => {
+  if (connections.length >= 16) {
+    $("notice").textContent = "You can monitor up to 16 UPS devices.";
+    return;
+  }
+  if (!$("connectionForm").reportValidity()) return;
+  connections[targetIndex] = readTarget();
+  connections.push({ ...connections[targetIndex], ups: "", secondary: false });
+  dirty = true;
+  editTarget(connections.length - 1);
+  $("ups").focus();
+};
+$("removeUps").onclick = () => {
+  if (!targetIndex) return;
+  connections.splice(targetIndex, 1);
+  dirty = true;
+  editTarget(0);
+  $("connectionsave").focus();
+};
+
+// Probe only the visible draft. An incomplete or duplicate name in another
+// draft should never redirect discovery or a connection test.
+function probeDraft() {
+  const { revision, config } = structuredClone(edit);
+  updateAuthentication();
+  config.nut = readTarget();
+  config.additional = [];
+  return { revision, config, monitor_only: targetIndex !== 0 };
+}
+
 function resetProbe() {
   probeRequest++;
   $("result").className = "";
@@ -609,8 +847,7 @@ $("discover").onclick = async () => {
   $("discover").disabled = true;
   $("result").textContent = "Searching…";
   try {
-    const body = draft("connection");
-    body.config.poll_seconds = edit.config.poll_seconds;
+    const body = probeDraft();
     body.config.nut.secondary = false;
     const devices = await api("discover", body);
     if (request !== probeRequest) return;
@@ -632,6 +869,7 @@ $("discover").onclick = async () => {
 $("devices").onchange = () => {
   if (!$("devices").value) return;
   $("ups").value = $("devices").value;
+  if (lastStatus) updateConnectionStatus(lastStatus);
   dirty = true;
   resetProbe();
   $("ups").focus();
@@ -644,7 +882,7 @@ $("test").onclick = async () => {
   $("result").className = "";
   $("result").textContent = "Testing…";
   try {
-    await api("test-connection", draft("connection"));
+    await api("test-connection", probeDraft());
     if (request === probeRequest) {
       $("result").className = "success";
       $("result").textContent = "Connection successful";
@@ -678,10 +916,9 @@ function draft(kind) {
     if (edit.desktop) config.notifications = $("notifications").checked;
     config.power_api_enabled = $("power_api_enabled").checked;
   } else {
-    for (const key of ["host", "ups"]) config.nut[key] = $(key).value;
-    config.nut.port = $("port").value === "" ? 3493 : $("port").valueAsNumber;
-    config.nut.authenticate = $("authenticate").checked;
-    config.nut.secondary = $("secondary").checked;
+    connections[targetIndex] = readTarget();
+    config.nut = connections[0];
+    config.additional = connections.slice(1);
     config.poll_seconds = $("poll_seconds").valueAsNumber;
   }
   return { revision, config };
@@ -699,6 +936,8 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
   if (kind === "connection" || kind === "prefs") {
     $(kind + "Form").oninput = (event) => {
       if (event?.target === $("devices")) return;
+      if (event?.target === $("host") || event?.target === $("port")) updateAuthentication();
+      if (kind === "connection" && lastStatus) updateConnectionStatus(lastStatus);
       dirty = true;
       resetProbe();
     };
@@ -741,7 +980,7 @@ async function save(kind) {
     zone.onchange();
   }
   if (modal) dismiss();
-  fillPage(saved ?? edit);
+  fillPage(saved ?? edit, kind === "connection" ? targetIndex : 0);
   $("notice").textContent = "Changes saved";
   // A status request can disconnect while the save is committing.
   // Retire the saved draft even if the next sign-in is still pending.
@@ -758,12 +997,12 @@ $("retentionForm").onsubmit = async (event) => {
   const days = $("history_days").valueAsNumber;
   if (days && !confirm("Permanently delete readings older than " + days + " days for all UPS sources?")) return;
   await save("retention");
-  if (!dirty && page === "archive") await loadArchive();
+  if (!dirty && page === "archive") await loadArchive(null, $("sourceFilter").value);
 };
 
 function facts(id, fields) {
   const list = $(id);
-  fields.forEach(([name, value], index) => {
+  fields.forEach(([name, value, hidden = false], index) => {
     let field = list.children[index];
     if (!field) {
       field = document.createElement("div");
@@ -772,6 +1011,7 @@ function facts(id, fields) {
       field.append(label, document.createElement("dd"));
       list.append(field);
     }
+    field.hidden = hidden;
     const reading = field.lastElementChild;
     const text = value || "—";
     if (reading.textContent !== text) reading.textContent = text;
@@ -783,8 +1023,73 @@ function registrationStatus(data) {
   return data.dry_run ? "Inactive in dry run" : data.registration || "Connecting…";
 }
 
-function showDevice(data) {
-  const source = JSON.stringify([data.host, data.ups, data.port]);
+let selectedDevice = "";
+$("deviceHistory").onclick = () => openView("archive", null, selectedDevice || sourceName(lastStatus));
+$("editDevice").onclick = () => openView("configuration", null, selectedDevice || sourceName(lastStatus));
+$("deviceSearch").oninput = () => {
+  const query = $("deviceSearch").value.trim().toLowerCase();
+  let matches = 0;
+  for (const button of $("devicePicker").children) {
+    button.hidden = !button.title.toLowerCase().includes(query);
+    if (!button.hidden) matches++;
+  }
+  $("noDevice").hidden = !!matches;
+};
+
+function showDirectory(devices) {
+  const picker = $("devicePicker");
+  $("directory").hidden = devices.length < 2;
+  const sources = JSON.stringify(devices.map(sourceName));
+  if (picker.sources !== sources) {
+    picker.sources = sources;
+    picker.replaceChildren();
+    devices.forEach((nut, i) => {
+      const source = i ? sourceName(nut) : "";
+      const button = upsButton(nut, i ? "Monitor only" : "This PC", () => {
+        selectedDevice = source;
+        showDevice(lastStatus);
+        return refresh();
+      });
+      button.title = nut.ups + " · " + endpoint(nut);
+      const title = document.createElement("span");
+      title.className = "row";
+      const name = document.createElement("b");
+      name.textContent = nut.ups;
+      const role = document.createElement("span");
+      role.textContent = i ? "" : "This PC";
+      title.append(name, role);
+      const address = document.createElement("span");
+      address.className = "source";
+      address.textContent = endpoint(nut);
+      const status = document.createElement("span");
+      status.className = "row";
+      status.append(document.createElement("span"), document.createElement("b"));
+      const charge = document.createElement("meter");
+      charge.max = 100;
+      charge.setAttribute("aria-label", "Battery charge");
+      button.append(title, address, status, charge);
+      picker.append(button);
+    });
+    $("deviceSearch").oninput();
+  }
+  devices.forEach((nut, i) => {
+    const button = picker.children[i];
+    button.setAttribute("aria-pressed", (i ? sourceName(nut) : "") === selectedDevice);
+    const [, , status, charge] = button.children;
+    showPower(status.children[0], nut);
+    status.children[1].textContent = metrics(nut.state)[0];
+    charge.hidden = nut.state.battery_percent == null;
+    charge.value = nut.state.battery_percent ?? 0;
+  });
+}
+
+function showDevice(primary) {
+  const extra = primary.additional ?? [];
+  const selected = extra.find(nut => sourceName(nut) === selectedDevice);
+  if (!selected) selectedDevice = "";
+  showDirectory([primary, ...extra]);
+  const data = selected ?? primary;
+  const source = sourceName(data);
   if (source !== variableSource || !data.state.sampled_at) {
     variableSource = source;
     clearDeviceReading();
@@ -794,7 +1099,12 @@ function showDevice(data) {
   if (data.variables || !deviceReading) deviceReading = data;
   const v = deviceReading.variables ?? {};
   renderVariables(deviceReading);
-  $("deviceSource").textContent = data.ups + " @ " + data.host;
+  setText("deviceName", data.ups);
+  setText("deviceRole", selected ? "Monitor only" : "This PC");
+  setText("deviceSource", endpoint(data));
+  showPower($("devicePower"), data);
+  const [battery, duration, percent] = metrics(data.state);
+  facts("deviceMetrics", [["Battery charge", battery], ["Runtime", duration], ["UPS load", percent]]);
   $("deviceState").textContent = deviceReading.nut_error || (deviceReading.state.sampled_at
     ? "Updated " + formatDate(deviceReading.state.sampled_at) : "No current UPS data");
   facts("identity", [
@@ -803,7 +1113,7 @@ function showDevice(data) {
     ["Serial number", v["device.serial"] || v["ups.serial"]],
     ["Firmware", v["ups.firmware"]], ["Driver", v["driver.name"]],
     ["Status", v["ups.status"]],
-    ["Secondary", registrationStatus(data)],
+    ["Secondary", registrationStatus(data), !!selected],
   ]);
   function measurement(key, unit) {
     const raw = v[key]?.trim();
@@ -857,8 +1167,10 @@ function renderVariables(data) {
         const target = $("variableDescription");
         target.textContent = key + " · Loading…";
         let message;
-        try { message = await api("description", key); }
-        catch (error) { message = error.message; }
+        try {
+          const query = selectedDevice ? "?source=" + encodeURIComponent(selectedDevice) : "";
+          message = await api("description" + query, key);
+        } catch (error) { message = error.message; }
         if (request === descriptionRequest && current === session && page === "device")
           target.textContent = key + " · " + message;
       };
@@ -891,7 +1203,7 @@ function showHealth(data) {
   const [server, protocol] = diagnostics?.versions ?? [];
   facts("health", [
     ["NUT server", server], ["Protocol", protocol], ["Secondary", registrationStatus(data)],
-    ["UPS", data.ups + " @ " + data.host], ["Variables", String(data.variable_count ?? 0)],
+    ["UPS", data.additional?.length ? "This PC · " + sourceName(data) : data.ups + " @ " + data.host], ["Variables", String(data.variable_count ?? 0)],
     ["Last reading", data.state.sampled_at && formatDate(data.state.sampled_at)],
     ["Connection error", data.nut_error], ["Power action error", data.shutdown_error],
   ]);

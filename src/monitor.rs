@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, PowerAction, Secrets, Shutdown},
+    config::{Config, Nut, PowerAction, Secrets, Shutdown},
     hooks::{Event, Hooks},
     log,
     nut::{self, Power, Sample},
@@ -635,6 +635,28 @@ impl Live {
         true
     }
 
+    fn record(
+        &mut self,
+        sample: Sample,
+        error: Option<String>,
+        acquired: SystemTime,
+        now: Instant,
+        interval: u64,
+    ) {
+        self.history.record(
+            chrono::DateTime::<chrono::Utc>::from(acquired).timestamp_millis(),
+            &sample,
+            interval,
+        );
+        // The desktop can refresh several times between completed polls.
+        self.first_miss = sample.power == Power::Unknown
+            && (self.observed.is_none() || self.sample.power != Power::Unknown);
+        self.sample = sample;
+        self.error = error;
+        self.checked = Some(acquired);
+        self.observed = Some(now);
+    }
+
     fn begin_poll(&mut self) {
         // A response already in flight when Run now was clicked can
         // revoke the request or escalate it, but cannot confirm it.
@@ -678,10 +700,10 @@ impl Live {
 
 type Reading = Result<Sample, String>;
 
-pub async fn read(config: &Config, secrets: &Secrets) -> Reading {
+pub async fn read(nut: &Nut, secrets: &Secrets) -> Reading {
     let start = SystemTime::now();
     let limit = Duration::from_secs(5);
-    let sample = timeout(limit, nut::read(&config.nut, secrets))
+    let sample = timeout(limit, nut::read(nut, secrets))
         .await
         .map_err(|_| "NUT timed out")?
         .map_err(|e| e.to_string())?;
@@ -695,13 +717,66 @@ pub async fn read(config: &Config, secrets: &Secrets) -> Reading {
     Ok(sample)
 }
 
+// These workers never run rules, hooks, secondary registration or PC commands.
+pub struct Observer {
+    pub nut: Nut,
+    pub interval: u64,
+    pub live: Arc<Mutex<Live>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Observer {
+    pub fn start(
+        nut: &Nut,
+        interval: u64,
+        secrets: Arc<Secrets>,
+        history: crate::history::History,
+    ) -> Self {
+        let live = Arc::new(Mutex::new(Live::with_history(history)));
+        let target = nut.clone();
+        let state = live.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let reading = read(&target, &secrets).await;
+                let acquired = SystemTime::now();
+                let (sample, error) = match reading {
+                    Ok(sample) => (sample, None),
+                    Err(error) => (Sample::default(), Some(error)),
+                };
+                state
+                    .lock()
+                    .unwrap()
+                    .record(sample, error, acquired, Instant::now(), interval);
+                sleep(Duration::from_secs(interval)).await;
+            }
+        });
+        Self {
+            nut: nut.clone(),
+            interval,
+            live,
+            task,
+        }
+    }
+
+    pub async fn stop(&mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live: Arc<Mutex<Live>>) {
     let hooks = live.lock().unwrap().hooks.clone();
     let monitor = drive(
         &config,
         &dir,
         &live,
-        || read(&config, &secrets),
+        || read(&config.nut, &secrets),
         |level| execute(&config, &dir, &live, &hooks, level),
     );
     if config.nut.secondary && !config.shutdown.dry_run {
@@ -1031,18 +1106,7 @@ impl Rule {
             state.hooks.fire(dir, Event::Pending);
         }
         state.decision = decision;
-        state.history.record(
-            chrono::DateTime::<chrono::Utc>::from(acquired).timestamp_millis(),
-            &sample,
-            config.poll_seconds,
-        );
-        // The desktop can refresh several times between completed polls.
-        state.first_miss = sample.power == Power::Unknown
-            && (state.observed.is_none() || state.sample.power != Power::Unknown);
-        state.sample = sample;
-        state.error = error;
-        state.checked = Some(acquired);
-        state.observed = Some(now);
+        state.record(sample, error, acquired, now, config.poll_seconds);
         launch.then_some(request)
     }
 

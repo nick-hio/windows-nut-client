@@ -16,7 +16,7 @@ function dashboard(passwordless = false) {
   const ui = {};
   for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
-      style: {}, classList: { toggle() {} }, add(option) { this.firstOption ??= option; }, open: false, value: "",
+      style: {}, focus() {}, classList: { toggle() {} }, add(option) { this.firstOption ??= option; }, open: false, value: "",
       setAttribute(key,value) { this[key] = value; },
       removeAttribute(key) { delete this[key]; },
       required: tag.includes("required"), disabled: false, hidden: tag.includes("hidden"),
@@ -37,7 +37,8 @@ function dashboard(passwordless = false) {
     document: Object.assign(document, {
       getElementById: (id) => ui[id],
       createElement: () => ({
-        setAttribute() {},
+        setAttribute(key, value) { this[key] = value; }, focus() {},
+        get children() { return this.cells; },
         append(...nodes) { this.input = nodes[0]; this.lastElementChild = nodes.at(-1); this.cells = nodes; },
         prepend(input) { this.input = input; },
         get valueAsNumber() { return Number(this.value); },
@@ -583,6 +584,7 @@ test("History shows the configured limit and saves a blank field as unlimited", 
   app.ui.history_days.value = "";
   app.replies.push(settings(0), dry, data);
   await app.ui.retentionForm.onsubmit(submit);
+  assert.equal(app.reads.at(-1), "/api/history?source=A");
   assert.equal(app.writes[0].config.history_days, 0);
   assert.equal(app.ui.history_days.value, "");
 });
@@ -906,4 +908,162 @@ test("complete replies and late refreshes do not break the history", async () =>
   await app.poll();
   assert.equal(app.reads.at(-1), "/api/status?since=a.3");
   assert.deepEqual(times(), [1, 2, 3, 5, 6]);
+});
+
+test("monitor drafts keep secondary registration and the PC connection separate", async () => {
+  const app = dashboard();
+  const { ui, replies, writes } = app;
+  await app.login();
+  const nut = {host: "office", port: 3493, ups: "desktop", authenticate: true, secondary: true};
+  const doc = { ...config, config: {nut, poll_seconds: 5, additional: []} };
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.ups.focus = () => {};
+  ui.addUps.onclick();
+  assert.equal(ui.secondaryRow.hidden, true);
+  ui.host.value = "remote";
+  ui.connectionForm.oninput({target: ui.host});
+  assert.equal(ui.authenticate.disabled, true);
+  assert.equal(ui.authenticate.checked, false);
+  assert.equal(ui.authLimit.hidden, false);
+  ui.host.value = "OFFICE";
+  ui.connectionForm.oninput({target: ui.host});
+  assert.equal(ui.authenticate.disabled, false);
+  ui.authenticate.checked = true;
+  ui.ups.value = "rack";
+  replies.push({connected: true});
+  await ui.test.onclick();
+  const rack = {...nut, ups: "rack", secondary: false};
+  assert.deepEqual(writes[0].config.nut, rack);
+  assert.equal(writes[0].monitor_only, true);
+  ui.targets.children[0].children[0].onclick();
+  assert.equal(ui.secondary.checked, true);
+  replies.push({...doc, config: {...doc.config, additional: [rack]}}, dry);
+  await ui.connectionForm.onsubmit(submit);
+  assert.deepEqual(writes[1].config, {...doc.config, additional: [rack]});
+  ui.targets.children[1].children[0].onclick();
+  ui.removeUps.onclick();
+  replies.push(doc, dry);
+  await ui.connectionForm.onsubmit(submit);
+  assert.deepEqual(writes[2].config, doc.config);
+});
+
+test("monitor details follow the source through reordering and clear on removal", async () => {
+  const app = dashboard();
+  const { ui, replies } = app;
+  const rack = {host:"server", ups:"rack", port:3493, state:{power:"forced_shutdown", sampled_at:"2026-12-24T00:00:00Z"}};
+  const missing = {...rack, port:3494, state:{power:"unknown"}, nut_error:"Unavailable"};
+  const data = {...dry, additional:[rack, missing]};
+  await app.login(data);
+  assert.equal(ui.power.textContent, "Online");
+  assert.equal(ui.monitorList.children[1].children[2].textContent, "Unavailable");
+  replies.push({...data, additional:[missing, {...rack, variables:{"ups.serial":"rack-42"}}]});
+  await ui.monitorList.children[0].children[0].onclick();
+  assert.match(app.reads.at(-1), /source=rack%20%40%20server%3A3493/);
+  assert.equal(ui.identity.children[6].hidden, true);
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
+  await ui.home.onclick();
+  replies.push(data);
+  await ui.deviceNav.onclick();
+  assert.equal(ui.devicePicker.children[0]["aria-pressed"], true);
+  assert.equal(ui.identity.children[6].hidden, false);
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "—");
+  await ui.home.onclick();
+  replies.push({...data, additional:[{...rack, variables:{"ups.serial":"rack-42"}}]});
+  await ui.monitorList.children[0].children[0].onclick();
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
+  replies.push(dry);
+  await app.poll();
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "—");
+  assert.equal(ui.monitors.hidden, true);
+  assert.equal(ui.directory.hidden, true);
+});
+
+test("inspecting and editing another UPS keeps This PC pinned to the live primary", async () => {
+  const app = dashboard();
+  const { ui, replies } = app;
+  const tower = { ups: "tower", host: "office", port: 3493, authenticate: false };
+  const rack = { ...tower, ups: "rack", port: 3494 };
+  const state = { power: "on_battery", sampled_at: 1000, battery_percent: 0, runtime_seconds: 42, load_percent: 10 };
+  const status = { ...dry, ...tower, additional: [{ ...rack, state }] };
+  await app.login(status);
+  assert.equal(ui.primaryName.textContent, "tower");
+  assert.equal(ui.source.textContent, "office@3493");
+  assert.equal(ui.monitorList.children[0].children[3].children[0].textContent, "0% charge");
+  replies.push(status);
+  await ui.deviceNav.onclick();
+  ui.deviceSearch.value = "office@3494";
+  ui.deviceSearch.oninput();
+  assert.equal(ui.devicePicker.children[0].hidden, true);
+  replies.push(status);
+  await ui.devicePicker.children[1].onclick();
+  assert.equal(ui.deviceName.textContent, "rack");
+  assert.equal(ui.deviceMetrics.children[1].lastElementChild.textContent, "42 sec");
+  assert.equal(ui.pcName.textContent, "tower");
+  assert.equal(ui.pcEndpoint.textContent, "office@3493");
+  replies.push(status);
+  await ui.pcSource.onclick();
+  assert.equal(ui.devicePicker.children[0].hidden, false);
+  assert.equal(ui.deviceRole.textContent, "This PC");
+  await ui.home.onclick();
+  replies.push({ ...config, config: { nut: tower, additional: [rack], poll_seconds: 5 } });
+  await ui.monitorList.children[0].children[4].children[1].onclick();
+  assert.equal(ui.ups.value, "rack");
+  assert.equal(ui.targets.children[1].children[0]["aria-expanded"], "true");
+  assert.match(ui.connectionStats.textContent, /42 sec/);
+  ui.host.value = "other";
+  ui.connectionForm.oninput({ target: ui.host });
+  assert.equal(ui.connectionStats.textContent, "");
+  assert.equal(ui.pcName.textContent, "tower");
+  replies.push({ ...dry, ...rack, additional: [{ ...tower, state }] });
+  await app.poll();
+  assert.equal(ui.pcName.textContent, "rack");
+  assert.equal(ui.pcEndpoint.textContent, "office@3494");
+  assert.equal(ui.host.value, "other");
+});
+
+test("timeline only draws observed power states within the requested window", () => {
+  const segments = runInNewContext(read("history.js") + "\npowerSegments");
+  const history = [
+    { at: 10, power: "online" }, { at: 30, power: "online" },
+    { at: 40, power: "on_battery" }, { at: 50, power: "on_battery" },
+    { at: 80, power: "unknown", gap: true }, { at: 90, power: "online" },
+  ];
+  assert.deepEqual(structuredClone(segments(history, 20)), [
+    { start: 20, end: 40, power: "online" },
+    { start: 40, end: 50, power: "on_battery" },
+    { start: 80, end: 90, power: "unknown" },
+  ]);
+});
+
+test("timeline aligns devices, filters events and ignores late replies after drill-down", async () => {
+  const app = dashboard();
+  const { ui, replies, reads } = app;
+  const tower = { ...dry, ups: "tower", host: "office", port: 3493 };
+  const rack = { ...tower, ups: "rack<b>", state: { power: "on_battery" } };
+  await app.login({ ...tower, additional: [rack] });
+  const archive = (nut, at) => ({
+    source: nut.ups + " @ office:3493", sources: [], start: 0, end: 3600000,
+    history: [{ at: 0, power: "online" }, { at, power: "on_battery" }, { at: 3600000, power: "on_battery" }],
+  });
+  replies.push(config, archive(tower, 600000), archive(rack, 1200000));
+  await ui.historyNav.onclick();
+  assert.equal(ui.timeline.hidden, false);
+  assert.match(reads.at(-1), /end=3600000&source=rack%3Cb%3E%20%40%20office%3A3493&timeline=60/);
+  assert.equal(ui.lanes.children[0].status.textContent, "Online");
+  assert.match(ui.lanes.children[1].children[1].innerHTML, /40 min/);
+  assert.match(ui.archiveEvents.innerHTML, /rack&lt;b>/);
+  ui.eventDevice.value = "0";
+  ui.eventDevice.onchange();
+  assert.doesNotMatch(ui.archiveEvents.innerHTML, /rack/);
+  let finish;
+  replies.push(new Promise(resolve => { finish = resolve; }));
+  const slow = ui.timeline15.onclick();
+  replies.push(archive(tower, 2400000));
+  await ui.lanes.children[0].children[0].onclick();
+  finish(archive(tower, 1000));
+  await slow;
+  assert.equal(ui.timeline.hidden, true);
+  assert.equal(ui.sourceFilter.value, "tower @ office:3493");
+  assert.equal(ui.readingSection.hidden, false);
 });

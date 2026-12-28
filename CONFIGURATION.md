@@ -1,6 +1,6 @@
 # YAML reference
 
-Keep the YAML file and `.env` together in a private, writable directory. The default is the executable’s directory. A missing YAML file is initialized from [config.example.yaml](config.example.yaml) on startup. The limit is 64 KiB. Duplicate keys, aliases and unknown settings are rejected. Back up the YAML before upgrading. For a downgrade, restore that backup or remove settings the older version does not recognize, such as `shutdown.action`, `nut.secondary` and `notifications`.
+Keep the YAML file and `.env` together in a private, writable directory. The default is the executable’s directory. A missing YAML file is initialized from [config.example.yaml](config.example.yaml) on startup. The limit is 64 KiB. Duplicate keys, aliases and unknown settings are rejected. Back up the YAML before upgrading. For a downgrade, restore that backup or remove settings the older version does not recognize, such as `additional`, `shutdown.action`, `nut.secondary` and `notifications`.
 
 ## Environment
 
@@ -19,7 +19,8 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 
 | Property | Default | Meaning |
 | --- | --- | --- |
-| `nut` | Required | One NUT server and UPS per monitor |
+| `nut` | Required | UPS that protects this PC |
+| `additional` | `[]` | Up to 15 [monitor-only devices](#multiple-ups-devices) |
 | `nut.host` | Required | Hostname or IP reachable from Windows |
 | `nut.port` | `3493` | TCP port, 1–65535 |
 | `nut.ups` | Required | UPS identifier on the server, 1–100 letters, digits, dots, underscores or hyphens |
@@ -39,11 +40,29 @@ The five-second poll timeout includes DNS, connection attempts and reading the r
 
 The client reads [NUT variables](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html) over plain TCP. Restrict this traffic to a trusted network or tunnel. Authentication does not encrypt it. Use a read-only account where needed. Protect dashboard access like access to the configuration files. An administrator can redirect the server connection and enable shutdown.
 
+### Multiple UPS devices
+
+Keep the UPS that powers this PC under `nut`. Add other devices under `additional`. Each combination of UPS name, host and port must be unique. The same UPS name can appear on different servers.
+
+```yaml
+nut: {host: office.local, ups: workstation}
+additional:
+  - {host: office.local, ups: rack, authenticate: true}
+  - {host: storage.local, port: 3494, ups: rack}
+shutdown: {dry_run: true}
+```
+
+Each device polls independently. A timeout or forced shutdown on a monitor-only device has no effect on PC actions. Only devices on the same host and port as `nut` can use the shared NUT credentials. Leave `secondary` off for additional devices. Changing only `additional` preserves the PC countdown. Changing the shared poll interval restarts polling on all devices.
+
+The archive stores each device separately. Disk use grows with the number of devices. Retention also applies to devices you remove.
+
+All devices share a 256-entry history queue and a 256-entry retry buffer. More devices fill these buffers sooner during storage outages. The dashboard reports storage trouble for the entire archive. Missing readings can leave gaps in any device’s history. Polling and power decisions continue.
+
 ### Secondary registration
 
 Leave `nut.secondary` off for read-only monitoring. To join coordinated shutdowns, give the account `upsmon secondary` permission on the NUT server. Set `nut.authenticate` and `nut.secondary` to `true`. Turning off **Authentication** in the dashboard also clears **Register as secondary**. Changing either setting restarts monitoring and resets active countdowns. Verify the installation before enabling live actions. Dry run, discovery and connection tests never register.
 
-In live mode WNC opens a separate [NUT LOGIN session](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html#_login). It checks the connection every 15 seconds and retries after five seconds on failure. If the server accepts the login but restricts or does not recognize the login count query, WNC keeps the session open. Check **Device** or **Diagnostics** for registration errors. Polling continues independently. Without registration, the primary may cut power before this PC stops.
+In live mode WNC opens a separate [NUT LOGIN session](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html#_login). It checks the connection every 15 seconds and retries after five seconds on failure. If the server accepts the login but restricts or does not recognize the login count query, WNC keeps the session open. Check **Devices** or **Diagnostics** for registration errors. Polling continues independently. Without registration, the primary may cut power before this PC stops.
 
 A failed command keeps the login. Sleep and hibernation leave the login open. If the connection drops, WNC can reconnect on wake. A primary may wait its full HOSTSYNC interval for a sleeping PC. After Windows accepts a shutdown request, WNC releases the login and retries registration on mains recovery or when duplicate suppression expires. A normal exit or configuration restart also closes the connection. The primary can time out. A disconnect does not prove Windows finished shutting down. Allow time for a poll, hooks and Windows shutdown. Prefer shutdown for coordinated installations because a suspended PC cannot process a later FSD.
 
