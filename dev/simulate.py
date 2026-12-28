@@ -223,10 +223,26 @@ def dashboard_port(process, directory):
 
 
 @contextmanager
+def runtime_directory():
+    directory = Path(tempfile.mkdtemp(prefix="wnc-"))
+    try:
+        yield directory
+    finally:
+        # Windows can keep the copied executable locked briefly after process.wait().
+        for attempt in range(51):
+            try:
+                shutil.rmtree(directory)
+                break
+            except PermissionError:
+                if attempt == 50:
+                    raise
+                time.sleep(0.1)
+
+
+@contextmanager
 def simulation(state="online", record=False):
     executable = build()
-    with tempfile.TemporaryDirectory(prefix="wnc-") as folder, NutServer() as nut:
-        directory = Path(folder)
+    with runtime_directory() as directory, NutServer() as nut:
         # WNC reads .env beside both the executable and the configuration.
         binary = shutil.copy2(executable, directory)
         port = nut.server_address[1]
@@ -307,7 +323,7 @@ def screenshots(url, output, sync_playwright):
             print(path, flush=True)
 
         page.locator("#intervals .event").first.wait_for()
-        page.locator("#monitorList .monitorStats").last.wait_for()
+        page.locator("#monitorList .monitorStats:visible").nth(len(DEVICES) - 2).wait_for()
         capture("overview")
         page.locator("#rules").click()
         capture("rules", page.locator("#editor"))
@@ -387,7 +403,7 @@ def main():
                     sys.exit(str(error))
                 print(error, flush=True)
         if not received_command and not sys.stdin.isatty():
-            print("Stdin closed without commands. Pipe 'wait 600' to hold the dashboard open.", file=sys.stderr)
+            sys.exit("Stdin closed without commands. Pipe 'wait 600' to hold the dashboard open.")
 
 
 if __name__ == "__main__":
@@ -400,6 +416,6 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        pass
+        sys.exit(130)
     except RuntimeError as error:
         sys.exit(str(error))

@@ -3,19 +3,26 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 from urllib.parse import urlparse
 
-from simulate import DEVICES, api, reading, simulation
+from simulate import DEVICES, api, reading, runtime_directory, simulation
 
 CLI = [sys.executable, Path(__file__).with_name("simulate.py")]
 
 
 class SimulationTest(unittest.TestCase):
+    def test_cleanup_retries_a_locked_recorder(self):
+        with patch("simulate.shutil.rmtree", wraps=shutil.rmtree, side_effect=[PermissionError(), DEFAULT]):
+            with runtime_directory() as directory:
+                (directory / "wnc.exe").touch()
+        self.assertFalse(directory.exists())
+
     def test_cli_sessions(self):
         command = [*CLI, "--state", "low"]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as cli:

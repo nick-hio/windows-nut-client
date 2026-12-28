@@ -1,6 +1,6 @@
 # Simulate WNC
 
-From a source checkout with [Rust and the build tools](../README.md#development) and Python 3.10 or later, run:
+Use a source checkout with [Rust and the build tools](../README.md#development) and Python 3.10 or later. On Linux, use `python3` in place of `python`.
 
 ```powershell
 python dev/simulate.py
@@ -8,7 +8,7 @@ python dev/simulate.py
 
 Open the printed **Dashboard** URL. In the same terminal, type `outage` and press Enter. Watch the charge fall, the countdown start, low battery bypass the delay and mains return. After 50 seconds the UPS is fully charged. Type `online` to restore power early.
 
-**Background runs and agents** need an open input stream. If the shell closes stdin at startup, the simulator exits immediately. To hold the dashboard open for ten minutes without an interactive terminal, pipe a timed command. The run cleans up automatically when the wait ends.
+**Background runs and agents** need an open input stream. If stdin closes without a command, the script exits with an error. To hold the dashboard open for ten minutes without an interactive terminal, pipe a timed command. The run cleans up automatically when the wait ends.
 
 ```powershell
 'wait 600' | python dev/simulate.py --state battery
