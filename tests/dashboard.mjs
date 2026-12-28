@@ -16,7 +16,7 @@ function dashboard(passwordless = false) {
   const ui = {};
   for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
-      style: {}, matches() { return false; }, focus() {}, classList: { toggle() {} }, add(option) { this.firstOption ??= option; }, open: false, value: "",
+      style: {}, focus() {}, classList: { toggle() {} }, add(option) { this.firstOption ??= option; }, open: false, value: "",
       setAttribute(key,value) { this[key] = value; },
       removeAttribute(key) { delete this[key]; },
       required: tag.includes("required"), disabled: false, hidden: tag.includes("hidden"),
@@ -35,7 +35,7 @@ function dashboard(passwordless = false) {
   const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
     window: { scrollTo() {} }, structuredClone,
     document: Object.assign(document, {
-      addEventListener() {},
+      querySelectorAll() { return []; },
       getElementById: (id) => ui[id],
       createElement: () => ({
         setAttribute(key, value) { this[key] = value; }, focus() {},

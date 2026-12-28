@@ -207,7 +207,7 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
         );
         ensure!(
             !nut.authenticate || nut.same_server(&config.nut),
-            "{} cannot authenticate. Use this PC's NUT server and port or turn off authentication.",
+            "{} cannot authenticate. Use the main UPS's NUT server and port or turn off authentication.",
             nut.source()
         );
     }

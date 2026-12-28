@@ -60,9 +60,9 @@ For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#second
 
 ### Monitor additional UPS devices
 
-The **This PC** panel shows the name and address of the UPS that controls power actions. Select its name to inspect it. Only this device can start or cancel a countdown, trigger hooks, register as a secondary or change the tray icon and notifications. Diagnostics, the Overview chart and the public power API also follow this device.
+The **Protection** panel shows the name and address of the UPS that controls power actions. Select its name to inspect it. Only this device can start or cancel a countdown, trigger hooks, register as a secondary or change the tray icon and notifications. Diagnostics, the Overview chart and the public power API also follow this device.
 
-1. In **Configuration**, select **Add UPS**. Check the server and port. Authentication is available only on the same server and port as **This PC**.
+1. In **Configuration**, select **Add UPS**. Check the server and port. Authentication is available only on the same server and port as the **Main UPS**.
 2. Discover or enter another UPS name. Select **Test connection**, then **Save changes**.
 3. On **Overview**, find the **Monitor only** section. Select a UPS name to inspect its variables, or **History** for its readings.
 
@@ -90,7 +90,7 @@ Upgrades import an existing `.password` file before considering any old setup to
 
 ## Set shutdown rules
 
-Select **Edit rules** under **This PC**. Choose a shutdown reason from the codes Windows reports, or keep the system default. See [power event commands](CONFIGURATION.md#power-event-commands) for local scripts. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
+Select **Edit rules** under **Protection**. Choose a shutdown reason from the codes Windows reports, or keep the system default. See [power event commands](CONFIGURATION.md#power-event-commands) for local scripts. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
 
 Choose **Shut down**, **Hibernate** or **Sleep** for ordinary battery rules. Windows must support the chosen action. Monitoring pauses while the PC is suspended. Sleep still consumes power and can lose unsaved work if the UPS runs out. Low battery, forced shutdown and configured contact loss always request shutdown while the monitor is running.
 
@@ -104,7 +104,7 @@ With the initial settings, either threshold starts a 60-second delay while the U
 | Runtime at or below | 5 minutes |
 | Time on battery | Off |
 
-Choose minutes or seconds for runtime and time on battery. Select **Save changes** and check the rule summary under **This PC**.
+Choose minutes or seconds for runtime and time on battery. Select **Save changes** and check the rule summary under **Protection**.
 
 <img src="docs/rules.png" width="540" alt="Edit rules with Dry run on, Shut down selected, a 25% charge threshold, 5 minutes of runtime and a 60-second delay" />
 
@@ -142,7 +142,7 @@ Change the time zone on **Overview**, or preview it in **Preferences** and selec
 
 ## Manage settings
 
-In **Configuration**, expand **Saved configuration** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
+In **Configuration**, select **Saved configuration** next to **Add UPS** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
 
 The monitor validates each configuration save and backs up the previous file as `config.yaml.bak`. Saving connection settings, rules or app preferences through the forms removes YAML comments. Use **Edit YAML** to keep comments.
 

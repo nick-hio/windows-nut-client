@@ -85,7 +85,7 @@ for (const m of [15, 60, 360, 720, 1440]) {
   };
 }
 window.onresize = document.onvisibilitychange = () => {
-  hideHelp();
+  positionHelp();
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 };
 const labels = {
@@ -629,7 +629,10 @@ function fillPage(doc, index = 0) {
   }
 }
 function setPage(next) {
-  if (next !== page) window.scrollTo(0, 0);
+  if (next !== page) {
+    hideHelp();
+    window.scrollTo(0, 0);
+  }
   if (page === "device" && next !== page) clearDeviceReading();
   page = next;
   if (lastStatus?.updates) showUpdates(lastStatus.updates);
@@ -714,25 +717,39 @@ $("showConfig").onclick = () => {
 
 // Use the top layer so the help stays visible inside narrow panels.
 const help = $("help");
-function showHelp(event) {
-  const button = event.target.closest(".info");
-  if (!button) return;
-  const rect = button.getBoundingClientRect();
+let helpButton;
+function showHelp(button) {
+  helpButton = button;
   help.textContent = button.getAttribute("aria-label");
+  positionHelp();
+}
+function positionHelp() {
+  if (!helpButton) return;
+  const rect = helpButton.getBoundingClientRect();
+  if (rect.bottom <= 0 || rect.top >= innerHeight || !rect.width) return hideHelp();
   help.showPopover();
   help.style.left = Math.max(8, Math.min(rect.left, innerWidth - help.offsetWidth - 8)) + "px";
   help.style.top = (rect.bottom + help.offsetHeight + 8 < innerHeight
     ? rect.bottom + 6 : rect.top - help.offsetHeight - 6) + "px";
 }
 function hideHelp() {
-  if (help.matches(":popover-open")) help.hidePopover();
+  helpButton = null;
+  help.hidePopover?.();
 }
-document.addEventListener("focusin", showHelp);
-document.addEventListener("focusout", hideHelp);
-document.onmouseover = showHelp;
-document.onmouseout = hideHelp;
+for (const button of document.querySelectorAll(".info")) {
+  if (!help.showPopover) {
+    button.title = button.getAttribute("aria-label");
+    continue;
+  }
+  button.onmouseenter = button.onfocus = () => showHelp(button);
+  button.onmouseleave = button.onblur = () => {
+    if (button !== helpButton || button.matches(":hover, :focus")) return;
+    if (document.activeElement?.matches(".info")) showHelp(document.activeElement);
+    else hideHelp();
+  };
+}
 document.onkeydown = event => { if (event.key === "Escape") hideHelp(); };
-document.onscroll = hideHelp;
+document.onscroll = positionHelp;
 
 function updateConnectionStatus(data) {
   const live = [data, ...(data.additional ?? [])];
