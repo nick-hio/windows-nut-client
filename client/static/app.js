@@ -85,6 +85,7 @@ for (const m of [15, 60, 360, 720, 1440]) {
   };
 }
 window.onresize = document.onvisibilitychange = () => {
+  hideHelp();
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 };
 const labels = {
@@ -256,7 +257,12 @@ function show(data, requestedAt) {
   setText("sample", state.sampled_at
     ? "Updated " + formatDate(state.sampled_at)
     : data.nut_error || "No current UPS data");
-  $("charge").style.width = (state.battery_percent ?? 0) + "%";
+  const percent = state.battery_percent ?? 0;
+  $("charge").style.width = percent + "%";
+  // Interpolate red → amber → green, with solid colors at the extremes.
+  const hue = percent <= 50 ? Math.max(5, percent) - 5
+    : 45 + 95 * (Math.min(99, percent) - 50) / 49;
+  $("charge").style.backgroundColor = `hsl(${hue} 85% 52%)`;
   const seconds = state.runtime_seconds;
   for (const [id, value, unit] of [
     ["battery", state.battery_percent, "%"],
@@ -586,8 +592,8 @@ function fillPage(doc, index = 0) {
   if (page === "configuration") {
     connections = structuredClone([doc.config.nut, ...(doc.config.additional ?? [])]);
     $("poll_seconds").value = doc.config.poll_seconds;
-    $("sharedFields").hidden = true;
-    $("sharedSettings").setAttribute("aria-expanded", "false");
+    $("savedConfig").hidden = true;
+    $("showConfig").setAttribute("aria-expanded", "false");
     if (typeof index === "string") {
       const target = connections.findIndex(nut => sourceName(nut) === index);
       editTarget(Math.max(0, target));
@@ -623,6 +629,7 @@ function fillPage(doc, index = 0) {
   }
 }
 function setPage(next) {
+  if (next !== page) window.scrollTo(0, 0);
   if (page === "device" && next !== page) clearDeviceReading();
   page = next;
   if (lastStatus?.updates) showUpdates(lastStatus.updates);
@@ -699,13 +706,33 @@ $("copy").onclick = async () => {
   }
 };
 let connections, targetIndex;
-$("sharedSettings").onclick = () => {
-  const fields = $("sharedFields");
-  if (!fields.hidden && !$("poll_seconds").reportValidity()) return;
-  fields.hidden = !fields.hidden;
-  $("sharedSettings").setAttribute("aria-expanded", String(!fields.hidden));
-  if (!fields.hidden) $("poll_seconds").focus();
+$("showConfig").onclick = () => {
+  const preview = $("savedConfig");
+  preview.hidden = !preview.hidden;
+  $("showConfig").setAttribute("aria-expanded", String(!preview.hidden));
 };
+
+// Use the top layer so the help stays visible inside narrow panels.
+const help = $("help");
+function showHelp(event) {
+  const button = event.target.closest(".info");
+  if (!button) return;
+  const rect = button.getBoundingClientRect();
+  help.textContent = button.getAttribute("aria-label");
+  help.showPopover();
+  help.style.left = Math.max(8, Math.min(rect.left, innerWidth - help.offsetWidth - 8)) + "px";
+  help.style.top = (rect.bottom + help.offsetHeight + 8 < innerHeight
+    ? rect.bottom + 6 : rect.top - help.offsetHeight - 6) + "px";
+}
+function hideHelp() {
+  if (help.matches(":popover-open")) help.hidePopover();
+}
+document.addEventListener("focusin", showHelp);
+document.addEventListener("focusout", hideHelp);
+document.onmouseover = showHelp;
+document.onmouseout = hideHelp;
+document.onkeydown = event => { if (event.key === "Escape") hideHelp(); };
+document.onscroll = hideHelp;
 
 function updateConnectionStatus(data) {
   const live = [data, ...(data.additional ?? [])];
@@ -753,7 +780,7 @@ function editTarget(index) {
     }
     const role = document.createElement("span");
     role.className = i ? "monitorRole" : "pcRole";
-    role.textContent = i ? "Monitor only" : "This PC";
+    role.textContent = i ? "Monitor only" : "Main UPS";
     button.append(document.createElement("b"), role, document.createElement("span"), document.createElement("span"));
     button.onclick = () => {
       if (i === targetIndex || saving || !$("connectionForm").reportValidity()) return;
@@ -1045,7 +1072,7 @@ function showDirectory(devices) {
     picker.replaceChildren();
     devices.forEach((nut, i) => {
       const source = i ? sourceName(nut) : "";
-      const button = upsButton(nut, i ? "Monitor only" : "This PC", () => {
+      const button = upsButton(nut, i ? "Monitor only" : "Main UPS", () => {
         selectedDevice = source;
         showDevice(lastStatus);
         return refresh();
@@ -1056,7 +1083,7 @@ function showDirectory(devices) {
       const name = document.createElement("b");
       name.textContent = nut.ups;
       const role = document.createElement("span");
-      role.textContent = i ? "" : "This PC";
+      role.textContent = i ? "" : "Main UPS";
       title.append(name, role);
       const address = document.createElement("span");
       address.className = "source";
@@ -1100,7 +1127,7 @@ function showDevice(primary) {
   const v = deviceReading.variables ?? {};
   renderVariables(deviceReading);
   setText("deviceName", data.ups);
-  setText("deviceRole", selected ? "Monitor only" : "This PC");
+  setText("deviceRole", selected ? "Monitor only" : "Main UPS");
   setText("deviceSource", endpoint(data));
   showPower($("devicePower"), data);
   const [battery, duration, percent] = metrics(data.state);
@@ -1203,7 +1230,7 @@ function showHealth(data) {
   const [server, protocol] = diagnostics?.versions ?? [];
   facts("health", [
     ["NUT server", server], ["Protocol", protocol], ["Secondary", registrationStatus(data)],
-    ["UPS", data.additional?.length ? "This PC · " + sourceName(data) : data.ups + " @ " + data.host], ["Variables", String(data.variable_count ?? 0)],
+    ["UPS", data.additional?.length ? "Main UPS · " + sourceName(data) : data.ups + " @ " + data.host], ["Variables", String(data.variable_count ?? 0)],
     ["Last reading", data.state.sampled_at && formatDate(data.state.sampled_at)],
     ["Connection error", data.nut_error], ["Power action error", data.shutdown_error],
   ]);

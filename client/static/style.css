@@ -5,6 +5,8 @@
 }
 body {
   margin: 0;
+  min-height: 100dvh;
+  display: flow-root;
 }
 button {
   font: inherit;
@@ -60,6 +62,8 @@ body {
   color: var(--ink);
   background:
     radial-gradient(ellipse at 0 0, #def4ff, transparent 56%), linear-gradient(155deg, #e2e1ff 38%, #ffe6fc);
+  background-attachment: fixed;
+  background-repeat: no-repeat;
   font-variant-numeric: tabular-nums;
   --accent: #4b47c4;
   --soft: #efefff;
@@ -473,19 +477,27 @@ main {
 }
 .cell > div {
   height: 100%;
-  background: linear-gradient(#baffd2, #55e3ab 40%, #09a988);
-  display: grid;
-  place-items: center;
+  background-image: linear-gradient(#fff6, transparent 45%, #0002);
   border-radius: 8px;
-  box-shadow: inset 0 1px 3px #0085646b;
+  box-shadow: inset 0 1px 3px #0002;
 }
 .cell svg {
-  color: #064f48;
-  fill: #064f48;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: #18314a;
+  fill: currentColor;
   height: 24px;
   width: 20px;
 }
 .swirl {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+}
+.swirl::before {
+  content: "";
   position: absolute;
   inset: 33% -56% -16% -71%;
   background: radial-gradient(
@@ -1687,7 +1699,7 @@ summary:hover { color: var(--accent); }
   margin-bottom: 0;
 }
 
-/* The sidebar always follows the PC, even when inspecting another UPS. */
+/* Keep protection and navigation visible as the page scrolls. */
 .upsLink {
   flex-wrap: wrap;
   min-width: 0;
@@ -1720,8 +1732,25 @@ summary:hover { color: var(--accent); }
 #pcSource .source, #monitorList .source { font-size: 14px; }
 .computer .row { margin-top: 10px; }
 @media (min-width: 931px) {
+  aside {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    height: 100dvh;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  aside > * { flex-shrink: 0; }
   .local { margin-top: 26px; }
   .computer { padding-bottom: 14px; margin-bottom: 14px; }
+}
+@media (min-width: 931px) and (max-height: 920px) {
+  aside { padding-block: 16px; }
+  aside .logo { margin-bottom: 14px; }
+  aside nav { gap: 2px; }
+  aside nav button, .logout { height: 40px; }
+  .local { margin-top: 14px; padding-block: 14px; }
+  .local .rule { height: 38px; }
 }
 @media (max-width: 930px) {
   .computer .row { margin-top: 0; }
@@ -1841,9 +1870,37 @@ summary:hover { color: var(--accent); }
 /* The open connection shares the same form and save action as the other drafts. */
 #connectionForm { container-type: inline-size; }
 .connectionHeading { flex-wrap: wrap; margin: 27px 0 16px; }
-#sharedSettings[aria-expanded="true"] { background: var(--soft); color: var(--accent); }
-#sharedFields { padding-inline: 23px; margin-bottom: 14px; }
-#sharedFields .formrow { min-height: 74px; }
+#showConfig[aria-expanded="true"] { background: var(--soft); color: var(--accent); }
+.configTools { flex-wrap: wrap; gap: 8px; }
+#savedConfig { margin-bottom: 16px; }
+#savedConfig pre { max-height: 45dvh; }
+#sharedFields { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 15px 23px; }
+#sharedFields .formrow { min-height: 0; gap: 10px; margin-left: auto; }
+#sharedFields label { margin: 0; }
+.info {
+  min-height: 0;
+  padding: 0;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: var(--accent);
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  font-weight: 700;
+}
+.info:hover, .info:focus { background: var(--soft); }
+#help {
+  pointer-events: none;
+  margin: 0;
+  background: var(--ink);
+  color: white;
+  border: none;
+  border-radius: 10px;
+  padding: 10px 14px;
+  width: min(290px, 94vw);
+  font-size: 15px;
+  line-height: 1.4;
+}
 #poll_seconds { width: 110px; }
 #targets { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .connectionToggle {
@@ -1898,9 +1955,11 @@ summary:hover { color: var(--accent); }
 #connectionFields .actions { padding-top: 18px; margin-top: 0; }
 #connectionFields .actions button { padding-inline: 20px; }
 #removeUps { margin-right: auto; color: #a42c42; }
-.savedConfig { margin-top: 14px; }
-.savedConfig summary { padding: 19px 23px; }
-.savedConfig .code { padding-top: 0; border: none; box-shadow: none; }
+@container (width < 580px) {
+  #sharedFields .formrow { width: 100%; }
+  #poll_seconds { margin-left: auto; }
+  .configTools button { font-size: 14px; padding-inline: 9px; gap: 5px; }
+}
 @container (width < 860px) {
   .connectionGrid { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .connectionGrid > div + div { border-top: 1px solid var(--border); }
@@ -1910,7 +1969,7 @@ summary:hover { color: var(--accent); }
 }
 @container (width < 490px) {
   .connectionHeading { margin-top: 14px; }
-  .connectionHeading button, #connectionFields .actions button { padding-inline: 9px; font-size: 14px; }
+  #connectionFields .actions button { padding-inline: 9px; font-size: 14px; }
   .connectionToggle, #sharedFields, #connectionFields { padding-inline: 12px; }
   .connectionToggle { grid-template-columns: 13px 1fr 1fr; gap: 7px 10px; font-size: 14px; }
   .connectionToggle::before { margin: 0; }

@@ -16,7 +16,7 @@ function dashboard(passwordless = false) {
   const ui = {};
   for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
-      style: {}, focus() {}, classList: { toggle() {} }, add(option) { this.firstOption ??= option; }, open: false, value: "",
+      style: {}, matches() { return false; }, focus() {}, classList: { toggle() {} }, add(option) { this.firstOption ??= option; }, open: false, value: "",
       setAttribute(key,value) { this[key] = value; },
       removeAttribute(key) { delete this[key]; },
       required: tag.includes("required"), disabled: false, hidden: tag.includes("hidden"),
@@ -33,8 +33,9 @@ function dashboard(passwordless = false) {
   let poll, tick, now = 0;
   const replies = [], writes = [], reads = [], document = {};
   const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
-    window: {}, structuredClone,
+    window: { scrollTo() {} }, structuredClone,
     document: Object.assign(document, {
+      addEventListener() {},
       getElementById: (id) => ui[id],
       createElement: () => ({
         setAttribute(key, value) { this[key] = value; }, focus() {},
@@ -979,7 +980,7 @@ test("monitor details follow the source through reordering and clear on removal"
   assert.equal(ui.directory.hidden, true);
 });
 
-test("inspecting and editing another UPS keeps This PC pinned to the live primary", async () => {
+test("inspecting and editing another UPS keeps Main UPS pinned to the live primary", async () => {
   const app = dashboard();
   const { ui, replies } = app;
   const tower = { ups: "tower", host: "office", port: 3493, authenticate: false };
@@ -1004,7 +1005,7 @@ test("inspecting and editing another UPS keeps This PC pinned to the live primar
   replies.push(status);
   await ui.pcSource.onclick();
   assert.equal(ui.devicePicker.children[0].hidden, false);
-  assert.equal(ui.deviceRole.textContent, "This PC");
+  assert.equal(ui.deviceRole.textContent, "Main UPS");
   await ui.home.onclick();
   replies.push({ ...config, config: { nut: tower, additional: [rack], poll_seconds: 5 } });
   await ui.monitorList.children[0].children[4].children[1].onclick();
@@ -1066,4 +1067,26 @@ test("timeline aligns devices, filters events and ignores late replies after dri
   assert.equal(ui.timeline.hidden, true);
   assert.equal(ui.sourceFilter.value, "tower @ office:3493");
   assert.equal(ui.readingSection.hidden, false);
+});
+
+test("battery hue follows the charge and clamps at red and green", async () => {
+  const app = dashboard();
+  await app.login();
+  for (const [percent, hue] of [[0,0], [5,0], [25,20], [50,45], [75,93.47], [99,140], [100,140]]) {
+    app.replies.push({ ...dry, state: { ...dry.state, battery_percent: percent } });
+    await app.poll();
+    assert.equal(app.ui.charge.style.width, percent + "%");
+    assert.equal(Math.round(parseFloat(app.ui.charge.style.backgroundColor.slice(4)) * 100) / 100, hue);
+  }
+});
+
+test("shared polling stays visible when opening saved YAML", async () => {
+  const app = dashboard();
+  await app.login();
+  app.replies.push(config);
+  await app.ui.settings.onclick();
+  assert.equal(app.ui.savedConfig.hidden, true);
+  app.ui.showConfig.onclick();
+  assert.equal(app.ui.savedConfig.hidden, false);
+  assert.equal(app.ui.sharedFields.hidden, false);
 });
