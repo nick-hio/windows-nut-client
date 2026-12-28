@@ -497,7 +497,8 @@ impl Archive {
         )
     }
 
-    // Rows are stored as JSON, so copy each valid one into the response text.
+    // Serialize typed rows on the reader thread. Missing metrics stay null and
+    // unknown database fields never reach the browser.
     pub fn page(&self, request: Page) -> anyhow::Result<String> {
         let db = self.reader()?;
         let sources = db
@@ -525,23 +526,32 @@ impl Archive {
             params![name, end],
             |r| r.get(0),
         )?;
-        let mut page = serde_json::json!({"start":start,"end":end,"older":older,"newer":newer.map(|at|(at+DAY/4).min(now)),"source":name,"sources":sources}).to_string();
-        page.pop();
-        page.push_str(",\"history\":[");
-        query(&db, &name, start, end, |_, json| {
-            page.push_str(json);
-            page.push(',');
-        })?;
-        if page.ends_with(',') {
-            page.pop();
+        #[derive(Serialize)]
+        struct Response {
+            start: i64,
+            end: i64,
+            older: Option<i64>,
+            newer: Option<i64>,
+            source: String,
+            sources: Vec<String>,
+            history: Vec<Point>,
         }
-        page.push_str("]}");
-        Ok(page)
+        let mut history = Vec::new();
+        query(&db, &name, start, end, |point| history.push(point))?;
+        Ok(serde_json::to_string(&Response {
+            start,
+            end,
+            older,
+            newer: newer.map(|at| (at + DAY / 4).min(now)),
+            source: name,
+            sources,
+            history,
+        })?)
     }
 }
 fn recent(db: &Connection, name: &str, end: i64) -> anyhow::Result<History> {
     let mut history = History::default();
-    query(db, name, end - DAY, end, |point, _| history.push(point))?;
+    query(db, name, end - DAY, end, |point| history.push(point))?;
     Ok(history)
 }
 
@@ -550,7 +560,7 @@ fn query(
     name: &str,
     start: i64,
     end: i64,
-    mut each: impl FnMut(Point, &str),
+    mut each: impl FnMut(Point),
 ) -> anyhow::Result<()> {
     // One preceding sample distinguishes a continuing outage from a new event.
     let mut stmt=db.prepare("SELECT point FROM samples WHERE source=?1 AND at BETWEEN COALESCE((SELECT max(at) FROM samples WHERE source=?1 AND at<?2),?2) AND ?3 ORDER BY at")?;
@@ -558,7 +568,7 @@ fn query(
     while let Some(row) = rows.next()? {
         let json = row.get_ref(0)?.as_str()?;
         if let Ok(point) = serde_json::from_str(json) {
-            each(point, json);
+            each(point);
         } else if let Some(path) = db.path().and_then(|s| Path::new(s).parent()) {
             crate::log::record(path, "Skipping malformed history row");
         }
@@ -655,7 +665,10 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
     db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;").unwrap();
     let good = r#"{"at":1,"power":"online","battery":97.5,"load":null,"gap":false,"update":null}"#;
     for (at, row) in [
-        (1, good),
+        (
+            1,
+            r#"{"at":1,"power":"online","battery":97.5,"gap":false,"extra":42}"#,
+        ),
         (2, "{"),
         (
             3,
