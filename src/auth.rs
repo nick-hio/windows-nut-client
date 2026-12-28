@@ -303,8 +303,18 @@ pub async fn logout(State(app): State<Shared>, headers: axum::http::HeaderMap) -
     Ok(Json(json!({})))
 }
 
-#[tokio::test]
-async fn a_login_must_wait_for_the_previous_hash_even_after_its_client_left() {
+#[test]
+fn a_login_must_wait_for_the_previous_hash_even_after_its_client_left() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(check_cancelled_login());
+}
+
+#[cfg(test)]
+async fn check_cancelled_login() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
     let raw = include_str!("../config.example.yaml").to_owned();
@@ -334,17 +344,22 @@ async fn a_login_must_wait_for_the_previous_hash_even_after_its_client_left() {
             }),
         )
     };
-    // Drop the request while its hash runs, then skip the one second delay.
-    assert!(
-        tokio::time::timeout(Duration::ZERO, attempt())
-            .await
-            .is_err()
-    );
+    // Hold the only blocking worker until the cancelled login has queued its
+    // hash. This makes the test independent of how fast the hash completes.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let blocker = tokio::task::spawn_blocking(move || held.recv());
+    tokio::select! {
+        biased;
+        _ = attempt() => panic!("Hash finished before the worker was released"),
+        _ = std::future::ready(()) => {}
+    }
     app.lock().await.auth.next = None;
-    assert_eq!(
-        attempt().await.unwrap_err().0,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    let rejected = tokio::time::timeout(Duration::from_secs(5), attempt())
+        .await
+        .expect("Overlapping login queued a second hash");
+    assert_eq!(rejected.unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
+    release.send(()).unwrap();
+    blocker.await.unwrap().unwrap();
     let hashing = app.lock().await.auth.hashing.clone();
     drop(hashing.lock().await);
     assert!(attempt().await.is_ok());
