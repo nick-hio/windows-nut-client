@@ -422,8 +422,8 @@
               <h2>Shared settings</h2>
               <div class="formrow">
                 <label class="row" for="poll_seconds">Poll interval (seconds)</label>
-                <button type="button" class="pointer info" aria-label="How often WNC checks each UPS. The “Lost contact on battery” timeout must be at least twice this interval.">i</button>
-                <input id="poll_seconds" type="number" min="1" max="60" required />
+                <button type="button" class="pointer info" id="pollInfo" aria-label="How often WNC checks each UPS. The “Lost contact on battery” timeout must be at least twice this interval.">i</button>
+                <input id="poll_seconds" aria-describedby="pollInfo" type="number" min="1" max="60" required />
               </div>
             </div>
             <h2 class="connectionHeading">UPS connections</h2>
@@ -467,8 +467,8 @@
               </div>
               <div class="formrow" id="secondaryRow">
                 <label class="pointer" for="secondary"><b>Register as secondary</b></label>
-                <button type="button" class="pointer info" aria-label="Register this machine with the NUT server for coordinated shutdown. Requires authentication and live mode.">i</button>
-                <input type="checkbox" role="switch" class="switch pointer" id="secondary" />
+                <button type="button" class="pointer info" id="secondaryInfo" aria-label="Register this machine with the NUT server for coordinated shutdown. Requires authentication and live mode.">i</button>
+                <input type="checkbox" role="switch" class="switch pointer" id="secondary" aria-describedby="secondaryInfo" />
               </div>
               <div class="probeRow">
                 <button class="pointer test" type="button" id="test">

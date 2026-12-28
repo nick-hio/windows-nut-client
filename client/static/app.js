@@ -306,6 +306,7 @@ function show(data, requestedAt) {
   }
   if (page === "overview") renderHistory(data);
   if (page === "prefs") $("prefZone").onchange();
+  positionHelp();
 }
 let changingCountdown = false;
 async function changeCountdown(choice) {
@@ -366,6 +367,7 @@ async function refresh() {
     lastStatus = undefined;
     if (modal) $(modal).close();
     $("passwordDialog").close();
+    hideHelp();
     $("dashboard").hidden = true;
     if ($("logout").hidden) {
       $("reconnect").hidden = false;
@@ -730,8 +732,9 @@ function positionHelp() {
   if (rect.bottom <= 0 || rect.top >= innerHeight || !rect.width) return help.hidePopover();
   if (!help.matches(":popover-open")) help.showPopover();
   help.style.left = Math.max(8, Math.min(rect.left, innerWidth - help.offsetWidth - 8)) + "px";
-  help.style.top = (rect.bottom + help.offsetHeight + 8 < innerHeight
-    ? rect.bottom + 6 : rect.top - help.offsetHeight - 6) + "px";
+  const top = rect.bottom + help.offsetHeight + 8 < innerHeight
+    ? rect.bottom + 6 : rect.top - help.offsetHeight - 6;
+  help.style.top = Math.max(8, top) + "px";
 }
 function hideHelp() {
   helpButton = null;
@@ -744,8 +747,9 @@ for (const button of document.querySelectorAll(".info")) {
   }
   button.onmouseenter = button.onfocus = () => showHelp(button);
   button.onmouseleave = button.onblur = () => {
-    if (button !== helpButton || button.matches(":hover, :focus")) return;
-    if (document.activeElement?.matches(".info")) showHelp(document.activeElement);
+    if (button !== helpButton || button.matches(":hover, :focus-visible")) return;
+    const next = document.querySelector(".info:hover, .info:focus-visible");
+    if (next) showHelp(next);
     else hideHelp();
   };
 }

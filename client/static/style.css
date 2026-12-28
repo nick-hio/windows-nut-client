@@ -60,14 +60,19 @@ body {
     16px Figtree,
     sans-serif;
   color: var(--ink);
-  background:
-    radial-gradient(ellipse at 0 0, #def4ff, transparent 56%), linear-gradient(155deg, #e2e1ff 38%, #ffe6fc);
-  background-attachment: fixed;
-  background-repeat: no-repeat;
   font-variant-numeric: tabular-nums;
   --accent: #4b47c4;
   --soft: #efefff;
   --radius: 17px;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 0 0, #def4ff, transparent 56%), linear-gradient(155deg, #e2e1ff 38%, #ffe6fc);
 }
 h1 {
   margin: 0;

@@ -48,6 +48,7 @@ function dashboard(passwordless = false) {
     window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
     document: Object.assign(document, {
       querySelectorAll() { return [info]; },
+      querySelector() { return this.hovered; },
       getElementById: (id) => ui[id],
       createElement: () => ({
         setAttribute(key, value) { this[key] = value; }, focus() {},
@@ -1128,4 +1129,15 @@ test("help follows keyboard focus across pointer movement and scrolling until di
   assert.equal(ui.help.open, true);
   info.onmouseleave();
   assert.equal(ui.help.open, false);
+});
+
+test("help returns to the hovered control on blur and closes on disconnect", async () => {
+  const app = dashboard();
+  await app.login();
+  app.document.hovered = { ...app.info, getAttribute() { return "Other help"; } };
+  app.info.onfocus();
+  app.info.onblur();
+  assert.equal(app.ui.help.textContent, "Other help");
+  await app.poll();
+  assert.equal(app.ui.help.open, false);
 });
