@@ -647,10 +647,11 @@ impl Live {
 
     #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
     pub fn tray_action(&self) -> Action {
-        // The dashboard shows the running suspend, but the tray still needs
-        // to warn when contact-loss protection starts counting down.
+        // A running suspend or its failure can replace the dashboard action
+        // between a missed poll and the tray refresh. Keep the warning until
+        // another poll, a shutdown in progress or an accepted request.
         if self.sample.power == Power::Unknown
-            && matches!(self.decision.action, Action::Sleep | Action::Hibernate)
+            && !matches!(self.decision.action, Action::Shutdown | Action::Sent)
         {
             self.latest_decision.action
         } else {
