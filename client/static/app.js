@@ -592,8 +592,6 @@ function fillPage(doc, index = 0) {
   if (page === "configuration") {
     connections = structuredClone([doc.config.nut, ...(doc.config.additional ?? [])]);
     $("poll_seconds").value = doc.config.poll_seconds;
-    $("savedConfig").hidden = true;
-    $("showConfig").setAttribute("aria-expanded", "false");
     if (typeof index === "string") {
       const target = connections.findIndex(nut => sourceName(nut) === index);
       editTarget(Math.max(0, target));
@@ -630,6 +628,8 @@ function fillPage(doc, index = 0) {
 }
 function setPage(next) {
   if (next !== page) {
+    $("savedConfig").hidden = true;
+    $("showConfig").setAttribute("aria-expanded", "false");
     hideHelp();
     window.scrollTo(0, 0);
   }

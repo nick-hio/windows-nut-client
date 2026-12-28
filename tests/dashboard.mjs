@@ -1101,6 +1101,11 @@ test("shared polling stays visible when opening saved YAML", async () => {
   app.ui.showConfig.onclick();
   assert.equal(app.ui.savedConfig.hidden, false);
   assert.equal(app.ui.sharedFields.hidden, false);
+  await app.ui.editYaml.onclick();
+  assert.equal(app.ui.savedConfig.hidden, false);
+  app.ui.rawcancel.onclick();
+  assert.equal(app.ui.savedConfig.hidden, false);
+  assert.equal(app.ui.showConfig["aria-expanded"], "true");
 });
 
 test("help follows keyboard focus across pointer movement and scrolling until dismissed", () => {
