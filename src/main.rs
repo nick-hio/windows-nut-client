@@ -154,18 +154,18 @@ impl Server {
         config::digest(&self.raw)
     }
 
-    fn status(&self, include_variables: bool) -> Status {
+    fn status(&self, include_variables: bool, since: Option<&str>) -> Status {
         let live = self.live.lock().unwrap();
         let sample = live.current(&self.config);
         let decision = live.decision(&self.config);
-        let history = live.history.snapshot();
+        let changes = live.history.since(since.unwrap_or_default());
         let controls = live.controls(&self.config);
         let registration = live.registration.clone();
         let error = live.error.clone();
         let shutdown_error = live.shutdown_error.clone();
         drop(live);
         let nut = &self.config.nut;
-        let summary = json!({
+        let mut summary = json!({
             "controls":controls, "registration":registration, "secondary":nut.secondary,
             "variables":include_variables.then_some(sample.variables.as_ref()),
             "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,
@@ -175,7 +175,14 @@ impl Server {
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
             "remaining_seconds":decision.remaining_seconds,"shutdown_error":shutdown_error
         });
-        Status { summary, history }
+        if since.is_some() {
+            summary["history_cursor"] = json!(changes.cursor);
+            summary["history_keep"] = json!(changes.keep);
+        }
+        Status {
+            summary,
+            history: changes.history,
+        }
     }
 
     fn document(&self) -> Json<Value> {
@@ -231,6 +238,8 @@ async fn power(State(app): State<Shared>) -> Result<Json<nut::Sample>, StatusCod
 struct StatusOptions {
     #[serde(default)]
     variables: bool,
+    /// The `history_cursor` of the last reply, or empty for the first request.
+    since: Option<String>,
 }
 
 async fn status(
@@ -240,7 +249,9 @@ async fn status(
 ) -> Reply<Status> {
     let server = app.lock().await;
     server.authorize(&headers)?;
-    Ok(Json(server.status(options.variables)))
+    Ok(Json(
+        server.status(options.variables, options.since.as_deref()),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -272,7 +283,7 @@ async fn countdown(
         ));
     }
     log::record(server.path.parent().unwrap(), message);
-    Ok(Json(server.status(false)))
+    Ok(Json(server.status(false, None)))
 }
 
 async fn load(State(app): State<Shared>, headers: HeaderMap) -> Reply {
@@ -457,7 +468,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
     }
     // Return the actual decision, including any preserved pending countdown.
     let mut saved = server.document();
-    saved.0["status"] = json!(server.status(false));
+    saved.0["status"] = json!(server.status(false, None));
     Ok(saved)
 }
 

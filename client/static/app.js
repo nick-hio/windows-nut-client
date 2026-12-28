@@ -151,6 +151,7 @@ function show(data, requestedAt) {
       countdown = setInterval(updateCountdown, 250);
     }
   }
+  if (requestedAt !== undefined && !data.history_keep) fullHistoryAt = requestedAt + 300000;
   lastStatus = data;
   $("archiveFailure").hidden = data.archive_available !== false;
   if (data.updates) showUpdates(data.updates);
@@ -231,8 +232,19 @@ async function changeCountdown(choice) {
 $("extend").onclick = () => changeCountdown("extend");
 $("expedite").onclick = () => changeCountdown("now");
 
-function fetchStatus() {
-  return api(page === "device" ? "status?variables=true" : "status");
+// Only extend the status actually shown. A late response cannot change the
+// next request's cursor. Refresh the full snapshot every five minutes.
+let fullHistoryAt = 0;
+async function fetchStatus() {
+  const base = lastStatus;
+  const cursor = performance.now() < fullHistoryAt ? base?.history_cursor : "";
+  const variables = page === "device" ? "variables=true&" : "";
+  const data = await api("status?" + variables + "since=" + (cursor ?? ""));
+  if (data.history_keep) {
+    const [start, end] = data.history_keep;
+    data.history = base.history.filter((p) => p.at >= start && p.at < end).concat(data.history);
+  }
+  return data;
 }
 
 async function refresh() {
