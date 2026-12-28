@@ -29,8 +29,8 @@ impl Tray {
         last.filter(|_| Arc::ptr_eq(&old, config) || crate::history::same_source(&old, config))
     }
 
-    pub fn from_live(live: &crate::monitor::Live, action: Action, previous: Option<Self>) -> Self {
-        let mut tray = Self::new(&live.sample, action, previous);
+    pub fn from_live(live: &crate::monitor::Live, previous: Option<Self>) -> Self {
+        let mut tray = Self::new(&live.sample, live.tray_action(), previous);
         // Show the missing reading immediately, but preserve alert history
         // across one failed poll unless contact-loss protection has started.
         if live.first_miss && !tray.pending {

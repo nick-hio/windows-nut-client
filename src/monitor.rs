@@ -645,6 +645,19 @@ impl Live {
         }
     }
 
+    #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+    pub fn tray_action(&self) -> Action {
+        // The dashboard shows the running suspend, but the tray still needs
+        // to warn when contact-loss protection starts counting down.
+        if self.sample.power == Power::Unknown
+            && matches!(self.decision.action, Action::Sleep | Action::Hibernate)
+        {
+            self.latest_decision.action
+        } else {
+            self.decision.action
+        }
+    }
+
     pub fn decision(&self, config: &Config) -> Decision {
         if !self.fresh(config) {
             return Decision::default();

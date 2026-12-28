@@ -64,7 +64,7 @@ Open **Device** for identification, electrical readings and status flags. Missin
 
 Filter **Variables** by name or value. Select a name to request its description. The list follows the latest valid poll. Driver parameters and common credential fields are omitted. A partial list means the 256 KiB display limit was reached.
 
-Open **Diagnostics** to see current errors, NUT server and protocol versions when available, and the latest 250 entries from the last 64 KiB of `monitor.log`. Select **Refresh** to update the log, versions and export snapshot. The log viewer masks whole fields that contain the configured NUT password or setup token. Short secrets can hide unrelated text. Logs and variables may still identify your system. **Export redacted JSON** downloads only version, time, status, numeric readings, counts and monitoring flags. It excludes raw logs, server replies, device names, addresses and credentials.
+Open **Diagnostics** to see current errors, NUT server and protocol versions when available, and the latest 250 entries from the last 64 KiB of `monitor.log`. Select **Refresh** to update the log, versions and export snapshot. The log viewer masks whole fields that contain the configured NUT password or setup token. If a matching secret contains whitespace, the viewer hides the entire line. Short secrets can hide unrelated text. Logs and variables may still identify your system. **Export redacted JSON** downloads only version, time, status, numeric readings, counts and monitoring flags. It excludes raw logs, server replies, device names, addresses and credentials.
 
 ### Change or recover a password
 

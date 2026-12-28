@@ -136,7 +136,9 @@ pub(super) async fn query(socket: &mut BufReader<TcpStream>, command: &str) -> R
         .and_then(|s| s.split_ascii_whitespace().next());
     match code {
         Some("ALREADY-LOGGED-IN") if command.starts_with("LOGIN ") => {
-            bail!("Secondary login refused (ALREADY-LOGGED-IN). Check for an existing login.")
+            bail!(
+                "Secondary login refused (ALREADY-LOGGED-IN). The server reports this connection is already logged in."
+            )
         }
         Some("ACCESS-DENIED") if command.starts_with("LOGIN ") => {
             bail!("Secondary login refused. Check credentials and upsmon secondary permissions.")
@@ -422,7 +424,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.contains("ALREADY-LOGGED-IN"));
+        assert!(error.contains("ALREADY-LOGGED-IN") && error.contains("this connection"));
         assert!(!error.contains("private"));
     }
 

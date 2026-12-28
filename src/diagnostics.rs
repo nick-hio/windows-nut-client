@@ -45,6 +45,11 @@ fn tail(dir: &Path, secrets: &Secrets) -> std::io::Result<Vec<String>> {
 fn mask(line: &str, credentials: [&str; 3], user: &str) -> String {
     let mut hidden = vec![false; line.len()];
     for secret in credentials.into_iter().filter(|s| !s.is_empty()) {
+        // A repeated multiword password can overlap itself across fields.
+        // Avoid exposing a suffix or doing an unbounded search per character.
+        if secret.contains(char::is_whitespace) && line.contains(secret) {
+            return "•••".into();
+        }
         for (start, _) in line.match_indices(secret) {
             hidden[start..start + secret.len()].fill(true);
         }
@@ -86,9 +91,10 @@ fn mask_entire_fields_including_escaped_and_overlapping_secrets() {
         "••• UPS offline"
     );
     assert_eq!(
-        mask("read abcDEF ghi! done", ["abcDEF", "DEF ghi", ""], ""),
+        mask("read abcDEFghi! done", ["abcDEF", "DEFghi", ""], ""),
         "read ••• done"
     );
+    assert_eq!(mask("abc abc abc", ["abc abc", "", ""], ""), "•••");
     let password = r#"é"c\d"#;
     let escaped = nut::escape(password);
     assert_eq!(

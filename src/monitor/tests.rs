@@ -1483,7 +1483,15 @@ async fn contact_loss_preempts_stalled_suspend() {
     ]
     .into_iter();
     let sent = RefCell::new(Vec::new());
-    let poll = || std::future::ready(polls.next().unwrap_or_else(|| sample(Power::OnBattery)));
+    let mut alert = None;
+    let poll = || {
+        let state = live.lock().unwrap();
+        if state.first_miss {
+            assert_eq!(state.decision(&config).action, Action::Sleep);
+            alert = crate::tray::Tray::from_live(&state, None).alert(None);
+        }
+        std::future::ready(polls.next().unwrap_or_else(|| sample(Power::OnBattery)))
+    };
     let send = |level| {
         sent.borrow_mut().push(level);
         async move {
@@ -1498,6 +1506,10 @@ async fn contact_loss_preempts_stalled_suspend() {
         drive(&config, dir.path(), &live, poll, send),
     )
     .await;
+    assert_eq!(
+        alert,
+        Some("UPS readings unavailable. Contact loss countdown started.")
+    );
     assert_eq!(*sent.borrow(), [Urgency::Suspend, Urgency::Normal]);
 }
 
@@ -2832,7 +2844,7 @@ fn tray_waits_for_two_failed_polls_but_never_delays_protection() {
                 rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
             }
             let state = live.lock().unwrap();
-            let tray = Tray::from_live(&state, state.decision(&config).action, previous);
+            let tray = Tray::from_live(&state, previous);
             let alert = tray.alert(previous);
             previous = Some(tray);
             (tray, alert)
@@ -2865,7 +2877,7 @@ fn tray_waits_for_two_failed_polls_but_never_delays_protection() {
         rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
     }
     let state = live.lock().unwrap();
-    let tray = Tray::from_live(&state, state.decision(&config).action, None);
+    let tray = Tray::from_live(&state, None);
     assert!(tray.alert(None).unwrap().contains("Contact loss countdown"));
 }
 
@@ -2876,7 +2888,9 @@ async fn randomized_polls_only_dispatch_authorized_power_actions() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut dispatched = [0; 4];
-    for seed in 1..=36u64 {
+    // Seed 690319 queues forced shutdown behind a low-battery request,
+    // then loses contact before the first request completes.
+    for seed in (1..=36u64).chain([690319]) {
         let mut config = example();
         config.poll_seconds = 2;
         let rules = &mut config.shutdown;
@@ -2907,6 +2921,8 @@ async fn randomized_polls_only_dispatch_authorized_power_actions() {
         let outage = Cell::new(None);
         let last_battery = Cell::new(None);
         let misses = Cell::new(0);
+        let running = Cell::new(None);
+        let queued = Cell::new(None);
         let poll = || async {
             sleep(Duration::from_millis(draw() % 4000)).await;
             let power = match draw() % 12 {
@@ -2922,6 +2938,19 @@ async fn randomized_polls_only_dispatch_authorized_power_actions() {
                 return Err("offline".into());
             }
             misses.set(0);
+            if power == Online {
+                running.set(None);
+            }
+            let emergency = match power {
+                LowBattery => Some(Urgency::LowBattery),
+                ForcedShutdown => Some(Urgency::ForcedShutdown),
+                _ => None,
+            };
+            queued.set(
+                emergency
+                    .filter(|&new| running.get().is_some_and(|old| new > old))
+                    .map(|level| (level, Instant::now())),
+            );
             if matches!(power, Online | Calibrating) {
                 outage.set(None);
                 last_battery.set(None);
@@ -2935,10 +2964,16 @@ async fn randomized_polls_only_dispatch_authorized_power_actions() {
         let send = |level| {
             assert!(!config.shutdown.dry_run, "seed {seed}");
             let power = live.lock().unwrap().sample.power;
+            let escalation = queued.take();
             let expected = match power {
                 Online | Calibrating => panic!("dispatch on {power:?}, seed {seed}"),
                 LowBattery => Urgency::LowBattery,
                 ForcedShutdown => Urgency::ForcedShutdown,
+                Unknown if level > Urgency::Normal => {
+                    let (urgent, at) = escalation.expect("emergency must have been queued");
+                    assert!(at.elapsed() <= Duration::from_secs(config.poll_seconds + 8));
+                    urgent
+                }
                 Unknown => {
                     assert!(misses.get() >= 2, "seed {seed}");
                     let limit = config.shutdown.contact_loss_seconds.unwrap();
@@ -2964,8 +2999,10 @@ async fn randomized_polls_only_dispatch_authorized_power_actions() {
             let mut counts = calls.get();
             counts[level as usize] += 1;
             calls.set(counts);
+            running.set(Some(level));
             async {
                 sleep(Duration::from_millis(draw() % 5000)).await;
+                running.set(None);
                 if draw() % 3 == 0 {
                     Err("failed".into())
                 } else {
