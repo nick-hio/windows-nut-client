@@ -726,8 +726,9 @@ function showHelp(button) {
 function positionHelp() {
   if (!helpButton) return;
   const rect = helpButton.getBoundingClientRect();
-  if (rect.bottom <= 0 || rect.top >= innerHeight || !rect.width) return hideHelp();
-  help.showPopover();
+  // Scrolling out of view does not end keyboard focus. Escape and blur do.
+  if (rect.bottom <= 0 || rect.top >= innerHeight || !rect.width) return help.hidePopover();
+  if (!help.matches(":popover-open")) help.showPopover();
   help.style.left = Math.max(8, Math.min(rect.left, innerWidth - help.offsetWidth - 8)) + "px";
   help.style.top = (rect.bottom + help.offsetHeight + 8 < innerHeight
     ? rect.bottom + 6 : rect.top - help.offsetHeight - 6) + "px";

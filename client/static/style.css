@@ -1173,6 +1173,7 @@ button:disabled {
   margin-block: 0;
   margin-right: 0;
 }
+.formrow:has(.switch:disabled) label,
 .formrow:has(.switch:disabled),
 .formrow .switch:disabled {
   cursor: not-allowed;
@@ -1889,6 +1890,7 @@ summary:hover { color: var(--accent); }
   font-weight: 700;
 }
 .info:hover, .info:focus { background: var(--soft); }
+#help:empty { display: none; }
 #help {
   pointer-events: none;
   margin: 0;

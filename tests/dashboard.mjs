@@ -30,12 +30,24 @@ function dashboard(passwordless = false) {
   for (const [,id,body] of read("index.html").matchAll(/<form[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/form>/g)) {
     ui[id].elements = Array.from(body.matchAll(/id="([^"]+)"/g), m => ui[m[1]]);
   }
+  const info = {
+    top: 80,
+    getBoundingClientRect() { return { left: 200, top: this.top, bottom: this.top + 20, width: 20 }; },
+    getAttribute() { return "Help"; },
+    matches() { return this.focused; },
+  };
+  Object.assign(ui.help, {
+    matches() { return this.open; },
+    offsetWidth: 200, offsetHeight: 60,
+    showPopover() { this.open = true; },
+    hidePopover() { this.open = false; },
+  });
   let poll, tick, now = 0;
   const replies = [], writes = [], reads = [], document = {};
   const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
-    window: { scrollTo() {} }, structuredClone,
+    window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
     document: Object.assign(document, {
-      querySelectorAll() { return []; },
+      querySelectorAll() { return [info]; },
       getElementById: (id) => ui[id],
       createElement: () => ({
         setAttribute(key, value) { this[key] = value; }, focus() {},
@@ -63,7 +75,7 @@ function dashboard(passwordless = false) {
     },
   });
   return {
-    ui, replies, writes, reads, document, history,
+    ui, replies, writes, reads, document, history, info,
     async openYaml() {
       await ui.settings.onclick();
       await ui.editYaml.onclick();
@@ -1089,4 +1101,26 @@ test("shared polling stays visible when opening saved YAML", async () => {
   app.ui.showConfig.onclick();
   assert.equal(app.ui.savedConfig.hidden, false);
   assert.equal(app.ui.sharedFields.hidden, false);
+});
+
+test("help follows keyboard focus across pointer movement and scrolling until dismissed", () => {
+  const { info, ui, document } = dashboard();
+  info.focused = true;
+  info.onfocus();
+  info.onmouseleave();
+  assert.equal(ui.help.open, true);
+  info.top = -30;
+  document.onscroll();
+  assert.equal(ui.help.open, false);
+  info.top = 50;
+  document.onscroll();
+  assert.equal(ui.help.open, true);
+  document.onkeydown({ key: "Escape" });
+  document.onscroll();
+  assert.equal(ui.help.open, false);
+  info.focused = false;
+  info.onmouseenter();
+  assert.equal(ui.help.open, true);
+  info.onmouseleave();
+  assert.equal(ui.help.open, false);
 });
