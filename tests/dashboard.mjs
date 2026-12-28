@@ -455,6 +455,17 @@ test("12 hours numbers visible events against the full day and highlights an upd
   assert.match(app.ui.plot.innerHTML, /<title>Update/);
 });
 
+test("a recovered update marker redraws the chart without a new reading", async () => {
+  const app = dashboard();
+  app.ui.plot.clientWidth = 900;
+  const point = { at: 10000, power: "online", battery: 81, load: 10, gap: true, update: null };
+  await app.login({ ...dry, generated_at_ms: 11000, history: [point] });
+  assert.doesNotMatch(app.ui.plot.innerHTML, /Update ·/);
+  app.replies.push({ ...dry, generated_at_ms: 14000, history: [{ ...point, update: 6000 }] });
+  await app.poll();
+  assert.match(app.ui.plot.innerHTML, /Update ·/);
+});
+
 test("the chart keeps the ends of level stretches and every gap", () => {
   const draw = runInNewContext(read("history.js") + "\nchart");
   const points = [5, 5, 5, 7, 7, 7, 7, null, 7].map((battery, at) => ({ at, battery, load: null, gap: at === 5 }));
@@ -475,7 +486,7 @@ test("a refresh rewrites only what changed", async () => {
     let value = app.ui[id][key];
     Object.defineProperty(app.ui[id], key, { get: () => value, set(next) { writes.push(id); value = next; } });
   }
-  app.replies.push({ ...status, generated_at_ms: 11000 });
+  app.replies.push(status);
   await app.poll();
   assert.deepEqual(writes, []);
   app.replies.push({ ...status, generated_at_ms: 14000 });

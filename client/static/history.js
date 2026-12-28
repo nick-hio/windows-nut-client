@@ -104,9 +104,7 @@ function draw(id, html) {
   if (drawn[id] !== html) $(id).innerHTML = drawn[id] = html;
 }
 
-let minutes = 60,
-  plotted = [],
-  plottedEnd = 0;
+let minutes = 60;
 function renderHistory(data) {
   if (document.hidden) return; // Drawn when the page is visible again.
   const end = data.generated_at_ms,
@@ -119,16 +117,10 @@ function renderHistory(data) {
   const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
   const day = formatter({ dateStyle: "medium" }).format;
   const multipleDays = events.length && day(events[0].at) !== day(events.at(-1).at);
-  // Without a new reading the chart only slides. Let it wait for up to two pixels.
-  const width = $("plot").clientWidth;
-  const view = [minutes, width, time, points.length, points.at(-1)?.at, data.state.power];
-  if (Math.abs(end - plottedEnd) * width > 2 * (end - start) || view.some((value, i) => value !== plotted[i])) {
-    plotted = view;
-    plottedEnd = end;
-    draw("plot", points.some((p) => p.battery != null || p.load != null || p.update != null)
-      ? chart(points, intervals, start, end, width, time)
-      : '<p class="empty">No readings in this range</p>');
-  }
+  // A correction can change an earlier reading without moving the latest one.
+  draw("plot", points.some((p) => p.battery != null || p.load != null || p.update != null)
+    ? chart(points, intervals, start, end, $("plot").clientWidth, time)
+    : '<p class="empty">No readings in this range</p>');
   const icon = (name) => `<svg aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`;
   draw("intervals", intervals
     .slice(-3)
