@@ -12,10 +12,12 @@ from urllib.parse import urlparse
 
 from simulate import DEVICES, api, reading, simulation
 
+CLI = [sys.executable, Path(__file__).with_name("simulate.py")]
+
 
 class SimulationTest(unittest.TestCase):
     def test_cli_sessions(self):
-        command = [sys.executable, Path(__file__).with_name("simulate.py"), "--state", "low"]
+        command = [*CLI, "--state", "low"]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as cli:
             url = cli.stdout.readline().removeprefix("Dashboard: ").strip()
             port = urlparse(url).port
@@ -41,6 +43,14 @@ class SimulationTest(unittest.TestCase):
             self.assertIn("error", json.loads(output.splitlines()[0]))
             self.assertIn("Other commands", output)
             self.assertEqual(cli.returncode, 0)
+
+    def test_invalid_script_cleans_up(self):
+        run = subprocess.run(CLI, input="battery 101\n", text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("charge must be between 0 and 100", run.stderr)
+        directory = next(line.removeprefix("Temporary files: ") for line in run.stdout.splitlines()
+                         if line.startswith("Temporary files: "))
+        self.assertFalse(Path(directory).exists())
 
     def test_stopped_recorder_fails_run(self):
         with self.assertRaisesRegex(RuntimeError, "WNC exited unexpectedly"):

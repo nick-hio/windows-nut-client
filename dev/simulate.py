@@ -190,10 +190,14 @@ def seed_history(directory, port):
 
 
 def build():
-    result = subprocess.run(
-        ["cargo", "build", "--locked", "--features", "test-recorder", "--message-format=json-render-diagnostics"],
-        cwd=ROOT, stdout=subprocess.PIPE, check=True,
-    )
+    command = ["cargo", "build", "--locked", "--features", "test-recorder",
+               "--message-format=json-render-diagnostics"]
+    try:
+        result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, check=True)
+    except OSError as error:
+        raise RuntimeError(f"Cannot start Cargo. Check that Rust is on PATH. {error}") from None
+    except subprocess.CalledProcessError:
+        raise RuntimeError("WNC recorder build failed. See the Cargo output above.") from None
     for line in result.stdout.splitlines():
         artifact = json.loads(line)
         if artifact.get("executable") and artifact["target"]["name"] == "wnc":
@@ -335,6 +339,8 @@ def main():
             from playwright.sync_api import sync_playwright
         except ImportError:
             parser.error("Screenshots need Playwright. See dev/README.md.")
+    elif sys.stdin is None:
+        parser.error("No stdin. Pipe 'wait 600' to hold the dashboard open for ten minutes.")
     with simulation(args.state, args.record) as (nut, directory, port, process):
         url = f"http://{HOST}:{port}/"
         if not args.screenshots:
@@ -344,11 +350,13 @@ def main():
             screenshots(url, args.screenshots, sync_playwright)
             return
         print(HELP, flush=True)
+        received_command = False
         for line in sys.stdin:
             check_running(process)
             words = line.split()
             if not words:
                 continue
+            received_command = True
             try:
                 match words:
                     case ["quit"]:
@@ -378,6 +386,8 @@ def main():
                 if not sys.stdin.isatty():
                     sys.exit(str(error))
                 print(error, flush=True)
+        if not received_command and not sys.stdin.isatty():
+            print("Stdin closed without commands. Pipe 'wait 600' to hold the dashboard open.", file=sys.stderr)
 
 
 if __name__ == "__main__":

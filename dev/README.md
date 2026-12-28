@@ -8,6 +8,16 @@ python dev/simulate.py
 
 Open the printed **Dashboard** URL. In the same terminal, type `outage` and press Enter. Watch the charge fall, the countdown start, low battery bypass the delay and mains return. After 50 seconds the UPS is fully charged. Type `online` to restore power early.
 
+**Background runs and agents** need an open input stream. If the shell closes stdin at startup, the simulator exits immediately. To hold the dashboard open for ten minutes without an interactive terminal, pipe a timed command. The run cleans up automatically when the wait ends.
+
+```powershell
+'wait 600' | python dev/simulate.py --state battery
+```
+
+```sh
+printf 'wait 600\n' | python3 dev/simulate.py --state battery
+```
+
 The launcher builds WNC with `test-recorder` and starts a loopback NUT server. Each run gets free ports, a passwordless dashboard, a temporary configuration and an hour of simulated history. The real monitor polls every second. The launcher isolates the copy from your WNC and NUT environment settings, credentials and hooks. Type `quit` or close stdin to stop both processes and delete the temporary files.
 
 **Never point a production monitor at the simulator.** It emits real NUT low battery and forced shutdown flags. Only the recorder build replaces Windows shutdown, sleep and hibernate with file writes. The simulator excludes the desktop window, tray, service installation and updates.
@@ -37,6 +47,8 @@ The dashboard starts in **Dry run**. Use `--record` or turn off **Dry run** in t
 
 Keep stdin open for the duration of the run. Send one command per line and allow time for polling between changes. An invalid command or unexpected recorder exit fails the script. Use `quit` or close stdin for cleanup. Force-killing the launcher can leave the recorder and its temporary folder behind.
 
+During `wait`, the launcher detects a recorder exit immediately. While idle at the terminal, it checks on the next command or end of input.
+
 For example, in PowerShell:
 
 ```powershell
@@ -55,6 +67,7 @@ Only screenshot capture needs Playwright and its Chromium headless shell.
 python -m pip install playwright
 python -m playwright install chromium --only-shell
 python dev/simulate.py --screenshots target/screenshots
+python dev/simulate.py --state countdown --screenshots target/countdown
 ```
 
 This opens the dashboard in a clean browser, selects the rack UPS and tests its connection. It writes or replaces `overview.png`, `rules.png`, `devices.png`, `history.png` and `configuration.png` in the selected folder, then exits. Review them before copying them into `docs`. Times use UTC. Timestamps and ports vary between runs.
