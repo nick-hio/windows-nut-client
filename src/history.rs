@@ -471,7 +471,14 @@ impl Archive {
         }
     }
     fn reader(&self) -> rusqlite::Result<Connection> {
-        Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        use rusqlite::OpenFlags;
+        let db = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        // Each request scans once and closes. The default cache would keep 2 MB of pages.
+        db.execute_batch("PRAGMA cache_size=-64")?;
+        Ok(db)
     }
 
     pub fn restore(&self) -> History {
@@ -490,7 +497,9 @@ impl Archive {
         )
     }
 
-    pub fn page(&self, request: Page) -> anyhow::Result<serde_json::Value> {
+    // Serialize typed rows on the reader thread. Missing metrics stay null and
+    // unknown database fields never reach the browser.
+    pub fn page(&self, request: Page) -> anyhow::Result<String> {
         let db = self.reader()?;
         let sources = db
             .prepare(
@@ -517,32 +526,54 @@ impl Archive {
             params![name, end],
             |r| r.get(0),
         )?;
-        Ok(
-            serde_json::json!({"history":query(&db,&name,start,end)?,"start":start,"end":end,"older":older,"newer":newer.map(|at|(at+DAY/4).min(now)),"source":name,"sources":sources}),
-        )
+        #[derive(Serialize)]
+        struct Response {
+            start: i64,
+            end: i64,
+            older: Option<i64>,
+            newer: Option<i64>,
+            source: String,
+            sources: Vec<String>,
+            history: Vec<Point>,
+        }
+        let mut history = Vec::new();
+        query(&db, &name, start, end, |point| history.push(point))?;
+        Ok(serde_json::to_string(&Response {
+            start,
+            end,
+            older,
+            newer: newer.map(|at| (at + DAY / 4).min(now)),
+            source: name,
+            sources,
+            history,
+        })?)
     }
 }
 fn recent(db: &Connection, name: &str, end: i64) -> anyhow::Result<History> {
     let mut history = History::default();
-    for point in query(db, name, end - DAY, end)? {
-        history.push(point)
-    }
+    query(db, name, end - DAY, end, |point| history.push(point))?;
     Ok(history)
 }
 
-fn query(db: &Connection, name: &str, start: i64, end: i64) -> anyhow::Result<Vec<Point>> {
+fn query(
+    db: &Connection,
+    name: &str,
+    start: i64,
+    end: i64,
+    mut each: impl FnMut(Point),
+) -> anyhow::Result<()> {
     // One preceding sample distinguishes a continuing outage from a new event.
     let mut stmt=db.prepare("SELECT point FROM samples WHERE source=?1 AND at BETWEEN COALESCE((SELECT max(at) FROM samples WHERE source=?1 AND at<?2),?2) AND ?3 ORDER BY at")?;
     let mut rows = stmt.query(params![name, start, end])?;
-    let mut points = vec![];
     while let Some(row) = rows.next()? {
-        if let Ok(point) = serde_json::from_str(&row.get::<_, String>(0)?) {
-            points.push(point);
+        let json = row.get_ref(0)?.as_str()?;
+        if let Ok(point) = serde_json::from_str(json) {
+            each(point);
         } else if let Some(path) = db.path().and_then(|s| Path::new(s).parent()) {
             crate::log::record(path, "Skipping malformed history row");
         }
     }
-    Ok(points)
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -606,6 +637,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
             source: None,
         })
         .unwrap();
+    let page: serde_json::Value = serde_json::from_str(&page).unwrap();
     assert_eq!(page["older"], now - 2 * DAY);
     assert_eq!(
         archive.recent().unwrap().snapshot().last().unwrap().update,
@@ -617,6 +649,51 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     archive.configure(&config);
     count(2);
     assert!(archive.recent().unwrap().snapshot().is_empty());
+}
+
+#[test]
+fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    config.history_days = 0;
+    let archive = Archive::open(&dir.path().join("test.yaml"), &config).unwrap();
+    let db = Connection::open(&archive.path).unwrap();
+    db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;").unwrap();
+    let good = r#"{"at":1,"power":"online","battery":97.5,"load":null,"gap":false,"update":null}"#;
+    for (at, row) in [
+        (
+            1,
+            r#"{"at":1,"power":"online","battery":97.5,"gap":false,"extra":42}"#,
+        ),
+        (2, "{"),
+        (
+            3,
+            r#"{"at":3,"power":"online","battery":"<b>","gap":false}"#,
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO samples VALUES (?1,?2,?3)",
+            params![archive.source, at, row],
+        )
+        .unwrap();
+    }
+    let page = |source: &str| -> serde_json::Value {
+        let request = Page {
+            end: Some(10),
+            source: Some(source.into()),
+        };
+        serde_json::from_str(&archive.page(request).unwrap()).unwrap()
+    };
+    let good: serde_json::Value = serde_json::from_str(good).unwrap();
+    assert_eq!(page(&archive.source)["history"], serde_json::json!([good]));
+    let empty = page("\"quoted\"");
+    assert_eq!(empty["history"], serde_json::json!([]));
+    assert_eq!(empty["source"], "\"quoted\"");
+    assert_eq!(empty["sources"], serde_json::json!([archive.source]));
 }
 
 #[test]
