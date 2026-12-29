@@ -31,9 +31,13 @@ fn digest(value: &str) -> String {
 }
 
 pub fn reset(path: &Path) -> Result<()> {
+    issue_code(&path.with_added_extension("reset"))
+}
+
+pub fn issue_code(path: &Path) -> Result<()> {
     let code = random()?;
     config::write(
-        &path.with_added_extension("reset"),
+        path,
         &format!("{} {}", chrono::Utc::now().timestamp() + 600, digest(&code)),
     )?;
     println!("{code}");
@@ -112,6 +116,19 @@ impl Auth {
             .iter()
             .any(|(token, at)| at.elapsed() < Duration::from_secs(43200) && equal(value, token))
     }
+}
+
+pub fn valid_code(path: &Path, code: &str) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Some((expiry, hash)) = raw.split_once(' ') else {
+        return false;
+    };
+    expiry
+        .parse::<i64>()
+        .is_ok_and(|at| at > chrono::Utc::now().timestamp())
+        && equal(&digest(code), hash)
 }
 
 fn equal(left: &str, right: &str) -> bool {

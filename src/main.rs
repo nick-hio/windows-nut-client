@@ -49,7 +49,7 @@ struct Args {
     #[arg(long, hide=true, exclusive=true, value_parser=["sleep","hibernate"])]
     suspend_helper: Option<String>,
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    #[arg(long, hide = true, requires_all = ["config", "ready_event", "config_hash"])]
+    #[arg(long, hide = true, conflicts_with = "edit_hooks", requires_all = ["config", "ready_event", "config_hash"])]
     install_service: Option<u32>,
     #[cfg(all(windows, not(feature = "test-recorder")))]
     #[arg(long, hide = true, requires = "install_service")]
@@ -74,11 +74,14 @@ struct Args {
     /// Print a single-use password recovery code, valid for ten minutes
     #[arg(long)]
     reset_password: bool,
+    /// Print a local hooks editor code valid for ten minutes
+    #[arg(long, conflicts_with_all = ["reset_password", "service", "check"])]
+    edit_hooks: bool,
     /// Run under the Windows Service Control Manager
     #[arg(long)]
     service: bool,
     #[cfg(windows)]
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, conflicts_with = "edit_hooks")]
     finish_update: Option<PathBuf>,
     #[cfg(windows)]
     #[arg(long, hide = true)]
@@ -681,6 +684,7 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
         .route("/api/update", axum::routing::put(updates::request))
         .route("/api/countdown", axum::routing::put(countdown))
         .route("/api/status", get(status))
+        .route("/api/hooks", axum::routing::put(hooks::edit))
         .route("/api/config", get(load).put(save))
         .layer(middleware::from_fn_with_state(host, headers))
         .with_state(server)
@@ -736,7 +740,7 @@ fn main() -> Result<()> {
         return service::start();
     }
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    if !args.check && !args.reset_password && service::installed()? {
+    if !args.check && !args.reset_password && !args.edit_hooks && service::installed()? {
         if !args.no_window && desktop::interactive() {
             desktop::service_installed();
         }
@@ -752,6 +756,9 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
     let dir = path
         .parent()
         .context("Expected a configuration file path")?;
+    if args.edit_hooks {
+        return hooks::issue_code(&path);
+    }
     if args.reset_password {
         return auth::reset(&path);
     }
@@ -1118,7 +1125,11 @@ async fn listen(
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::dashboard_ready(listener.local_addr()?);
     // Passing the router itself would copy every route for each connection.
-    axum::serve(listener, app.into_make_service()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 

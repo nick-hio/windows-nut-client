@@ -366,6 +366,7 @@ async function refresh() {
     token = undefined;
     lastStatus = undefined;
     if (modal) $(modal).close();
+    if ($("hooks").open) closeHooks();
     $("passwordDialog").close();
     hideHelp();
     $("dashboard").hidden = true;
@@ -1291,4 +1292,149 @@ $("exportReport").onclick = () => {
   link.download = "wnc-diagnostics.json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+
+// Hook commands require a separate short-lived proof of local file access.
+let hookDoc, hookBusy = false;
+function closeHooks() {
+  hookDoc = undefined;
+  $("hookCode").value = $("hookYaml").value = $("hooksProblem").textContent = "";
+  $("hookList").replaceChildren();
+  $("hooks").close();
+}
+$("openHooks").onclick = () => {
+  if (saving || modal || hookBusy) return;
+  if (!["localhost", "[::1]"].includes(location.hostname) && !/^127(\.\d{1,3}){3}$/.test(location.hostname)) {
+    $("notice").textContent = "Open the dashboard on the monitor machine using localhost to manage hooks.";
+    return;
+  }
+  closeHooks();
+  editorRequest++;
+  $("hookEditor").hidden = true;
+  $("unlockHooks").hidden = false;
+  $("hooksSubmit").textContent = "Open hooks";
+  $("hooks").showModal();
+  $("hookCode").focus();
+};
+$("hooksClose").onclick = $("hooksCancel").onclick = closeHooks;
+$("hooks").oncancel = event => {
+  event.preventDefault();
+  if (!hookBusy) closeHooks();
+};
+
+function hookCount() {
+  const count = $("hookList").children.length;
+  $("noHooks").hidden = count > 0 || !$("hookYaml").hidden;
+  $("addHook").disabled = count >= 64;
+}
+function addHook(entry) {
+  const row = $("hookTemplate").content.firstElementChild.cloneNode(true);
+  const { event, program, delay } = row.elements;
+  event.value = entry.event;
+  program.value = entry.program;
+  const args = row.querySelector(".hookArgs");
+  function addArgument(value) {
+    const item = $("hookArgument").content.firstElementChild.cloneNode(true);
+    const field = item.querySelector("textarea");
+    field.value = value;
+    // Textareas normalize CRLF. Keep the literal argv value on unrelated edits.
+    field.defaultValue = value;
+    item.querySelector("button").onclick = () => item.remove();
+    args.append(item);
+    return field;
+  }
+  entry.args.forEach(addArgument);
+  row.querySelector(".addArg").onclick = () => addArgument("").focus();
+  delay.value = entry.after_seconds;
+  event.onchange = () => {
+    delay.readOnly = event.value === "before_shutdown";
+    if (delay.readOnly) delay.value = 0;
+  };
+  event.onchange();
+  row.querySelector(".removeHook").onclick = () => {
+    row.remove();
+    hookCount();
+  };
+  $("hookList").append(row);
+  hookCount();
+  return row;
+}
+$("addHook").onclick = () => {
+  addHook({ event:"on_battery", program:"", args:[], after_seconds:0 }).elements.event.focus();
+};
+
+const hookKeys = ["event", "program", "args", "after_seconds"];
+function hookDraft() {
+  if (!$("hookYaml").hidden) return { yaml: $("hookYaml").value };
+  const entries = Array.from($("hookList").children, row => {
+    const { event, program, delay } = row.elements;
+    const args = Array.from(row.querySelectorAll(".hookArgs textarea"), field => {
+      const original = field.defaultValue;
+      return field.value === original.replace(/\r\n?/g, "\n") ? original : field.value;
+    });
+    return { event:event.value, program:program.value, args, after_seconds:delay.valueAsNumber };
+  });
+  // Preserve comments and formatting when no registration changed.
+  return JSON.stringify(entries, hookKeys) === JSON.stringify(hookDoc.entries, hookKeys) ? { yaml:hookDoc.yaml } : { entries };
+}
+function showHooks(doc, raw) {
+  hookDoc = doc;
+  $("unlockHooks").hidden = true;
+  $("hookEditor").hidden = false;
+  $("hooksSubmit").textContent = "Save hooks";
+  $("toggleHooks").textContent = raw ? "Show registrations" : "Edit hooks.yaml";
+  $("addHook").hidden = $("hookList").hidden = raw;
+  $("hookYaml").hidden = !raw;
+  $("hookYaml").value = doc.yaml;
+  $("hookList").replaceChildren();
+  if (!raw) doc.entries.forEach(addHook);
+  hookCount();
+}
+
+async function updateHooks(toggle) {
+  if (hookBusy || !$("hooksForm").reportValidity()) return;
+  const current = session;
+  const savingHooks = !!hookDoc && !toggle;
+  const problem = $("hooksProblem");
+  problem.textContent = "";
+  const controls = Array.from($("hooksForm").elements).filter(control => !control.disabled);
+  try {
+    const draft = hookDoc ? hookDraft() : {};
+    hookBusy = true;
+    for (const control of controls) control.disabled = true;
+    const doc = await api("hooks", {
+      code: $("hookCode").value.trim(), revision: hookDoc?.revision, save: savingHooks, ...draft
+    });
+    if (current !== session) return;
+    if (savingHooks) {
+      closeHooks();
+      $("notice").textContent = "Hooks saved";
+    } else {
+      const large = doc.entries?.reduce((count, hook) => count + hook.args.length, 0) > 512;
+      showHooks(doc, !doc.entries || large || (toggle && $("hookYaml").hidden));
+      if (large) problem.textContent = "Edit lists with more than 512 arguments in YAML.";
+      if (!doc.entries) problem.textContent = doc.problem || "Correct the invalid hooks.yaml before saving.";
+    }
+  } catch (error) {
+    if (current !== session) return;
+    problem.textContent = savingHooks && error.name === "TimeoutError"
+      ? "Save timed out. Check hooks.yaml before retrying." : error.message;
+    if (error.message.includes("--edit-hooks")) {
+      $("unlockHooks").hidden = false;
+      $("hookCode").value = "";
+    }
+  } finally {
+    for (const control of controls) control.disabled = false;
+    hookBusy = false;
+    hookCount();
+    if (current === session && $("hooks").open && document.activeElement === document.body) {
+      if (!$("unlockHooks").hidden) $("hookCode").focus();
+      else ($("hookYaml").hidden ? $("toggleHooks") : $("hookYaml")).focus();
+    }
+  }
+}
+$("toggleHooks").onclick = () => updateHooks(true);
+$("hooksForm").onsubmit = event => {
+  event.preventDefault();
+  return updateHooks(false);
 };

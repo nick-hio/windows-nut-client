@@ -22,6 +22,8 @@ monitor.log.old
 *.sqlite3*
 *.yaml.password
 *.yaml.reset
+*.hooks-key
+*.hooks-key.lock
 *.yaml.update
 hooks.yaml
 *.yaml.last-update

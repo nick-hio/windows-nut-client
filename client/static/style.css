@@ -2071,3 +2071,26 @@ summary:hover { color: var(--accent); }
   #archive .browse { gap: 8px; }
   #archive .browse button { padding-inline: 8px; }
 }
+
+#hooks { width: min(700px, 96vw); }
+#hooks .hint, #unlockHooks p { margin: 14px 0; line-height: 1.45; }
+#hooks label { display: grid; gap: 6px; font-weight: 580; min-width: 0; }
+#hooks input, #hooks select { min-width: 0; width: 100%; font-weight: 450; }
+#hookList fieldset {
+  border: 1px solid var(--border);
+  padding: 16px;
+  min-width: 0;
+  border-radius: 14px;
+  display: grid;
+  gap: 12px;
+  margin: 14px 0 0;
+}
+#hooks .row { flex-wrap: wrap; }
+#hookList .row label:first-child { flex: 2 1 210px; }
+#hookList .row label:last-child { flex: 1 1 140px; }
+#hookList .removeHook { color: #a42c42; margin-left: auto; }
+.hookArgs:empty { display: none; }
+.hookArgs > div { display: flex; align-items: center; gap: 8px; }
+.hookArgs > div + div { margin-top: 8px; }
+.hookArgs textarea { margin: 0; flex: 1; min-width: 0; height: auto; min-height: 42px; resize: vertical; font: inherit; }
+#hookYaml { margin-top: 14px; width: 100%; height: 45dvh; }
