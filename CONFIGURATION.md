@@ -1,6 +1,6 @@
 # YAML reference
 
-Keep the YAML file and `.env` together in a private, writable directory. The default is the executable’s directory. A missing YAML file is initialized from [config.example.yaml](config.example.yaml) on startup. The limit is 64 KiB. Duplicate keys, aliases and unknown settings are rejected. Back up the YAML before upgrading. For a downgrade, restore that backup or remove settings the older version does not recognize, such as `additional`, `shutdown.action`, `nut.secondary` and `notifications`.
+Keep the YAML file and `.env` together in a private, writable directory. The default is the executable’s directory. A missing YAML file is initialized from [config.example.yaml](config.example.yaml) on startup. The limit is 64 KiB. Duplicate keys, aliases and unknown settings are rejected. Back up the YAML before upgrading. For a downgrade, restore that backup or remove settings the older version does not recognize, such as `nut.username`, `nut.credential`, `additional`, `shutdown.action`, `nut.secondary` and `notifications`.
 
 ## Environment
 
@@ -48,9 +48,9 @@ Under **Configuration**, select a UPS and turn on **Authentication**. Enter its 
 
 If shared environment credentials lock the main server, follow the [local recovery instructions](README.md#change-or-recover-a-password) before moving it, even when using a device login.
 
-The same fields apply to each `additional` device. Use the form to set passwords. WNC rejects a `password` property in YAML. A saved password is tied to the host, port and UPS name. Enter it again if any of these change.
+Each new UPS starts with authentication off. Enable it separately for each `additional` device that requires a login. Use the form to set passwords. WNC rejects a `password` property in YAML. A saved password is tied to the host, port and UPS name. Enter it again if any of these change.
 
-Windows encrypts the password file (`config.yaml.nut-credentials` by default) with [machine-scope DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Keep the folder private. Other users on the same computer with access to the file can decrypt it. Back up this file with your YAML. It covers the current configuration and the previous saved revision. Restore them together on the same machine. If a password is unavailable, that login fails and other devices keep polling. Re-enter missing passwords in **Configuration**. Updates and service installation require all saved logins.
+Windows encrypts the password file (`config.yaml.nut-credentials` by default) with [machine-scope DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Keep the folder private. Other users on the same computer with access to the file can decrypt it. Back up this file with your YAML. It covers the current configuration and the previous saved revision. Restore them together on the same machine. If a password is unavailable, that login fails and other devices keep polling. If WNC could not load any passwords, check file access and restart before replacing them. On replacement, WNC preserves the unreadable file as `config.yaml.nut-credentials.bak` when present. Keep this backup private. Re-enter missing passwords in **Configuration**. Updates and service installation require all saved logins.
 
 ### Multiple UPS devices
 

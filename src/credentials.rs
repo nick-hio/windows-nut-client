@@ -57,17 +57,19 @@ pub fn load(path: &Path, config: &mut Config) -> Result<()> {
 pub fn save(path: &Path, old: &Config, new: &Config) -> Result<()> {
     // Keep both revisions readable if config.yaml replacement fails or the
     // user needs to restore the last backup. Drop older unused credentials.
-    let mut logins = Bundle::new();
-    // Leave an unreadable file intact on unrelated saves.
-    if old
+    let destination = path.with_added_extension("nut-credentials");
+    let missing = old
         .devices()
-        .any(|n| n.credential.is_some() && n.password.is_none())
+        .any(|n| n.credential.is_some() && n.password.is_none());
+    // Leave an unreadable file intact on unrelated saves.
+    if missing
         && !new
             .devices()
             .any(|n| n.credential.is_some() && !old.devices().any(|o| o.credential == n.credential))
     {
         return Ok(());
     }
+    let mut logins = Bundle::new();
     for n in old.devices().chain(new.devices()) {
         if let (Some(id), Some(password)) = (&n.credential, &n.password) {
             logins.insert(
@@ -81,11 +83,18 @@ pub fn save(path: &Path, old: &Config, new: &Config) -> Result<()> {
             );
         }
     }
-    if logins.is_empty() && !path.with_added_extension("nut-credentials").try_exists()? {
+    if logins.is_empty() && !destination.try_exists()? {
         return Ok(());
     }
     let sealed = protect(&serde_json::to_vec(&logins)?, true)?;
-    write_bytes(&path.with_added_extension("nut-credentials"), &sealed)
+    // A transient read failure must not cost the user other devices' passwords.
+    if missing && destination.try_exists()? && !old.devices().any(|n| n.password.is_some()) {
+        write_bytes(
+            &destination.with_added_extension("bak"),
+            &std::fs::read(&destination)?,
+        )?;
+    }
+    write_bytes(&destination, &sealed)
 }
 
 #[test]
@@ -142,4 +151,17 @@ fn dpapi_round_trip_preserves_previous_backup_and_rejects_redirection() {
         restored.nut.host = "elsewhere".into();
         assert!(load(&path, &mut restored).is_err());
     }
+    // Simulate a failed read at startup, followed by a replacement password.
+    let mut unavailable = old;
+    unavailable.nut.password = None;
+    save(&path, &unavailable, &unavailable).unwrap();
+    assert_eq!(
+        std::fs::read(path.with_added_extension("nut-credentials")).unwrap(),
+        ciphertext
+    );
+    save(&path, &unavailable, &new).unwrap();
+    assert_eq!(
+        std::fs::read(path.with_added_extension("nut-credentials.bak")).unwrap(),
+        ciphertext
+    );
 }

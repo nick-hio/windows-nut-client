@@ -132,6 +132,8 @@ class SimulationTest(unittest.TestCase):
                 if time.monotonic() >= deadline:
                     self.fail("Main UPS lost monitoring")
                 time.sleep(0.1)
+            for action in ("discover", "test-connection"):
+                api(port, action, token, dict(revision=doc["revision"], config=doc["config"]))
             doc["config"]["shutdown"]["dry_run"] = False
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
             self.assertEqual(doc["missing_credentials"], ["a" * 64])
@@ -140,6 +142,10 @@ class SimulationTest(unittest.TestCase):
             device["authenticate"] = False
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
             device = doc["config"]["additional"][0]
+            device["authenticate"] = True
+            with self.assertRaisesRegex(RuntimeError, "422.*missing UPS password"):
+                api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            device["authenticate"] = False
             device["host"] = "other"
             with self.assertRaisesRegex(RuntimeError, "422"):
                 api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))

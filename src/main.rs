@@ -420,11 +420,18 @@ impl Edit {
                                     .into(),
                             )
                         })?;
+                    // A probe only connects to the first device. For saves,
+                    // preserve existing failures but never activate a broken login.
+                    let needs_login = if saving {
+                        !saved.authenticate
+                    } else {
+                        index == 0
+                    };
+                    if needs_login && n.authenticate && saved.password.is_none() {
+                        return Err(invalid("Re-enter the missing UPS password.".into()));
+                    }
                     saved.password.clone()
                 };
-                if !saving && n.authenticate && n.password.is_none() {
-                    return Err(invalid("Re-enter the missing UPS password.".into()));
-                }
             }
         }
         // Protect saves too, including an unauthenticated host change followed
@@ -939,7 +946,9 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let mut config = config::parse(&raw, &secrets)?;
     if let Err(error) = credentials::load(path, &mut config) {
         if args.check {
-            return Err(error);
+            return Err(error.context(Preflight(
+                "Cannot read saved UPS passwords. Re-enter them in Configuration.",
+            )));
         }
         log::record(
             dir,
