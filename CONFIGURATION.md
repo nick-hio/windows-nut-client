@@ -120,7 +120,7 @@ Open **Configuration → Power hooks** on the monitor machine using the loopback
 
 Choose **Add hook** to set the event, full program path, arguments and delay. Give arguments as a JSON array of strings. **Edit hooks.yaml** opens the current draft. Form edits replace YAML comments. **Save hooks** applies the file to future events immediately. Jobs already started can finish.
 
-You can also edit `hooks.yaml` beside the configuration. Protect the folder and scripts with the same permissions as the executable. Dashboard saves replace the file and inherit folder permissions. Run `.\wnc.exe --check` before restarting to apply external edits. Invalid hooks are logged and skipped at startup. A service runs them as SYSTEM.
+You can also edit `hooks.yaml` beside the configuration. Protect the folder and scripts with the same permissions as the executable. For an elevated monitor, restrict file creation in that folder to administrators and SYSTEM. Dashboard saves replace the file and inherit folder permissions. Run `.\wnc.exe --check` before restarting to apply external edits. Invalid hooks are logged and skipped at startup. A service runs them as SYSTEM.
 
 ```yaml
 - event: on_battery

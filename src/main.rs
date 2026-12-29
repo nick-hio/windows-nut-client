@@ -757,7 +757,7 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
         .parent()
         .context("Expected a configuration file path")?;
     if args.edit_hooks {
-        return auth::issue_code(&path.with_added_extension("hooks-key"));
+        return hooks::issue_code(&path);
     }
     if args.reset_password {
         return auth::reset(&path);

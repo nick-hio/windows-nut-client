@@ -142,9 +142,9 @@ fn parse(raw: &str) -> Result<Vec<Hook>> {
     for (i, h) in entries.iter().enumerate() {
         ensure!(
             h.program.is_absolute()
-                && !h.program.as_os_str().as_encoded_bytes().contains(&0)
+                && !h.program.to_string_lossy().contains(['\0', '\r', '\n'])
                 && !h.args.iter().any(|arg| arg.contains('\0')),
-            "Hook {} needs an absolute program path and arguments without NUL characters",
+            "Hook {} needs an absolute single-line program path and arguments without NUL characters",
             i + 1
         );
         ensure!(
@@ -153,6 +153,35 @@ fn parse(raw: &str) -> Result<Vec<Hook>> {
         );
     }
     Ok(entries)
+}
+
+// The CLI and dashboard run in different processes. Do not remove a code
+// issued between the final validity check and consumption of the old one.
+fn lock_permit(permit: &Path) -> Result<std::fs::File> {
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(permit.with_added_extension("lock"))?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
+pub fn issue_code(config: &Path) -> Result<()> {
+    let permit = config.with_added_extension("hooks-key");
+    let _lock = lock_permit(&permit)?;
+    crate::auth::issue_code(&permit)
+}
+
+#[test]
+fn cannot_replace_a_code_while_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.yaml");
+    let permit = config.with_added_extension("hooks-key");
+    let _lock = lock_permit(&permit).unwrap();
+    assert!(issue_code(&config).is_err());
+    assert!(!permit.exists());
 }
 
 fn overlaps_config(config: &Path, hooks: &Path) -> Result<bool> {
@@ -270,12 +299,20 @@ pub async fn edit(
         if server.updates.restarting {
             return Err((StatusCode::CONFLICT, "Restarting for update".into()));
         }
-        if !crate::auth::valid_code(&permit, &edit.code) || std::fs::remove_file(permit).is_err() {
+        let permissions = || {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot use the hook code file. Check folder permissions and retry.".to_owned(),
+            )
+        };
+        let _lock = lock_permit(&permit).map_err(|_| permissions())?;
+        if !crate::auth::valid_code(&permit, &edit.code) {
             return Err((
                 StatusCode::FORBIDDEN,
                 "Run wnc.exe --edit-hooks for a new code.".into(),
             ));
         }
+        std::fs::remove_file(permit).map_err(|_| permissions())?;
         crate::config::write(&path, &raw).map_err(|_| (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Cannot write hooks.yaml. Check permissions and run wnc.exe --edit-hooks for a new code.".into()

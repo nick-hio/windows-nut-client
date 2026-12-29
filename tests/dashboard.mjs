@@ -1169,3 +1169,21 @@ test("hook YAML keeps its revision and pending writes cannot be dismissed", asyn
   assert.equal(ui.hookCode.value, "");
   assert.equal(ui.hookYaml.value, "");
 });
+
+test("reopening a dismissed hook editor always starts a new read", async () => {
+  const app = dashboard();
+  await app.login();
+  const {ui, replies, writes} = app;
+  replies.push(config);
+  await ui.settings.onclick();
+  const doc = {revision:"r1", yaml:"[]", entries:[]};
+  for (const code of ["first", "next"]) {
+    ui.openHooks.onclick();
+    assert.equal(ui.hookCode.value, "");
+    ui.hookCode.value = code;
+    replies.push(doc);
+    await ui.hooksForm.onsubmit(submit);
+    assert.deepEqual(writes.at(-1), {code, save:false});
+    ui.hooks.close();
+  }
+});

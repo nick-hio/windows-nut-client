@@ -1308,6 +1308,7 @@ $("openHooks").onclick = () => {
     $("notice").textContent = "Open the dashboard on the monitor machine using localhost to manage hooks.";
     return;
   }
+  closeHooks();
   editorRequest++;
   $("hookEditor").hidden = true;
   $("unlockHooks").hidden = false;
@@ -1404,7 +1405,8 @@ async function updateHooks(toggle) {
     }
   } catch (error) {
     if (current !== session) return;
-    problem.textContent = error.message;
+    problem.textContent = savingHooks && error.name === "TimeoutError"
+      ? "Save timed out. Check hooks.yaml before retrying." : error.message;
     if (error.message.includes("--edit-hooks")) {
       $("unlockHooks").hidden = false;
       $("hookCode").value = "";

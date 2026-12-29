@@ -23,6 +23,7 @@ monitor.log.old
 *.yaml.password
 *.yaml.reset
 *.hooks-key
+*.hooks-key.lock
 *.yaml.update
 hooks.yaml
 *.yaml.last-update

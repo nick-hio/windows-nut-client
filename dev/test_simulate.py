@@ -47,6 +47,8 @@ class SimulationTest(unittest.TestCase):
             self.assertFalse(path.exists())
             with self.assertRaisesRegex(RuntimeError, "422"):
                 api(port, "hooks", token, dict(draft, save=True, entries=[dict(entry, program="relative")]))
+            with self.assertRaisesRegex(RuntimeError, "422"):
+                api(port, "hooks", token, dict(draft, entries=[dict(entry, program=sys.executable + "\n")]))
             bad = dict(entry, event="before_shutdown", after_seconds=1)
             with self.assertRaisesRegex(RuntimeError, "422"):
                 api(port, "hooks", token, dict(draft, entries=[bad], save=True))
