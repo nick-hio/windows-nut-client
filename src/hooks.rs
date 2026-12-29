@@ -155,6 +155,29 @@ fn parse(raw: &str) -> Result<Vec<Hook>> {
     Ok(entries)
 }
 
+fn overlaps_config(config: &Path, hooks: &Path) -> Result<bool> {
+    if !hooks.try_exists()? {
+        return Ok(false);
+    }
+    let config = config.canonicalize()?;
+    let hooks = hooks.canonicalize()?;
+    Ok(config == hooks || (cfg!(windows) && config.as_os_str().eq_ignore_ascii_case(&hooks)))
+}
+
+#[test]
+fn editor_distinguishes_config_from_hooks() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.yaml");
+    let hooks = dir.path().join("hooks.yaml");
+    std::fs::write(&config, "").unwrap();
+    assert!(!overlaps_config(&config, &hooks).unwrap());
+    std::fs::write(&hooks, "").unwrap();
+    assert!(!overlaps_config(&config, &hooks).unwrap());
+    assert!(overlaps_config(&hooks, &hooks).unwrap());
+    #[cfg(windows)]
+    assert!(overlaps_config(&dir.path().join("HOOKS.YAML"), &hooks).unwrap());
+}
+
 // A dashboard session alone must never grant the ability to run programs
 // as the monitor account (potentially SYSTEM). Require proof of write access
 // to the private configuration directory for both read and write.
@@ -178,7 +201,7 @@ pub async fn edit(
     use axum::http::StatusCode;
     let mut server = app.lock().await;
     server.authorize(&headers)?;
-    if !peer.ip().is_loopback() {
+    if !peer.ip().to_canonical().is_loopback() {
         return Err((
             StatusCode::FORBIDDEN,
             "Open the dashboard on the monitor machine using localhost.".into(),
@@ -198,6 +221,12 @@ pub async fn edit(
             "Cannot access hooks.yaml".to_owned(),
         )
     };
+    if overlaps_config(&server.path, &path).map_err(io)? {
+        return Err((
+            StatusCode::CONFLICT,
+            "Use a different --config file from hooks.yaml.".into(),
+        ));
+    }
     let current = read(&path).map_err(io)?;
     let mut revision = crate::config::digest(&current);
     let invalid = |e: anyhow::Error| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string());
@@ -217,6 +246,12 @@ pub async fn edit(
         (None, None) if !edit.save => current,
         _ => return Err(invalid(anyhow::anyhow!("Supply either entries or YAML"))),
     };
+    if !editing && raw.len() > 65536 {
+        return Ok(axum::Json(serde_json::json!({
+            "revision":revision, "yaml":raw, "entries":null,
+            "problem":"Reduce hooks.yaml to 64 KiB before saving."
+        })));
+    }
     if editing && raw.len() > 65536 {
         return Err(invalid(anyhow::anyhow!(
             "Hooks exceed the editor limit of 64 KiB"

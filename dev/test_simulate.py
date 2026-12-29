@@ -71,6 +71,16 @@ class SimulationTest(unittest.TestCase):
             raw = "# No hooks\n[]\n"
             api(port, "hooks", token, dict(code=code, revision=saved["revision"], save=True, yaml=raw))
             self.assertEqual(path.read_text(), raw)
+            oversized = "#" * 65536 + "\n[]\n"
+            path.write_text(oversized)
+            code = unlock()
+            doc = api(port, "hooks", token, {"code": code})
+            self.assertEqual(doc["yaml"], oversized)
+            self.assertIsNone(doc["entries"])
+            self.assertIn("64 KiB", doc["problem"])
+            with self.assertRaisesRegex(RuntimeError, "422"):
+                api(port, "hooks", token, dict(code=code, revision=doc["revision"], save=True, yaml=oversized))
+            api(port, "hooks", token, dict(code=code, revision=doc["revision"], save=True, yaml=raw))
 
     def test_cli_sessions(self):
         command = [*CLI, "--state", "low"]

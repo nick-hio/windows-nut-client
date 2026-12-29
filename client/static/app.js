@@ -1400,7 +1400,7 @@ async function updateHooks(toggle) {
       $("notice").textContent = "Hooks saved";
     } else {
       showHooks(doc, !doc.entries || (toggle && $("hookYaml").hidden));
-      if (!doc.entries) problem.textContent = "Correct the invalid hooks.yaml before saving.";
+      if (!doc.entries) problem.textContent = doc.problem || "Correct the invalid hooks.yaml before saving.";
     }
   } catch (error) {
     if (current !== session) return;
@@ -1413,6 +1413,10 @@ async function updateHooks(toggle) {
     for (const control of controls) control.disabled = false;
     hookBusy = false;
     hookCount();
+    if (current === session && $("hooks").open && document.activeElement === document.body) {
+      if (!$("unlockHooks").hidden) $("hookCode").focus();
+      else ($("hookYaml").hidden ? $("toggleHooks") : $("hookYaml")).focus();
+    }
   }
 }
 $("toggleHooks").onclick = () => updateHooks(true);
