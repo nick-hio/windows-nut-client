@@ -132,6 +132,17 @@ class SimulationTest(unittest.TestCase):
                 if time.monotonic() >= deadline:
                     self.fail("Main UPS lost monitoring")
                 time.sleep(0.1)
+            doc["config"]["shutdown"]["dry_run"] = False
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            self.assertEqual(doc["missing_credentials"], ["a" * 64])
+            device = doc["config"]["additional"][0]
+            self.assertFalse(doc["config"]["shutdown"]["dry_run"])
+            device["authenticate"] = False
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            device = doc["config"]["additional"][0]
+            device["host"] = "other"
+            with self.assertRaisesRegex(RuntimeError, "422"):
+                api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
             doc["config"]["additional"].pop(0)
             api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
 

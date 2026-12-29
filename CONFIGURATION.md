@@ -44,13 +44,13 @@ The client reads [NUT variables](https://networkupstools.org/docs/developer-guid
 
 ### Device logins
 
-Under **Configuration**, select a UPS and turn on **Authentication**. Enter its username and password. Select **Test connection**, then save. A blank password field with **Saved** keeps the password. Enter a replacement to change it. Clearing both fields uses the shared environment credentials, which only work on the main server. Switching authentication off stops sending credentials.
+Under **Configuration**, select a UPS and turn on **Authentication**. Enter its username and password. Select **Test connection**, then save. A blank password field with **Saved** keeps the password. Enter a replacement to change it. Clearing both fields uses the shared environment credentials, which only work on the main server. Switching authentication off stops sending credentials. To remove a saved login, clear the username before turning authentication off. Save a main server change before testing a shared login on another UPS at that server.
 
 If shared environment credentials lock the main server, follow the [local recovery instructions](README.md#change-or-recover-a-password) before moving it, even when using a device login.
 
 The same fields apply to each `additional` device. Use the form to set passwords. WNC rejects a `password` property in YAML. A saved password is tied to the host, port and UPS name. Enter it again if any of these change.
 
-Windows encrypts the password file (`config.yaml.nut-credentials` by default) with [machine-scope DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Keep the folder private. Other users on the same computer with access to the file can decrypt it. Back up this file with your YAML. It covers the current configuration and the previous saved revision. Restore them together on the same machine. If a password is unavailable, that login fails and other devices keep polling. Re-enter missing passwords in **Configuration**. The installation check still requires all saved logins.
+Windows encrypts the password file (`config.yaml.nut-credentials` by default) with [machine-scope DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Keep the folder private. Other users on the same computer with access to the file can decrypt it. Back up this file with your YAML. It covers the current configuration and the previous saved revision. Restore them together on the same machine. If a password is unavailable, that login fails and other devices keep polling. Re-enter missing passwords in **Configuration**. Updates and service installation require all saved logins.
 
 ### Multiple UPS devices
 

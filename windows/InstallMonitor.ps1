@@ -91,12 +91,15 @@ try {
     Copy-Item -LiteralPath $Binary -Destination $exe
     if ($ReadyEvent) {
         # Hold the approved files read-only through desktop exit. WNC saves
-        # both by atomic replacement, which these handles prevent on Windows.
+        # them by atomic replacement, which these handles prevent on Windows.
         $yamlLock = [IO.File]::OpenRead($FromConfig)
         if (!(Test-Path -LiteralPath "$FromConfig.auth.sqlite3" -PathType Leaf)) {
             throw 'Password migration is incomplete. Check folder permissions and restart the desktop monitor before switching.'
         }
         $authLock = [IO.File]::OpenRead("$FromConfig.auth.sqlite3")
+        if (Test-Path -LiteralPath "$FromConfig.nut-credentials" -PathType Leaf) {
+            $nutLock = [IO.File]::OpenRead("$FromConfig.nut-credentials")
+        }
         Copy-MonitorSettings
     } elseif ($FromConfig) {
         # Refuse a manual migration while the desktop still owns this YAML.
@@ -211,6 +214,7 @@ try {
     throw
 } finally {
     if ($service) { $service.Dispose() }
+    if ($nutLock) { $nutLock.Dispose() }
     if ($authLock) { $authLock.Dispose() }
     if ($yamlLock) { $yamlLock.Dispose() }
     if ($ready) { $ready.Dispose() }

@@ -58,19 +58,25 @@ pub fn save(path: &Path, old: &Config, new: &Config) -> Result<()> {
     // Keep both revisions readable if config.yaml replacement fails or the
     // user needs to restore the last backup. Drop older unused credentials.
     let mut logins = Bundle::new();
-    for n in old
+    // Leave an unreadable file intact on unrelated saves.
+    if old
         .devices()
-        .filter(|n| n.password.is_some())
-        .chain(new.devices())
+        .any(|n| n.credential.is_some() && n.password.is_none())
+        && !new
+            .devices()
+            .any(|n| n.credential.is_some() && !old.devices().any(|o| o.credential == n.credential))
     {
-        if let Some(id) = &n.credential {
+        return Ok(());
+    }
+    for n in old.devices().chain(new.devices()) {
+        if let (Some(id), Some(password)) = (&n.credential, &n.password) {
             logins.insert(
                 id.clone(),
                 Login {
                     host: n.host.clone(),
                     port: n.port,
                     ups: n.ups.clone(),
-                    password: n.password.clone().context("Missing UPS password")?,
+                    password: password.clone(),
                 },
             );
         }

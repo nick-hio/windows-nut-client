@@ -401,8 +401,12 @@ impl Edit {
             config::parse(&raw, &server.secrets).map_err(|e| invalid(e.to_string()))?;
         for (index, n) in config.devices_mut().enumerate() {
             if let Some(id) = &n.credential {
-                let password = self.passwords.get(&index).or_else(|| {
-                    server
+                n.password = if let Some(password) = self.passwords.get(&index) {
+                    Some(password.clone())
+                } else {
+                    // An unavailable login must not prevent unrelated edits.
+                    // Only preserve the reference at the same endpoint.
+                    let saved = server
                         .config
                         .devices()
                         .find(|saved| {
@@ -410,18 +414,17 @@ impl Edit {
                                 && saved.same_server(n)
                                 && saved.ups == n.ups
                         })
-                        .and_then(|s| s.password.as_ref())
-                });
-                n.password = Some(
-                    password
                         .ok_or_else(|| {
                             invalid(
                                 "Re-enter the UPS password after changing its host, port or name."
                                     .into(),
                             )
-                        })?
-                        .clone(),
-                );
+                        })?;
+                    saved.password.clone()
+                };
+                if !saving && n.authenticate && n.password.is_none() {
+                    return Err(invalid("Re-enter the missing UPS password.".into()));
+                }
             }
         }
         // Protect saves too, including an unauthenticated host change followed

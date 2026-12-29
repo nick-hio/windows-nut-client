@@ -1304,8 +1304,54 @@ test("the password hint follows username removal and unavailable credentials", a
   ui.nutUsername.value = "new-user";
   ui.connectionForm.oninput({target:ui.nutUsername});
   assert.equal(ui.nutPassword.placeholder, "Saved");
+  ui.nutUsername.value = "";
+  ui.authenticate.checked = false;
+  ui.authenticate.onchange();
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes.at(-1).config.nut.credential, undefined);
   ui.connectioncancel.onclick();
   replies.push({...doc, missing_credentials:["id"]});
   await ui.settings.onclick();
   assert.equal(ui.nutPassword.placeholder, "Re-enter password");
+});
+
+test("turning off an unavailable login drops its unusable reference on save", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, username:"user", credential:"id"};
+  const doc = {...config, config:{nut, poll_seconds:5}, missing_credentials:["id"]};
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.authenticate.checked = false;
+  ui.authenticate.onchange();
+  replies.push({connected:true}, doc, dry);
+  await ui.test.onclick();
+  await ui.connectionForm.onsubmit(submit);
+  assert.equal(writes.length, 2);
+  for (const request of writes) {
+    assert.equal(request.config.nut.credential, undefined);
+    assert.equal(request.config.nut.username, undefined);
+    assert.equal(request.config.nut.authenticate, false);
+  }
+});
+
+test("clearing a username discards the pending password after switching devices", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true};
+  replies.push({...config, config:{nut, poll_seconds:5, additional:[{...nut, ups:"rack"}]}});
+  await ui.settings.onclick();
+  ui.nutUsername.value = "operator";
+  ui.nutPassword.value = "pending";
+  ui.targets.children[1].children[0].onclick();
+  ui.targets.children[0].children[0].onclick();
+  ui.nutUsername.value = "";
+  ui.connectionForm.oninput({target:ui.nutUsername});
+  assert.equal(ui.nutPassword.placeholder, "");
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes[0].passwords, undefined);
 });

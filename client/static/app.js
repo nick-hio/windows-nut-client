@@ -594,8 +594,7 @@ $("authenticate").onchange = () => {
   const current = connections[targetIndex];
   $("nutPassword").placeholder = current.pendingPassword ? "New password entered" :
     !current.credential || !$("nutUsername").value ? "" :
-    savedEndpoint(current) && !edit.missing_credentials?.includes(current.credential)
-      ? "Saved" : "Re-enter password";
+    savedEndpoint(current) ? "Saved" : "Re-enter password";
   $("secondary").disabled = !$("authenticate").checked;
   if ($("secondary").disabled) $("secondary").checked = false;
 };
@@ -855,6 +854,7 @@ function updateAuthentication() {
 }
 
 function savedEndpoint(draft) {
+  if (edit.missing_credentials?.includes(draft.credential)) return false;
   const saved = [edit.config.nut, ...(edit.config.additional ?? [])]
     .find(device => device.credential === draft.credential);
   return saved && saved.host.toLowerCase() === $("host").value.toLowerCase() &&
@@ -867,7 +867,7 @@ function readTarget() {
   const draft = connections[targetIndex];
   const original = draft.host;
   const username = $("authenticate").checked ? $("nutUsername").value || undefined :
-    draft.credential && savedEndpoint(draft) ? draft.username : undefined;
+    $("nutUsername").value && draft.credential && savedEndpoint(draft) ? draft.username : undefined;
   const pendingPassword = $("authenticate").checked
     ? $("nutPassword").value || draft.pendingPassword : undefined;
   return {
@@ -1043,11 +1043,11 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
         $("nutPassword").value = "";
         updateAuthentication();
       }
-      if (event?.target === $("nutPassword")) {
+      if (event?.target === $("nutPassword") ||
+          (event?.target === $("nutUsername") && !$("nutUsername").value)) {
         delete connections[targetIndex].pendingPassword;
-        updateAuthentication();
       }
-      if (event?.target === $("ups") || event?.target === $("nutUsername")) updateAuthentication();
+      if ([$("ups"), $("nutPassword"), $("nutUsername")].includes(event?.target)) updateAuthentication();
       if (kind === "connection" && lastStatus) updateConnectionStatus(lastStatus);
       dirty = true;
       resetProbe();
