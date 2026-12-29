@@ -3139,3 +3139,60 @@ async fn randomized_polls_only_dispatch_authorized_power_actions() {
     }
     assert!(dispatched.iter().all(|&n| n > 0), "{dispatched:?}");
 }
+
+#[test]
+fn backup_needs_confirmed_utility_power_and_enabled_output() {
+    for (power, status, expected) in [
+        (Power::Online, "OL CHRG", true),
+        (Power::Calibrating, "CAL OL", true),
+        (Power::Online, "OL OFF", false),
+        (Power::Calibrating, "CAL OB", false),
+        (Power::ForcedShutdown, "OL FSD", false),
+        (Power::Unknown, "OL OB", false),
+        (Power::OnBattery, "OB", false),
+    ] {
+        assert_eq!(
+            backup_available(&Sample {
+                power,
+                status: Some(status.into()),
+                ..Default::default()
+            }),
+            expected,
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn backup_revokes_countdowns_and_dispatch_without_changing_telemetry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.contact_loss_seconds = Some(10);
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let mut observe =
+        |reading| rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
+    assert!(observe(sample(Power::OnBattery)).is_none());
+    assert!(live.lock().unwrap().controls(&config).is_some());
+    let request = observe(sample(Power::ForcedShutdown)).unwrap();
+    live.lock().unwrap().active_backup = Some(1);
+    for reading in [
+        sample(Power::LowBattery),
+        sample(Power::ForcedShutdown),
+        Err("missing".into()),
+        Err("missing".into()),
+    ] {
+        let power = reading.as_ref().map_or(Power::Unknown, |s| s.power);
+        sleep(Duration::from_secs(6)).await;
+        assert!(observe(reading).is_none());
+        let state = live.lock().unwrap();
+        assert_eq!(state.current(&config).power, power);
+        assert_eq!(state.decision(&config).action, Action::Idle);
+        assert!(state.controls(&config).is_none());
+        assert!(state.dispatch_level(&config, request).is_none());
+    }
+    live.lock().unwrap().active_backup = None;
+    assert!(observe(sample(Power::LowBattery)).is_some());
+}

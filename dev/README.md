@@ -24,7 +24,7 @@ The launcher builds WNC with `test-recorder` and starts a loopback NUT server. E
 
 ## Change a reading
 
-Commands affect `office`, the UPS protecting this PC. Prefix a command with `rack`, `network` or `studio` to change a monitor independently. The dashboard refreshes after WNC polls the server.
+Commands without a prefix affect `office`, the initial main UPS. Prefix a command with `rack`, `network` or `studio` to change another device. Changing the main UPS in the dashboard does not change the command prefix. The dashboard refreshes after WNC polls the server.
 
 | Command | Result |
 | --- | --- |
@@ -38,6 +38,8 @@ Commands affect `office`, the UPS protecting this PC. Prefix a command with `rac
 | `stale`, `disconnected`, `denied` | Return a NUT stale data, disconnected driver or access error |
 | `outage` | Run the automatic discharge and recharge sequence |
 | `status` | Print the latest WNC status and recorded requests as one JSON line |
+
+To test backup power, set `network` to **Backup 1** in **Configuration** and save. Send `low`. The **Protection** panel should show the online backup and stay idle. Send `network battery` to let the original low battery trigger a dry run. Send `office online` and `network online` to restore both feeds.
 
 Fixed readings accept optional integer charge, runtime and load values in that order. Each command starts from its preset. Use `--state countdown` to start in a specific state.
 

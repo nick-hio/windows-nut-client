@@ -38,6 +38,8 @@ pub struct Nut {
     #[serde(default)]
     pub secondary: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_priority: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
@@ -179,6 +181,12 @@ fn host(value: &str) -> bool {
 }
 
 impl Config {
+    pub fn backups(&self) -> impl Iterator<Item = &Nut> {
+        self.additional
+            .iter()
+            .filter(|n| n.backup_priority.is_some())
+    }
+
     pub fn devices(&self) -> impl Iterator<Item = &Nut> {
         std::iter::once(&self.nut).chain(&self.additional)
     }
@@ -208,6 +216,15 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     ensure!(
         config.additional.len() <= 15,
         "Monitor up to 16 UPS devices"
+    );
+    let mut ranks = std::collections::HashSet::new();
+    ensure!(
+        config.nut.backup_priority.is_none()
+            && config.backups().all(|n| {
+                n.backup_priority
+                    .is_some_and(|rank| (1..=15).contains(&rank) && ranks.insert(rank))
+            }),
+        "Use unique backup priorities from 1 to 15 on additional UPS devices only"
     );
     let devices = config.devices();
     let mut seen = std::collections::HashSet::new();
@@ -435,4 +452,29 @@ mod tests {
         secrets.0.remove("WNC_ADMIN_TOKEN");
         assert!(parse(example, &secrets).is_ok());
     }
+}
+
+#[test]
+fn only_additional_devices_can_hold_unique_backup_ranks() {
+    let base = include_str!("../config.example.yaml");
+    let secrets = Secrets::test();
+    let ranked = |a, b| {
+        parse(
+            &format!(
+                "{base}additional: [{{host: one, ups: a, backup_priority: {a}}}, {{host: two, ups: b, backup_priority: {b}}}]"
+            ),
+            &secrets,
+        )
+    };
+    assert!(ranked(1, 15).is_ok());
+    for (a, b) in [(0, 1), (16, 1), (2, 2)] {
+        assert!(ranked(a, b).is_err());
+    }
+    assert!(
+        parse(
+            &base.replace("nut:", "nut:\n  backup_priority: 1"),
+            &secrets
+        )
+        .is_err()
+    );
 }

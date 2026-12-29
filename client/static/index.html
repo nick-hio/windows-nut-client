@@ -77,6 +77,7 @@
               <button type="button" class="pointer upsLink" id="pcSource">
                 <span id="pcName"></span><span class="source" id="pcEndpoint"></span>
               </button>
+              <button type="button" class="pointer" id="activeBackup" hidden></button>
               <div class="row">
                 <span class="idle" id="action"></span>
                 <span class="mode">
@@ -211,7 +212,7 @@
           </section>
           <section class="sheet events" id="monitors" hidden>
             <div class="row">
-              <h2>Monitor only</h2>
+              <h2 id="otherDevices">Monitor only</h2>
               <button type="button" class="pointer" id="addMonitor">Add UPS</button>
             </div>
             <div id="monitorList"></div>
@@ -430,6 +431,12 @@
             <h2 class="connectionHeading">UPS connections</h2>
             <div id="targets"></div>
             <div class="fields" id="connectionFields">
+              <div class="formrow" id="powerRole">
+                <label for="backupPriority">Power source</label>
+                <button class="pointer info" type="button" aria-label="Only choose UPS devices that power this machine. An online backup prevents shutdown. Priority 1 is preferred. Monitor-only devices never block a shutdown.">i</button>
+                <select class="pointer" id="backupPriority"></select>
+                <button class="pointer" type="button" id="makeMain">Make main UPS</button>
+              </div>
               <div class="connectionGrid">
                 <div>
                   <label class="formrow">

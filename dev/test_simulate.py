@@ -140,6 +140,10 @@ class SimulationTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "422.*missing UPS password"):
                 api(port, "config", token, dict(revision=doc["revision"], config=config))
             config["nut"], extra[0] = extra[0], config["nut"]
+            extra[0]["backup_priority"] = 1
+            with self.assertRaisesRegex(RuntimeError, "422.*missing UPS password"):
+                api(port, "config", token, dict(revision=doc["revision"], config=config))
+            del extra[0]["backup_priority"]
             doc["config"]["shutdown"]["dry_run"] = False
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
             self.assertEqual(doc["missing_credentials"], ["a" * 64])
@@ -217,6 +221,100 @@ class SimulationTest(unittest.TestCase):
             self.assertNotIn("new-secret", (directory / "config.yaml.bak").read_text())
             with self.assertRaisesRegex(RuntimeError, "422|403"):
                 api(port, "test-connection", token, probe)
+
+    def test_backup_priority(self):
+        with simulation(record=True) as (nut, directory, port, _):
+            token = api(port, "login", body={})["token"]
+
+            def wait_for(ready):
+                deadline = time.monotonic() + 12
+                while time.monotonic() < deadline:
+                    status = api(port, "status", token)
+                    if ready(status):
+                        return status
+                    time.sleep(0.1)
+                self.fail(f"Last state: {status['state']}, action: {status['action']}")
+
+            doc = api(port, "config", token)
+            # Move protection to another device. The former main is now a monitor.
+            config = doc["config"]
+            other = config["additional"]
+            config["nut"], other[1] = other[1], config["nut"]
+            doc = api(port, "config", token, dict(config=config, revision=doc["revision"]))
+            nut.change(["low"])
+            state = wait_for(lambda s: s["ups"] == "network" and s["state"]["power"] == "online"
+                             and s["additional"][1]["state"]["power"] == "low_battery")
+            self.assertEqual(state["action"], "idle")
+            self.assertIsNone(state["active_backup"])
+            self.assertFalse((directory / "requests.txt").exists())
+
+            # Restore the original main while it is already reporting low battery.
+            config = doc["config"]
+            other = config["additional"]
+            config["nut"], other[1] = other[1], config["nut"]
+            rack, network, _ = other
+            rack.update(backup_priority=2)
+            network.update(backup_priority=1)
+            nut.change(["rack", "online"])
+            nut.change(["studio", "online"])
+            api(port, "config", token, dict(config=doc["config"], revision=doc["revision"]))
+            requests = directory / "requests.txt"
+            state = wait_for(lambda s: s["state"]["power"] == "low_battery" and s["active_backup"])
+            self.assertEqual(state["active_backup"]["ups"], "network")
+            self.assertEqual(state["action"], "idle")
+            nut.change(["network", "disconnected"])
+            nut.change(["fsd"])
+            wait_for(lambda s: s["state"]["power"] == "forced_shutdown"
+                     and (s["active_backup"] or {}).get("ups") == "rack")
+            self.assertFalse(requests.exists())
+            nut.change(["countdown"])
+            nut.change(["rack", "battery"])
+            wait_for(lambda s: s["action"] == "pending")
+            nut.change(["rack", "online"])
+            wait_for(lambda s: s["action"] == "idle" and s["active_backup"])
+            self.assertFalse(requests.exists())
+            nut.change(["rack", "stale"])
+            nut.change(["low"])
+            wait_for(lambda s: s["action"] == "sent")
+            self.assertTrue(requests.exists())
+
+    def test_backup_recovery_during_hook(self):
+        from simulate import NutHandler
+        original = NutHandler.query
+        with simulation(record=True) as (nut, directory, port, process):
+            token = api(port, "login", body={})["token"]
+            code = subprocess.check_output([process.args[0], "--record-shutdown", "--edit-hooks"],
+                                           cwd=directory, text=True).strip()
+            hooks = api(port, "hooks", token, {"code": code})
+            marker = directory / "hook-started"
+            hook = dict(event="before_shutdown", program=sys.executable, after_seconds=0,
+                        args=["-c", "from pathlib import Path; import time; Path('hook-started').touch(); time.sleep(1.8)"])
+            api(port, "hooks", token, dict(code=code, revision=hooks["revision"], entries=[hook], save=True))
+            doc = api(port, "config", token)
+            rack, network, _ = doc["config"]["additional"]
+            rack.update(backup_priority=1)
+            network.update(backup_priority=2)
+            nut.change(["network", "battery"])
+            api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+
+            def delayed(handler, parts, authenticated):
+                if marker.exists() and parts == ["LIST", "VAR", "rack"]:
+                    time.sleep(3)
+                return original(handler, parts, authenticated)
+
+            with patch.object(NutHandler, "query", delayed):
+                nut.change(["low"])
+                deadline = time.monotonic() + 12
+                while not marker.exists():
+                    if time.monotonic() >= deadline:
+                        self.fail("Hook did not start")
+                    time.sleep(0.05)
+                nut.change(["network", "online"])
+                while not api(port, "status", token)["active_backup"]:
+                    if time.monotonic() >= deadline:
+                        self.fail("Backup recovery was not detected")
+                    time.sleep(0.1)
+                self.assertFalse((directory / "requests.txt").exists())
 
     def test_cli_sessions(self):
         command = [*CLI, "--state", "low"]

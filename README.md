@@ -62,11 +62,14 @@ For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#second
 
 ### Monitor additional UPS devices
 
-The **Protection** panel shows the name and address of the UPS that controls power actions. Select its name to inspect it. Only this device can start or cancel a countdown, trigger hooks, register as a secondary or change the tray icon and notifications. Diagnostics, the Overview chart and the public power API also follow this device.
+The **Protection** panel shows the main UPS and any active backup. The main UPS supplies the shutdown readings, power events, tray icon, diagnostics, Overview chart and public power API.
 
 1. In **Configuration**, select **Add UPS**. Check the server and port. For authentication on a different server, enter a login for this UPS.
 2. Discover or enter another UPS name. Select **Test connection**, then **Save changes**.
-3. On **Overview**, find the **Monitor only** section. Select a UPS name to inspect its variables, or **History** for its readings.
+3. Select **Make main UPS** to change which UPS controls shutdown. The previous main becomes monitor-only. Review NUT secondary registration after switching.
+4. For a second power feed, choose **Backup 1** under **Power source**. Add more feeds in priority order. Leave unrelated devices on **Monitor only**. Save your changes.
+
+**Only select backups that actually power this machine.** Any [online backup](CONFIGURATION.md#multiple-ups-devices) cancels a countdown and prevents WNC from starting a power action, even on low battery or forced shutdown. Test with **Dry run** enabled first.
 
 In **Configuration**, select a UPS row to edit its connection or remove a monitor. **Save changes** applies all edits, including those in other rows. Removing a monitor keeps its history. The [poll interval and history retention](CONFIGURATION.md#multiple-ups-devices) apply to every device.
 

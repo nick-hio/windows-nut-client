@@ -130,6 +130,7 @@ impl Server {
         config: &Arc<Config>,
         history: history::History,
         hooks: &hooks::Hooks,
+        observers: &[monitor::Observer],
     ) -> (Arc<Mutex<Live>>, JoinHandle<()>) {
         let mut state = Live::with_history(history);
         state.hooks = hooks.clone();
@@ -139,38 +140,48 @@ impl Server {
             secrets.clone(),
             path.parent().unwrap().to_owned(),
             live.clone(),
+            observers
+                .iter()
+                .filter(|o| o.nut.backup_priority.is_some())
+                .map(|o| (o.nut.clone(), o.live.clone()))
+                .collect(),
         ));
         (live, worker)
     }
 
-    async fn sync_observers(&mut self) {
+    async fn sync_observers(
+        observers: &mut Vec<monitor::Observer>,
+        config: &Config,
+        archive: Option<&history::Archive>,
+        secrets: &Arc<Secrets>,
+    ) {
         // Stop removed targets before starting replacements. Retain readings
         // and polling schedules across unrelated edits and reorderings.
-        let mut previous = std::mem::take(&mut self.observers);
+        let mut previous = std::mem::take(observers);
         for observer in &mut previous {
-            if !self.config.additional.contains(&observer.nut)
-                || observer.interval != self.config.poll_seconds
+            if !config.additional.contains(&observer.nut)
+                || observer.interval != config.poll_seconds
             {
                 observer.stop().await;
             }
         }
-        for nut in &self.config.additional {
+        for nut in &config.additional {
             let history =
                 if let Some(index) = previous.iter().position(|o| o.nut.source() == nut.source()) {
                     let observer = previous.swap_remove(index);
-                    if &observer.nut == nut && observer.interval == self.config.poll_seconds {
-                        self.observers.push(observer);
+                    if &observer.nut == nut && observer.interval == config.poll_seconds {
+                        observers.push(observer);
                         continue;
                     }
                     // Preserve the last timestamp across authentication and interval edits.
                     std::mem::take(&mut observer.live.lock().unwrap().history)
                 } else {
-                    history::History::for_monitor(self.archive.as_ref(), nut)
+                    history::History::for_monitor(archive, nut)
                 };
-            self.observers.push(monitor::Observer::start(
+            observers.push(monitor::Observer::start(
                 nut,
-                self.config.poll_seconds,
-                self.secrets.clone(),
+                config.poll_seconds,
+                secrets.clone(),
                 history,
             ));
         }
@@ -195,6 +206,8 @@ impl Server {
     fn status(&self, include_variables: bool, since: Option<&str>, source: Option<&str>) -> Status {
         let live = self.live.lock().unwrap();
         let sample = live.current(&self.config);
+        let active_priority = live.active_backup.filter(|_| live.fresh(&self.config));
+        let mut active_backup = None;
         let decision = live.decision(&self.config);
         let changes = live.history.since(since.unwrap_or_default());
         let controls = live.controls(&self.config);
@@ -210,9 +223,20 @@ impl Server {
                 let n = &observer.nut;
                 let state = observer.live.lock().unwrap();
                 let reading = state.current(&self.config);
+                // A backup may have reported a loss of power while another
+                // device in the next poll cycle is still responding.
+                if active_priority.is_some()
+                    && active_priority == n.backup_priority
+                    && monitor::backup_available(&reading)
+                {
+                    active_backup = Some(json!({
+                        "ups": n.ups, "host": n.host, "port": n.port,
+                        "backup_priority": n.backup_priority,
+                    }));
+                }
                 let details = include_variables && source == Some(n.source().as_str());
                 json!({
-                    "host":n.host, "port":n.port, "ups":n.ups,
+                    "host":n.host, "port":n.port, "ups":n.ups, "backup_priority":n.backup_priority,
                     "state":reading, "nut_error":state.error,
                     "variables":details.then_some(reading.variables.as_ref()),
                     "variables_truncated":reading.truncated
@@ -220,7 +244,7 @@ impl Server {
             })
             .collect();
         let mut summary = json!({
-            "additional":additional,
+            "additional":additional, "active_backup":active_backup,
             "controls":controls, "registration":registration, "secondary":nut.secondary,
             "variables":(include_variables && source.is_none()).then_some(sample.variables.as_ref()),
             "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,
@@ -423,7 +447,9 @@ impl Edit {
                     // A probe only connects to the first device. For saves,
                     // preserve existing failures but never activate a broken login.
                     let needs_login = if saving {
-                        !saved.authenticate || (index == 0 && saved != &server.config.nut)
+                        !saved.authenticate
+                            || (index == 0 && saved != &server.config.nut)
+                            || (n.backup_priority.is_some() && saved.backup_priority.is_none())
                     } else {
                         index == 0
                     };
@@ -617,10 +643,11 @@ async fn apply_edit(app: Shared, headers: HeaderMap, mut edit: Edit) -> Reply {
     if let Some(archive) = &mut server.archive {
         archive.configure(&config);
     }
-    // Observer and preference edits must not interrupt a shutdown countdown.
+    // Monitor-only and preference edits must not interrupt a shutdown countdown.
     let restart = if config.nut == server.config.nut
         && config.poll_seconds == server.config.poll_seconds
         && config.shutdown == server.config.shutdown
+        && config.backups().eq(server.config.backups())
     {
         None
     } else {
@@ -640,7 +667,14 @@ async fn apply_edit(app: Shared, headers: HeaderMap, mut edit: Edit) -> Reply {
     server.raw = raw;
     server.config = Arc::new(config);
     // A device can change roles in one save. Stop its old poller first.
-    server.sync_observers().await;
+    let monitor = &mut *server;
+    Server::sync_observers(
+        &mut monitor.observers,
+        &monitor.config,
+        monitor.archive.as_ref(),
+        &monitor.secrets,
+    )
+    .await;
     if let Some(history) = restart {
         (server.live, server.worker) = Server::worker(
             &server.path,
@@ -648,6 +682,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, mut edit: Edit) -> Reply {
             &server.config,
             history,
             &server.hooks,
+            &server.observers,
         );
     }
     // Return the actual decision, including any preserved pending countdown.
@@ -1063,22 +1098,23 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         .as_ref()
         .map(history::Archive::restore)
         .unwrap_or_default();
-    let (live, worker) = Server::worker(path, &secrets, &config, history, &hooks);
+    let mut observers = Vec::new();
+    Server::sync_observers(&mut observers, &config, archive.as_ref(), &secrets).await;
+    let (live, worker) = Server::worker(path, &secrets, &config, history, &hooks, &observers);
     let (restart, mut restarting) = tokio::sync::watch::channel(false);
-    let mut server = Server {
+    let server = Server {
         path: path.to_owned(),
         raw,
         config,
         secrets,
         live,
         worker,
-        observers: Vec::new(),
+        observers,
         auth,
         archive,
         hooks,
         updates: updates::State::new(restart, path),
     };
-    server.sync_observers().await;
     let server = Arc::new(AsyncMutex::new(server));
     #[cfg(windows)]
     if let Some(name) = args.ready_event.clone() {

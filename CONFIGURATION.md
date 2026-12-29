@@ -1,6 +1,6 @@
 # YAML reference
 
-Keep the YAML file and `.env` together in a private, writable directory. The default is the executable’s directory. A missing YAML file is initialized from [config.example.yaml](config.example.yaml) on startup. The limit is 64 KiB. Duplicate keys, aliases and unknown settings are rejected. Back up the YAML before upgrading. For a downgrade, restore that backup or remove settings the older version does not recognize, such as `nut.username`, `nut.credential`, `additional`, `shutdown.action`, `nut.secondary` and `notifications`.
+Keep the YAML file and `.env` together in a private, writable directory. The default is the executable’s directory. A missing YAML file is initialized from [config.example.yaml](config.example.yaml) on startup. The limit is 64 KiB. Duplicate keys, aliases and unknown settings are rejected. Back up the YAML before upgrading. For a downgrade, restore that backup or remove settings the older version does not recognize, such as `backup_priority`, `nut.username`, `nut.credential`, `additional`, `shutdown.action`, `nut.secondary` and `notifications`.
 
 ## Environment
 
@@ -20,7 +20,8 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `nut` | Required | UPS that protects this PC |
-| `additional` | `[]` | Up to 15 [monitor-only devices](#multiple-ups-devices) |
+| `additional` | `[]` | Up to 15 [backup or monitor-only devices](#multiple-ups-devices) |
+| `additional[].backup_priority` | Omitted | Choose a unique priority from 1 to 15. Omit for monitoring only. |
 | `nut.host` | Required | Hostname or IP reachable from Windows |
 | `nut.port` | `3493` | TCP port, 1–65535 |
 | `nut.ups` | Required | UPS identifier on the server, 1–100 letters, digits, dots, underscores or hyphens |
@@ -54,17 +55,23 @@ Windows encrypts the password file (`config.yaml.nut-credentials` by default) wi
 
 ### Multiple UPS devices
 
-Keep the UPS that powers this PC under `nut`. Add other devices under `additional`. Each combination of UPS name, host and port must be unique. The same UPS name can appear on different servers.
+Keep the main UPS under `nut`. Add other devices under `additional`. Each combination of UPS name, host and port must be unique. The same UPS name can appear on different servers.
 
 ```yaml
 nut: {host: office.local, ups: workstation}
 additional:
-  - {host: office.local, ups: rack, authenticate: true}
+  - {host: office.local, ups: rack, backup_priority: 1}
   - {host: storage.local, port: 3494, ups: rack}
 shutdown: {dry_run: true}
 ```
 
-Each device polls independently. A timeout or forced shutdown on a monitor-only device has no effect on PC actions. Only devices on the same host and port as `nut` can use the shared NUT credentials. Leave `secondary` off for additional devices. Changing only `additional` preserves the PC countdown. Changing the shared poll interval restarts polling on all devices.
+Only choose backups that can power this machine independently. WNC cannot detect the wiring. It reads the main UPS and all selected backups in parallel before deciding whether to act. This can add up to one five-second timeout to a poll. Monitor-only devices poll separately and never affect power actions.
+
+When the main UPS loses mains power or stops responding, **Protection** shows the first online backup in priority order. Priority 1 comes first. A fresh `OL` reading qualifies. Battery operation, forced shutdown, [output off](https://networkupstools.org/docs/release-notes.chunked/NUT_Release_Notes.html), conflicting flags and missing or stale data do not qualify.
+
+An online backup clears countdowns and outage history. It blocks sleep, hibernation and shutdown, including low battery, contact loss and `FSD`. A command already accepted by Windows cannot be recalled. When no backup qualifies, normal rules apply to the main UPS again. A lost connection alone cannot trigger shutdown without a confirmed outage. Power transition hooks still report the main UPS. A custom hook can run its own commands, so review them before using backups.
+
+Only devices on the same host and port as `nut` can use the shared environment login. Leave `secondary` off for additional devices. NUT secondary registration is independent of backup priority. If a backup prevents shutdown during `FSD`, the primary may wait for its full synchronization timeout. Edits to monitor-only devices preserve countdowns. Changing the main UPS, backup settings or poll interval restarts protection.
 
 The archive stores each device separately. Disk use grows with the number of devices. Retention also applies to devices you remove.
 
