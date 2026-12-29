@@ -1521,3 +1521,23 @@ test("a backup with utility power but no output does not appear online", async (
   await app.poll();
   assert.equal(label.textContent, "Online");
 });
+
+test("a slow backup check replaces the online link until the feed replies", async () => {
+  const app = dashboard();
+  const active_backup = {host:"office", port:3493, ups:"rack", backup_priority:1};
+  const status = {...dry, state:{power:"on_battery"}};
+  await app.login({...status, active_backup});
+  const badge = app.ui.activeBackup;
+  assert.equal(badge.textContent, "Backup 1 online · rack");
+  app.replies.push({...status, checking_backup:true}, {...status, active_backup}, status);
+  await app.poll();
+  assert.equal(badge.hidden, false);
+  assert.equal(badge.disabled, true);
+  assert.equal(badge.onclick, null);
+  assert.equal(badge.textContent, "Checking backup power…");
+  await app.poll();
+  assert.equal(badge.disabled, false);
+  assert.equal(typeof badge.onclick, "function");
+  await app.poll();
+  assert.equal(badge.hidden, true);
+});

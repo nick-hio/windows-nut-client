@@ -2113,4 +2113,10 @@ summary:hover { color: var(--accent); }
   min-height: 0;
   text-align: left;
 }
-#activeBackup:hover { text-decoration: underline; }
+#activeBackup:enabled:hover { text-decoration: underline; }
+#activeBackup:disabled {
+  background: var(--soft);
+  color: var(--muted);
+  cursor: default;
+  opacity: 1;
+}

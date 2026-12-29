@@ -800,6 +800,18 @@ impl Live {
                 return Decision::default();
             }
         }
+        // An old dashboard tab can submit Run now while another feed is
+        // still responding. Stop accepting it as soon as a backup replies OL.
+        if matches!(self.decision.action, Action::Pending | Action::DryRun)
+            && self.checking_feeds()
+            && let Some(start) = self.feed_poll_started
+            && self.backups.iter().any(|(_, target)| {
+                let feed = target.lock().unwrap();
+                feed.replied_since(start) && feed.fresh(config) && backup_available(&feed.sample)
+            })
+        {
+            return Decision::default();
+        }
         let mut decision = self.decision.clone();
         let start = if self.sample.power == Power::Unknown {
             self.completed.map(|(_, at)| at).or(self.observed)
@@ -1311,8 +1323,8 @@ impl Rule {
         } else {
             now
         };
-        // An edit invalidates a negative backup check. Do not start the
-        // loss interval or a new countdown until the replacement is polled.
+        // An edit invalidates a negative backup check. Do not end backup
+        // protection until the replacement has been polled.
         // Main emergencies still enter the gated command path so that a
         // missing reading on the next poll cannot erase them.
         let rechecking = state.feeds_changed
@@ -1337,16 +1349,7 @@ impl Rule {
         {
             state.shutdown_error = None;
         }
-        let mut decision = if rechecking {
-            if sample.power == Power::OnBattery {
-                self.last_battery = Some(now);
-            }
-            match state.decision.action {
-                Action::Pending if state.sample.power == sample.power => state.decision(config),
-                Action::Sent => Decision::action(Action::Sent),
-                _ => Decision::action(Action::AwaitingMetric),
-            }
-        } else if on_backup {
+        let mut decision = if on_backup || (rechecking && state.on_backup) {
             // Cancel countdowns without forgetting that the main lost power.
             // A backup cannot confirm or clear an outage on another UPS.
             let outage = match sample.power {
@@ -1367,7 +1370,19 @@ impl Rule {
             }
         } else {
             let paused_at = state.resume.as_ref().and_then(|watch| watch.paused_at);
-            self.evaluate_sample(&config.shutdown, &sample, evaluated, paused_at)
+            // Even during a feed edit the main reading must revoke stale
+            // controls, clear recovered thresholds and break a run of misses.
+            let next = self.evaluate_sample(&config.shutdown, &sample, evaluated, paused_at);
+            if rechecking
+                && (matches!(next.action, Action::Shutdown | Action::DryRun)
+                    || (next.action == Action::Pending && state.decision.action != Action::Pending))
+            {
+                // Wait for the current feeds before starting an action or
+                // firing a new Pending hook. Existing timers keep running.
+                Decision::action(Action::AwaitingMetric)
+            } else {
+                next
+            }
         };
         state.completed = Some((SystemTime::now(), completed));
         if self.shutdown_sent.is_none()

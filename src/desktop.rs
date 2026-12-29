@@ -259,6 +259,20 @@ fn stop_waiting(window: HWND) {
     }
 }
 
+fn wait_for_feeds(window: HWND, wait: InstallWait) -> anyhow::Result<()> {
+    wait.check_deadline()?;
+    // SAFETY: the owning thread remains responsive during a slow poll.
+    unsafe {
+        anyhow::ensure!(
+            SetTimer(window, POWER_CHECK, 150, None) != 0,
+            "Cannot wait for backup power. Try again."
+        );
+        WAITING.set(Some(wait));
+        SetDlgItemTextW(window, UNATTENDED as i32, w!("Cancel install"));
+    }
+    Ok(())
+}
+
 fn try_install(window: HWND, pending: Option<InstallWait>) {
     if let Err(error) = install(window, pending) {
         stop_waiting(window);
@@ -301,16 +315,7 @@ fn install(window: HWND, pending: Option<InstallWait>) -> anyhow::Result<()> {
         wait.validate(&server.config)?;
         if server.live.lock().unwrap().checking_feeds() {
             drop(server);
-            // SAFETY: the owning thread remains responsive during a slow poll.
-            unsafe {
-                ensure!(
-                    SetTimer(window, POWER_CHECK, 150, None) != 0,
-                    "Cannot wait for backup power. Try again."
-                );
-                WAITING.set(Some(wait));
-                SetDlgItemTextW(window, UNATTENDED as i32, w!("Cancel install"));
-            }
-            return Ok(());
+            return wait_for_feeds(window, wait);
         }
         ensure!(
             !server.path.with_added_extension("password").try_exists()?,
@@ -319,10 +324,11 @@ fn install(window: HWND, pending: Option<InstallWait>) -> anyhow::Result<()> {
         let hash = crate::config::installation_hash(&server.path, &server.raw)?;
         {
             let live = server.live.lock().unwrap();
-            ensure!(
-                !live.checking_feeds(),
-                "Checking backup power. Try again after this poll finishes."
-            );
+            if live.checking_feeds() {
+                drop(live);
+                drop(server);
+                return wait_for_feeds(window, wait);
+            }
             ensure!(
                 crate::updates::safe_to_install(&live, &server.config),
                 "Wait for a fresh online UPS reading and no pending power action."

@@ -208,6 +208,7 @@ impl Server {
         let backup_poll = live
             .feed_poll_started
             .filter(|_| telemetry.is_some_and(|s| !s.mains_restored()));
+        let rechecking_backup = backup_poll.is_some() && live.on_backup && live.checking_feeds();
         let sample = telemetry.cloned().unwrap_or_default();
         let mut active_backup = None;
         let decision = live.decision(&self.config);
@@ -245,6 +246,18 @@ impl Server {
                 })
             })
             .collect();
+        // A backup can answer between the main snapshot and its own.
+        let (decision, controls) = if active_backup.is_some()
+            && matches!(
+                decision.action,
+                monitor::Action::Pending
+                    | monitor::Action::DryRun
+                    | monitor::Action::AwaitingMetric
+            ) {
+            (monitor::Decision::default(), None)
+        } else {
+            (decision, controls)
+        };
         let active_backup = active_backup.map(|(rank, n)| {
             json!({
                 "ups": n.ups, "host": n.host, "port": n.port, "backup_priority": rank
@@ -252,6 +265,7 @@ impl Server {
         });
         let mut summary = json!({
             "additional":additional, "active_backup":active_backup,
+            "checking_backup":rechecking_backup && active_backup.is_none(),
             "controls":controls, "registration":registration, "secondary":nut.secondary,
             "variables":(include_variables && source.is_none()).then_some(sample.variables.as_ref()),
             "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,

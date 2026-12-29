@@ -261,11 +261,15 @@ function show(data, requestedAt) {
   for (const id of ["source", "pcEndpoint"]) setText(id, endpoint(data));
   setText("plotSource", data.additional?.length ? "· " + data.ups : "");
   showMonitors(data);
-  $("activeBackup").hidden = !data.active_backup;
+  $("activeBackup").hidden = !data.active_backup && !data.checking_backup;
+  $("activeBackup").disabled = !data.active_backup;
   if (data.active_backup) {
     const backup = data.active_backup;
     setText("activeBackup", roleName(backup, true) + " online · " + backup.ups);
     $("activeBackup").onclick = () => openView("device", null, sourceName(backup));
+  } else if (data.checking_backup) {
+    setText("activeBackup", "Checking backup power…");
+    $("activeBackup").onclick = null;
   }
   setText("power", labels[state.power]);
   $("indicator").classList.toggle("alert", state.power !== "online");

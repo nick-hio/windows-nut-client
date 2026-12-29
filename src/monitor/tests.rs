@@ -3558,7 +3558,7 @@ async fn new_main_reading_updates_the_badge_without_exposing_obsolete_controls()
         None,
     );
     let mut state = live.lock().unwrap();
-    assert!(state.controls(&config).is_some());
+    let id = state.controls(&config).unwrap().id;
     state.checking_feeds = Some(Arc::default());
     for power in [Power::ForcedShutdown, Power::Online] {
         state.stage(&Poll::from(sample(power)));
@@ -3567,6 +3567,16 @@ async fn new_main_reading_updates_the_badge_without_exposing_obsolete_controls()
         assert!(state.controls(&config).is_none());
         assert_eq!(state.decision(&config).action, Action::AwaitingMetric);
     }
+    state.stage(&Poll::from(sample(Power::OnBattery)));
+    state.feed_poll_started = Some(Instant::now());
+    let mut backup = Live::default();
+    let mut online = sample(Power::Online).unwrap();
+    online.status = Some("OL".into());
+    backup.record(online, None, SystemTime::now(), Instant::now(), 1);
+    state.backups = Arc::new([(config.nut.clone(), Arc::new(Mutex::new(backup)))]);
+    assert_eq!(state.decision(&config).action, Action::Idle);
+    assert!(state.controls(&config).is_none());
+    assert!(!state.choose(&config, id, Choice::Now));
 }
 
 #[tokio::test(start_paused = true)]
@@ -3670,5 +3680,106 @@ fn history_allows_two_consecutive_timeouts_only_for_coordinated_polls() {
             serde_json::to_value(points.last().unwrap()).unwrap()["gap"],
             gap
         );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn feed_edit_cannot_preserve_run_now_or_a_recovered_threshold() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.delay_seconds = 10;
+    config.shutdown.battery_below = Some(30);
+    config.shutdown.on_battery_seconds = None;
+    let battery = |percent| {
+        Ok(Sample {
+            power: Power::OnBattery,
+            battery_percent: Some(percent),
+            ..Default::default()
+        })
+    };
+    for gap in [true, false] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let mut observe =
+            |reading| rule.observe_poll(&config, dir.path(), &live, Poll::from(reading), None);
+        assert!(observe(battery(20.)).is_none());
+        {
+            let mut state = live.lock().unwrap();
+            let id = state.controls(&config).unwrap().id;
+            if gap {
+                assert!(state.choose(&config, id, Choice::Now));
+            }
+            state.begin_poll();
+            state.set_backups(&[]);
+        }
+        sleep(Duration::from_secs(if gap { 1 } else { 10 })).await;
+        assert!(
+            observe(if gap {
+                Err("offline".into())
+            } else {
+                battery(80.)
+            })
+            .is_none()
+        );
+        live.lock().unwrap().feeds_changed = false;
+        assert!(observe(battery(20.)).is_none());
+        assert_eq!(
+            live.lock().unwrap().decision(&config).remaining_seconds,
+            Some(if gap { 9. } else { 10. })
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn feed_edit_between_misses_still_confirms_the_main_outage() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.contact_loss_seconds = Some(2);
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let mut observe = |poll| rule.observe_poll(&config, dir.path(), &live, poll, None);
+    let missing = || Poll::from(Err("missing".into()));
+    assert!(observe(Poll::from(sample(Power::OnBattery))).is_none());
+    assert!(observe(missing()).is_none());
+    live.lock().unwrap().set_backups(&[]);
+    assert!(observe(Poll::from(sample(Power::OnBattery))).is_none());
+    live.lock().unwrap().feeds_changed = false;
+    let replacement = missing();
+    sleep(Duration::from_secs(5)).await;
+    assert!(observe(replacement).is_none());
+    assert!(observe(missing()).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn editing_a_slow_feed_keeps_the_active_countdown_and_its_deadline() {
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 60;
+    let dir = tempfile::tempdir().unwrap();
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let mut id = None;
+    for (edit, left) in [(false, 55.), (true, 49.)] {
+        let reading = Poll::from(sample(Power::OnBattery));
+        live.lock().unwrap().stage(&reading);
+        if edit {
+            live.lock().unwrap().set_backups(&[]);
+        }
+        sleep(READ_TIMEOUT).await;
+        assert!(
+            rule.observe_poll(&config, dir.path(), &live, reading, None)
+                .is_none()
+        );
+        {
+            let state = live.lock().unwrap();
+            assert_eq!(state.decision.action, Action::Pending);
+            assert_eq!(state.decision(&config).remaining_seconds, Some(left));
+            let current = state.controls(&config).unwrap().id;
+            assert_eq!(*id.get_or_insert(current), current);
+        }
+        sleep(Duration::from_secs(1)).await;
     }
 }
