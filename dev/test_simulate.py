@@ -278,6 +278,44 @@ class SimulationTest(unittest.TestCase):
             wait_for(lambda s: s["action"] == "sent")
             self.assertTrue(requests.exists())
 
+    def test_contact_loss_stays_visible_through_backup_timeouts(self):
+        from simulate import NutHandler
+        original = NutHandler.query
+        with simulation(record=True) as (nut, directory, port, _):
+            token = api(port, "login", body={})["token"]
+            doc = api(port, "config", token)
+            doc["config"]["additional"][1]["backup_priority"] = 1
+            doc["config"]["shutdown"]["contact_loss_seconds"] = 40
+            api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            nut.change(["battery"])
+            deadline = time.monotonic() + 12
+            while not api(port, "status", token)["active_backup"]:
+                if time.monotonic() >= deadline:
+                    self.fail("Expected an outage protected by backup power")
+                time.sleep(0.1)
+
+            def delayed(handler, parts, authenticated):
+                if parts == ["LIST", "VAR", "network"]:
+                    time.sleep(5.5)
+                return original(handler, parts, authenticated)
+
+            with patch.object(NutHandler, "query", delayed):
+                nut.change(["disconnected"])
+                deadline = time.monotonic() + 15
+                while api(port, "status", token)["action"] != "pending":
+                    if time.monotonic() >= deadline:
+                        self.fail("Contact-loss countdown did not start")
+                    time.sleep(0.1)
+                # The previous main reading expires four seconds into the
+                # next six-second cycle. The countdown must not disappear.
+                deadline = time.monotonic() + 7
+                while time.monotonic() < deadline:
+                    status = api(port, "status", token)
+                    self.assertEqual(status["action"], "pending")
+                    self.assertEqual(status["state"]["power"], "unknown")
+                    time.sleep(0.1)
+                self.assertFalse((directory / "requests.txt").exists())
+
     def test_backup_recovery_during_hook(self):
         self.check_during_hook(["network", "online"], "low_battery")
 

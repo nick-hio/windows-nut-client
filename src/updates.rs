@@ -178,7 +178,9 @@ pub fn start(app: Shared) {
 }
 
 fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
-    state.current(config).power == Power::Online && state.decision(config).action == Action::Idle
+    !state.checking_feeds()
+        && state.current(config).power == Power::Online
+        && state.decision(config).action == Action::Idle
 }
 
 // An unconfigured dry-run monitor can move to the service before the first
@@ -187,6 +189,7 @@ fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
 pub(crate) fn safe_to_install(state: &crate::Live, config: &crate::Config) -> bool {
     safe_to_restart(state, config)
         || (config.shutdown.dry_run
+            && !state.checking_feeds()
             && state.current(config).power == Power::Unknown
             && state.decision(config).action == Action::Idle)
 }

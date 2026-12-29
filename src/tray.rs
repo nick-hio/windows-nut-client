@@ -51,7 +51,24 @@ impl Tray {
         tray
     }
 
-    pub(crate) fn new(sample: &Sample, action: Action, previous: Option<Self>) -> Self {
+    // Refresh the icon and tip while backups are pending. Only a complete
+    // decision can change the alert history or say which feed is active.
+    pub fn during_poll(sample: &Sample, previous: Option<Self>) -> Self {
+        let reading = Self::new(sample, Action::Idle, previous);
+        Self {
+            power: reading.power,
+            charge: reading.charge,
+            minutes: reading.minutes,
+            expired: false,
+            ..previous.unwrap_or(Self {
+                alert_power: None,
+                outage: false,
+                ..reading
+            })
+        }
+    }
+
+    fn new(sample: &Sample, action: Action, previous: Option<Self>) -> Self {
         use Power::*;
         let mains_restored = sample.mains_restored();
         // A missing metric pauses the same countdown. Don't notify again
@@ -219,13 +236,16 @@ fn tray_transitions() {
         let mut live = crate::monitor::Live::default();
         live.sample.power = power;
         live.on_backup = true;
-        let protected = Tray::from_live(&live, Some(online));
+        let interim = Tray::during_poll(&live.sample, Some(online));
+        assert!(interim.alert(Some(online)).is_none());
+        let protected = Tray::from_live(&live, Some(interim));
         assert!(
             protected
-                .alert(Some(online))
+                .alert(Some(interim))
                 .unwrap()
                 .contains("backup UPS")
         );
+        assert_eq!(Tray::during_poll(&live.sample, Some(protected)), protected);
     }
     let combined = Tray::new(&sample, Action::Pending, None);
     let message = combined.alert(Some(online)).unwrap();

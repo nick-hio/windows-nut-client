@@ -424,10 +424,7 @@ fn refresh(window: HWND) {
         (previous, tray)
     } else if let Some(sample) = live.telemetry(&server.config) {
         let previous = Tray::previous_for(&server.config, LAST.get());
-        (
-            previous,
-            Tray::new(sample, live.decision(&server.config).action, previous),
-        )
+        (previous, Tray::during_poll(sample, previous))
     } else {
         let Some(last) = LAST.get() else { return };
         (Some(last), last.expire())

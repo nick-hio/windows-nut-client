@@ -591,6 +591,10 @@ impl Live {
             .map_or_else(|| self.fresh(config), |(wall, at)| fresh(wall, at, config))
     }
 
+    pub fn checking_feeds(&self) -> bool {
+        self.checking_feeds.is_some()
+    }
+
     fn still_qualifies(&self, config: &Config, level: Urgency) -> bool {
         self.fresh(config)
             && self.qualifying.is_some_and(|latest| {
@@ -618,7 +622,7 @@ impl Live {
         }
     }
 
-    // A healthy main can answer long before a backup times out. If the last
+    // The main can answer long before a backup times out. If the last
     // complete poll expires, keep its replacement visible. Only a completed
     // poll may authorize an action, update, or service handoff.
     pub fn telemetry(&self, config: &Config) -> Option<&Sample> {
@@ -887,9 +891,13 @@ async fn protected_read(
     // The backup tasks are already polling in parallel. Stamp the main
     // reading now so a slow backup cannot extend its useful lifetime.
     let mut main = Poll::from(read(&config.nut, secrets).await);
-    if let Ok(sample) = &main.reading {
-        live.lock().unwrap().pending_sample = Some((sample.clone(), main.acquired, main.observed));
-    }
+    // A second failed read can confirm the contact-loss display while
+    // we wait. It grants no authority to dispatch a command.
+    live.lock().unwrap().pending_sample = Some((
+        main.reading.as_ref().ok().cloned().unwrap_or_default(),
+        main.acquired,
+        main.observed,
+    ));
     let mut online = false;
     while let Some(result) = checks.join_next().await {
         online |= matches!(result, Ok(true));
@@ -901,9 +909,6 @@ async fn protected_read(
         online = false;
     }
     main.on_backup = online && !main.reading.as_ref().is_ok_and(Sample::mains_restored);
-    if let Some(done) = live.lock().unwrap().checking_feeds.take() {
-        done.notify_one();
-    }
     main
 }
 
@@ -1151,6 +1156,11 @@ impl Rule {
             Err(err) => (Sample::default(), Some(err)),
         };
         let mut state = live.lock().unwrap();
+        // Keep the handoff veto until this lock also covers the new
+        // decision and history entry. The command shares this poll task.
+        if let Some(done) = state.checking_feeds.take() {
+            done.notify_one();
+        }
         state.pending_sample = None;
         self.control = state.control;
         // Bridge intermittent outages for one minute or three slow poll

@@ -2893,6 +2893,21 @@ fn service_handoff_requires_idle_mains_for_live_monitoring() {
     live.observed = Some(Instant::now());
     live.sample.power = Power::Online;
     assert!(safe_to_install(&live, &config));
+    // The last completed decision was online. A newer FSD is waiting
+    // for the other feeds, so neither handoff can use the old decision.
+    live.checking_feeds = Some(Arc::default());
+    live.pending_sample = Some((
+        sample(Power::ForcedShutdown).unwrap(),
+        SystemTime::now(),
+        Instant::now(),
+    ));
+    assert!(!safe_to_install(&live, &config));
+    live.sample.power = Power::Unknown;
+    config.shutdown.dry_run = true;
+    assert!(!safe_to_install(&live, &config));
+    live.checking_feeds = None;
+    live.pending_sample = None;
+    config.shutdown.dry_run = false;
     live.sample.power = Power::OnBattery;
     assert!(!safe_to_install(&live, &config));
     live.decision.action = Action::Pending;
