@@ -37,6 +37,13 @@ pub struct Nut {
     pub authenticate: bool,
     #[serde(default)]
     pub secondary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    // Only a validated password from the encrypted bundle or a pending edit.
+    #[serde(skip)]
+    pub password: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Clone, Copy, Debug, Default)]
@@ -171,6 +178,16 @@ fn host(value: &str) -> bool {
         || (valid(value, 253, ".-") && value.as_bytes()[0].is_ascii_alphanumeric())
 }
 
+impl Config {
+    pub fn devices(&self) -> impl Iterator<Item = &Nut> {
+        std::iter::once(&self.nut).chain(&self.additional)
+    }
+
+    pub fn devices_mut(&mut self) -> impl Iterator<Item = &mut Nut> {
+        std::iter::once(&mut self.nut).chain(&mut self.additional)
+    }
+}
+
 impl Nut {
     pub fn same_server(&self, other: &Self) -> bool {
         self.host.eq_ignore_ascii_case(&other.host) && self.port == other.port
@@ -192,9 +209,9 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
         config.additional.len() <= 15,
         "Monitor up to 16 UPS devices"
     );
-    let devices = std::iter::once(&config.nut).chain(&config.additional);
+    let devices = config.devices();
     let mut seen = std::collections::HashSet::new();
-    for (index, nut) in devices.clone().enumerate() {
+    for (index, nut) in config.devices().enumerate() {
         ensure!(
             host(&nut.host) && nut.port != 0 && valid(&nut.ups, 100, "_.-"),
             "Invalid NUT host, port or UPS name for device {}",
@@ -206,9 +223,21 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
             nut.source()
         );
         ensure!(
-            !nut.authenticate || nut.same_server(&config.nut),
-            "{} cannot authenticate. Use the main UPS's NUT server and port or turn off authentication.",
-            nut.source()
+            nut.username.is_some() == nut.credential.is_some()
+                && nut
+                    .username
+                    .as_ref()
+                    .is_none_or(|u| !u.trim().is_empty() && !u.chars().any(char::is_control))
+                && nut
+                    .credential
+                    .as_ref()
+                    .is_none_or(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())),
+            "Enter a username and password for device {}",
+            index + 1
+        );
+        ensure!(
+            !nut.authenticate || nut.credential.is_some() || nut.same_server(&config.nut),
+            "Enter a username and password for devices on another NUT server"
         );
     }
     ensure!(
@@ -219,7 +248,10 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
         !config.nut.secondary || config.nut.authenticate,
         "Secondary registration requires authentication"
     );
-    if devices.into_iter().any(|n| n.authenticate) {
+    if devices
+        .into_iter()
+        .any(|n| n.authenticate && n.credential.is_none())
+    {
         for key in ["NUT_USERNAME", "NUT_PASSWORD"] {
             let v = secrets.get(key);
             ensure!(
@@ -289,8 +321,12 @@ pub fn normalize(raw: &str) -> String {
 }
 
 pub fn write(path: &Path, raw: &str) -> Result<()> {
+    write_bytes(path, raw.as_bytes())
+}
+
+pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
-    file.write_all(raw.as_bytes())?;
+    file.write_all(bytes)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())

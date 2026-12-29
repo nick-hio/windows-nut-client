@@ -363,6 +363,9 @@ async function refresh() {
     clearDiagnostics();
     clearDeviceReading();
     clearInterval(countdown);
+    $("nutPassword").value = "";
+    for (const draft of connections ?? []) delete draft.pendingPassword;
+    if (connections?.[targetIndex]) updateAuthentication();
     token = undefined;
     lastStatus = undefined;
     if (modal) $(modal).close();
@@ -583,12 +586,22 @@ function fillRules(config) {
 }
 
 $("authenticate").onchange = () => {
+  $("nutLogin").hidden = !$("authenticate").checked;
+  if ($("nutLogin").hidden) {
+    $("nutPassword").value = "";
+    delete connections[targetIndex].pendingPassword;
+  }
+  const current = connections[targetIndex];
+  $("nutPassword").placeholder = current.pendingPassword ? "New password entered" :
+    current.credential ? (savedEndpoint(current) ? "Saved" : "Re-enter password") : "";
   $("secondary").disabled = !$("authenticate").checked;
   if ($("secondary").disabled) $("secondary").checked = false;
 };
 
 function fillPage(doc, index = 0) {
   edit = doc;
+  connections = [];
+  $("nutPassword").value = "";
   dirty = false;
   $("notice").textContent = "";
   resetProbe();
@@ -770,6 +783,7 @@ function updateConnectionStatus(data) {
     const matches = (item, j) => (i === 0) === (j === 0) && sourceName(item) === sourceName(nut);
     const original = saved.find(matches);
     const unchanged = original && original.authenticate === nut.authenticate &&
+      original.username === nut.username && !nut.pendingPassword &&
       !!original.secondary === !!nut.secondary;
     const current = unchanged && live.find(matches);
     if (current) showPower(power, current);
@@ -820,6 +834,8 @@ function editTarget(index) {
   $("secondaryRow").hidden = index !== 0;
   const nut = connections[index];
   for (const key of ["host", "port", "ups"]) $(key).value = nut[key];
+  $("nutUsername").value = nut.username ?? "";
+  $("nutPassword").value = "";
   $("authenticate").checked = nut.authenticate;
   $("secondary").checked = nut.secondary ?? false;
   updateAuthentication();
@@ -830,21 +846,37 @@ function updateAuthentication() {
   const {host, port} = readTarget();
   const remote = targetIndex !== 0 && (port !== connections[0].port ||
     host.toLowerCase() !== connections[0].host.toLowerCase());
-  $("authLimit").hidden = !remote;
-  $("authenticate").disabled = remote;
-  if (remote) $("authenticate").checked = false;
+  $("authLimit").textContent = remote
+    ? "Use this UPS’s own credentials on a different server."
+    : "Leave both fields blank to use the NUT credentials from the environment.";
   $("authenticate").onchange();
+}
+
+function savedEndpoint(draft) {
+  const saved = [edit.config.nut, ...(edit.config.additional ?? [])]
+    .find(device => device.credential === draft.credential);
+  return saved && saved.host.toLowerCase() === $("host").value.toLowerCase() &&
+    saved.port === ($("port").value === "" ? 3493 : $("port").valueAsNumber) &&
+    saved.ups === $("ups").value;
 }
 
 function readTarget() {
   const host = $("host").value;
-  const original = connections[targetIndex].host;
+  const draft = connections[targetIndex];
+  const original = draft.host;
+  const username = $("authenticate").checked ? $("nutUsername").value || undefined :
+    draft.credential && savedEndpoint(draft) ? draft.username : undefined;
+  const pendingPassword = $("authenticate").checked
+    ? $("nutPassword").value || draft.pendingPassword : undefined;
   return {
     // Keep the existing archive key when only the host's capitalization changes.
     host: original && host.toLowerCase() === original.toLowerCase() ? original : host,
     ups: $("ups").value,
     port: $("port").value === "" ? 3493 : $("port").valueAsNumber,
     authenticate: $("authenticate").checked,
+    username,
+    credential: username ? draft.credential : undefined,
+    pendingPassword,
     secondary: targetIndex === 0 && $("secondary").checked,
   };
 }
@@ -856,7 +888,8 @@ $("addUps").onclick = () => {
   }
   if (!$("connectionForm").reportValidity()) return;
   connections[targetIndex] = readTarget();
-  connections.push({ ...connections[targetIndex], ups: "", secondary: false });
+  const {host, port} = connections[targetIndex];
+  connections.push({ host, port, ups: "", authenticate: false, secondary: false });
   dirty = true;
   editTarget(connections.length - 1);
   $("ups").focus();
@@ -876,7 +909,21 @@ function probeDraft() {
   updateAuthentication();
   config.nut = readTarget();
   config.additional = [];
-  return { revision, config, monitor_only: targetIndex !== 0 };
+  return connectionRequest(revision, config, targetIndex !== 0);
+}
+
+function connectionRequest(revision, config, monitorOnly = false) {
+  const passwords = {};
+  function strip({ pendingPassword, ...nut }, index) {
+    if (pendingPassword) passwords[index] = pendingPassword;
+    return nut;
+  }
+  config.nut = strip(config.nut, 0);
+  config.additional = config.additional.map((nut, i) => strip(nut, i + 1));
+  const request = { revision, config };
+  if (monitorOnly) request.monitor_only = true;
+  if (Object.keys(passwords).length) request.passwords = passwords;
+  return request;
 }
 
 function resetProbe() {
@@ -919,6 +966,7 @@ $("discover").onclick = async () => {
 $("devices").onchange = () => {
   if (!$("devices").value) return;
   $("ups").value = $("devices").value;
+  updateAuthentication();
   if (lastStatus) updateConnectionStatus(lastStatus);
   dirty = true;
   resetProbe();
@@ -970,6 +1018,7 @@ function draft(kind) {
     config.nut = connections[0];
     config.additional = connections.slice(1);
     config.poll_seconds = $("poll_seconds").valueAsNumber;
+    return connectionRequest(revision, config);
   }
   return { revision, config };
 }
@@ -986,7 +1035,17 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
   if (kind === "connection" || kind === "prefs") {
     $(kind + "Form").oninput = (event) => {
       if (event?.target === $("devices")) return;
-      if (event?.target === $("host") || event?.target === $("port")) updateAuthentication();
+      if (event?.target === $("host") || event?.target === $("port")) {
+        // A replacement typed before switching devices must not follow a host edit.
+        delete connections[targetIndex].pendingPassword;
+        $("nutPassword").value = "";
+        updateAuthentication();
+      }
+      if (event?.target === $("nutPassword")) {
+        delete connections[targetIndex].pendingPassword;
+        updateAuthentication();
+      }
+      if (event?.target === $("ups")) updateAuthentication();
       if (kind === "connection" && lastStatus) updateConnectionStatus(lastStatus);
       dirty = true;
       resetProbe();

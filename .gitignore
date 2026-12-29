@@ -24,6 +24,7 @@ monitor.log.old
 *.yaml.reset
 *.hooks-key
 *.hooks-key.lock
+*.nut-credentials
 *.yaml.update
 hooks.yaml
 *.yaml.last-update

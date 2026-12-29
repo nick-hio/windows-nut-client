@@ -18,7 +18,7 @@ Use the Windows service to monitor the UPS before sign-in and after sign-out. It
 
 To switch from the desktop app, save your changes and connect to mains power. Select **Run unattended** in the Windows controller and approve the administrator prompt. Live monitoring requires a fresh online UPS reading and no pending power action at the start and end of the switch. WNC starts the service in standby. The service checks settings and live UPS access as SYSTEM before the desktop monitor closes. Polling transfers only after the desktop exits. The service then confirms fresh readings and any required secondary registration. Open the dashboard on the reported port. While the service is installed, WNC blocks a second desktop monitor, even when the service is stopped. If installation fails, check [service status](#windows-service).
 
-WNC copies the saved YAML, dashboard password state, dashboard port setting, and NUT credentials and host from your `.env` files. Personal environment variables do not follow you to the service. Put required NUT credentials in `.env` before switching. The service retries the preferred `WNC_PORT` at each start and selects a free port if it is busy. An explicit `--port` stays fixed. Port `0` asks Windows to pick a free port. Check `monitor.log` for the address. History and hooks stay in the original folder. Review any hooks before installing them as SYSTEM.
+WNC copies the saved YAML, encrypted device logins, dashboard password state, dashboard port setting, and NUT credentials and host from your `.env` files. Personal environment variables do not follow you to the service. If you rely on environment credentials, put them in `.env` before switching. The service retries the preferred `WNC_PORT` at each start and selects a free port if it is busy. An explicit `--port` stays fixed. Port `0` asks Windows to pick a free port. Check `monitor.log` for the address. History and hooks stay in the original folder. Review any hooks before installing them as SYSTEM.
 
 For manual migration, exit the desktop app. Run the command below as administrator with `-FromConfig ".\config.yaml"` appended to keep your settings and dashboard access. This preserves `WNC_PORT` from the source `.env` unless you specify `-Port`.
 
@@ -44,7 +44,9 @@ Closing a browser tab leaves the monitor running. Signing out of Windows stops a
 
 On first launch, the monitor creates `config.yaml` beside the running executable. The dashboard opens without a password by default. **Any local user can manage the monitor until you set a password.** On a shared PC, set a password in a private desktop installation before switching to the service. Avoid system-wide password variables because other users can read them.
 
-If NUT requires a login, save the server address and port before adding `NUT_USERNAME` and `NUT_PASSWORD` to `.env`. Restart the monitor. Without a dashboard password, WNC limits stored credentials to that address and port. Setting a password from an open session keeps this restriction, including for credentials added later. To change the destination, edit the local YAML and restart. Alternatively, set a dashboard password if needed, then use [password recovery](#change-or-recover-a-password) to verify local access. Use a trusted network or tunnel. NUT credentials travel in plain text.
+If NUT requires a login, select the UPS in **Configuration**, turn on **Authentication** and enter the username and password. Windows encrypts [saved device passwords](CONFIGURATION.md#device-logins). The dashboard never displays them again. Use the local dashboard or an encrypted tunnel when entering passwords.
+
+For a shared environment login, save the server address and port before adding `NUT_USERNAME` and `NUT_PASSWORD` to `.env`. Restart the monitor. Without a dashboard password, WNC limits environment credentials to that address and port. Setting a password from an open session keeps this restriction, including for credentials added later. To change the destination, edit the local YAML and restart. Alternatively, set a dashboard password if needed, then use [password recovery](#change-or-recover-a-password) to verify local access. Use a trusted network or tunnel. NUT credentials travel in plain text.
 
 1. Open the [local dashboard](http://127.0.0.1:8080/). Use your chosen port if you changed it.
 2. If prompted, sign in with your existing password or the initial `WNC_ADMIN_TOKEN` value. To add a password later, select **Preferences → Access → Set password**. Use 12 to 256 characters.
@@ -62,7 +64,7 @@ For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#second
 
 The **Protection** panel shows the name and address of the UPS that controls power actions. Select its name to inspect it. Only this device can start or cancel a countdown, trigger hooks, register as a secondary or change the tray icon and notifications. Diagnostics, the Overview chart and the public power API also follow this device.
 
-1. In **Configuration**, select **Add UPS**. Check the server and port. Authentication is available only on the same server and port as the **Main UPS**.
+1. In **Configuration**, select **Add UPS**. Check the server and port. For authentication on a different server, enter a login for this UPS.
 2. Discover or enter another UPS name. Select **Test connection**, then **Save changes**.
 3. On **Overview**, find the **Monitor only** section. Select a UPS name to inspect its variables, or **History** for its readings.
 

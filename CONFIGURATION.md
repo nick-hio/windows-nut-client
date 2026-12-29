@@ -11,7 +11,7 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 | `WNC_HOST` | IP address, default `127.0.0.1`. Use `0.0.0.0` for all IPv4 interfaces. Without a password, WNC restricts the listener (including the power API) to loopback. Restart after setting a password to apply a network address. |
 | `WNC_PORT` | TCP port, default `8080`. If explicitly configured and busy, WNC chooses an available port and logs it. An explicit `--port` overrides the variable and pins the port. Without the variable WNC retries the requested port. Use `0` for OS selection. |
 | `WNC_ADMIN_TOKEN` | Optional initial dashboard password. Use a strong, unique value. WNC ignores an empty inherited value. Only the first monitor startup reads it for login. A passwordless start also records initialization. Later changes require [password recovery](README.md#change-or-recover-a-password). |
-| `NUT_USERNAME`, `NUT_PASSWORD` | Required only for authenticated NUT connections. |
+| `NUT_USERNAME`, `NUT_PASSWORD` | Optional shared login for devices on the main NUT server without a saved device login. |
 
 **HTTP is unencrypted.** Keep the loopback default unless you have a trusted network or encrypted tunnel. Restrict inbound access with the firewall. Use a literal IP in the URL. The public power API shares the same listener.
 
@@ -24,7 +24,9 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 | `nut.host` | Required | Hostname or IP reachable from Windows |
 | `nut.port` | `3493` | TCP port, 1–65535 |
 | `nut.ups` | Required | UPS identifier on the server, 1–100 letters, digits, dots, underscores or hyphens |
-| `nut.authenticate` | `false` | Send `NUT_USERNAME` and `NUT_PASSWORD` before reading variables |
+| `nut.authenticate` | `false` | Send the device login or shared environment credentials before reading variables |
+| `nut.username` | Omitted | Username for a saved device login |
+| `nut.credential` | Omitted | WNC-generated reference to an encrypted password |
 | `nut.secondary` | `false` | Register with NUT in live mode. Requires authentication. |
 | `notifications` | `true` | Request Windows tray notifications for power changes, connection loss, recovery and pending actions in desktop mode. |
 | `poll_seconds` | `5` | Seconds between a completed NUT read and the next poll, 1–60 |
@@ -39,6 +41,14 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 The five-second poll timeout includes DNS, connection attempts and reading the response. If DNS is unreliable during outages or returns unreachable addresses, use a stable server IP.
 
 The client reads [NUT variables](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html) over plain TCP. Restrict this traffic to a trusted network or tunnel. Authentication does not encrypt it. Use a read-only account where needed. Protect dashboard access like access to the configuration files. An administrator can redirect the server connection and enable shutdown.
+
+### Device logins
+
+Under **Configuration**, select a UPS and turn on **Authentication**. Enter its username and password. Select **Test connection**, then save. A blank password field with **Saved** keeps the password. Enter a replacement to change it. Clearing both fields uses the shared environment credentials, which only work on the main server. Switching authentication off stops sending credentials.
+
+The same fields apply to each `additional` device. Use the form to set passwords. WNC rejects a `password` property in YAML. A saved password is tied to the host, port and UPS name. Enter it again if any of these change.
+
+Windows encrypts the password file (`config.yaml.nut-credentials` by default) with [machine-scope DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Keep the folder private. Other users on the same computer with access to the file can decrypt it. Back up this file with your YAML. It covers the current configuration and the previous saved revision. Restore them together on the same machine. On a new computer, remove the `username` and `credential` fields and turn off `authenticate` and `secondary` until you can re-enter the login.
 
 ### Multiple UPS devices
 

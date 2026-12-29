@@ -69,6 +69,9 @@ function Copy-MonitorSettings {
     if (!(Test-Path -LiteralPath "$FromConfig.$suffix" -PathType Leaf)) {
         throw 'Dashboard access has not been initialized. Open the source configuration in the desktop app first, then select Run unattended.'
     }
+    if (Test-Path -LiteralPath "$FromConfig.nut-credentials" -PathType Leaf) {
+        Copy-Item -LiteralPath "$FromConfig.nut-credentials" -Destination "$yaml.nut-credentials" -Force
+    }
     Copy-Item -LiteralPath "$FromConfig.$suffix" -Destination (Join-Path $dir "config.yaml.$suffix") -Force
     [IO.File]::WriteAllLines((Join-Path $dir '.env'), [string[]]@($lines))
 }

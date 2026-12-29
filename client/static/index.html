@@ -461,10 +461,23 @@
                     <span class="square">
                       <svg aria-hidden="true"><use href="/icons.svg#lock-keyhole" /></svg>
                     </span>
-                    <span><b>Authentication</b><span class="hint" id="authLimit" hidden>Available only on the main UPS’s NUT server and port.</span></span>
+                    <b>Authentication</b>
                     <input type="checkbox" role="switch" class="switch pointer" id="authenticate" aria-label="Authentication" />
                   </label>
                 </div>
+              </div>
+              <div id="nutLogin" hidden>
+                <div class="connectionGrid">
+                  <label class="formrow">Username
+                    <input id="nutUsername" autocomplete="off" spellcheck="false" maxlength="256" />
+                  </label>
+                  <div class="formrow">
+                    <label for="nutPassword">Password</label>
+                    <button type="button" class="pointer info" aria-label="Windows encrypts saved passwords. Enter a new password to replace the saved one. Use a trusted network or tunnel because NUT sends credentials in plain text.">i</button>
+                    <input id="nutPassword" type="password" maxlength="1024" autocomplete="new-password" />
+                  </div>
+                </div>
+                <p class="hint" id="authLimit"></p>
               </div>
               <div class="formrow" id="secondaryRow">
                 <label class="pointer" for="secondary"><b>Register as secondary</b></label>

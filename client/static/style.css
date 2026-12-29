@@ -2094,3 +2094,7 @@ summary:hover { color: var(--accent); }
 .hookArgs > div + div { margin-top: 8px; }
 .hookArgs textarea { margin: 0; flex: 1; min-width: 0; height: auto; min-height: 42px; resize: vertical; font: inherit; }
 #hookYaml { margin-top: 14px; width: 100%; height: 45dvh; }
+
+#nutLogin { border-top: 1px solid var(--border); }
+#nutLogin input { margin-left: auto; }
+#nutLogin p { margin: 0 0 14px; }

@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod credentials;
 #[cfg(all(windows, not(feature = "test-recorder")))]
 mod desktop;
 mod diagnostics;
@@ -356,11 +357,37 @@ struct Edit {
     config: Option<Config>,
     #[serde(default)]
     monitor_only: bool,
+    #[serde(default)]
+    passwords: std::collections::BTreeMap<usize, String>,
 }
 
 impl Edit {
-    fn parse(&self, server: &Server, saving: bool) -> Result<(String, Config), ApiError> {
+    fn parse(&mut self, server: &Server, saving: bool) -> Result<(String, Config), ApiError> {
         let invalid = |msg| (StatusCode::UNPROCESSABLE_ENTITY, msg);
+        if !self.passwords.is_empty() {
+            let Some(config) = &mut self.config else {
+                return Err(invalid("Use the connection form to set passwords".into()));
+            };
+            if self.yaml.is_some() {
+                return Err(invalid("Use the connection form to set passwords".into()));
+            }
+            for (&index, password) in &self.passwords {
+                let Some(n) = config.devices_mut().nth(index) else {
+                    return Err(invalid("Unknown UPS".into()));
+                };
+                if !n.authenticate
+                    || password.is_empty()
+                    || password.chars().any(char::is_control)
+                    || password.len() > 1024
+                {
+                    return Err(invalid(
+                        "Use a printable UPS password of up to 1024 bytes".into(),
+                    ));
+                }
+                n.credential =
+                    Some(auth::random().map_err(|_| invalid("Cannot create credential".into()))?);
+            }
+        }
         let raw = match (&self.yaml, &self.config) {
             (Some(raw), _) => config::normalize(raw),
             (_, Some(config)) => {
@@ -368,13 +395,51 @@ impl Edit {
             }
             _ => return Err(invalid("Provide a configuration".into())),
         };
-        let config = config::parse(&raw, &server.secrets).map_err(|e| invalid(e.to_string()))?;
+        let mut config =
+            config::parse(&raw, &server.secrets).map_err(|e| invalid(e.to_string()))?;
+        for (index, n) in config.devices_mut().enumerate() {
+            if let Some(id) = &n.credential {
+                let password = self.passwords.get(&index).or_else(|| {
+                    server
+                        .config
+                        .devices()
+                        .find(|saved| {
+                            saved.credential.as_ref() == Some(id)
+                                && saved.same_server(n)
+                                && saved.ups == n.ups
+                        })
+                        .and_then(|s| s.password.as_ref())
+                });
+                n.password = Some(
+                    password
+                        .ok_or_else(|| {
+                            invalid(
+                                "Re-enter the UPS password after changing its host, port or name."
+                                    .into(),
+                            )
+                        })?
+                        .clone(),
+                );
+            }
+        }
         // Protect saves too, including an unauthenticated host change followed
         // by a second request that enables authentication.
         let saved = &server.config.nut;
+        // Discovery and connection tests put the selected device in nut.
+        // Enforce the same shared-login restriction as a complete config.
+        if !saving
+            && self.monitor_only
+            && config.nut.authenticate
+            && config.nut.credential.is_none()
+            && !config.nut.same_server(saved)
+        {
+            return Err(invalid(
+                "Enter a username and password for devices on another NUT server".into(),
+            ));
+        }
         if server.auth.pin_nut()
             && server.secrets.has_nut_login()
-            && (saving || !self.monitor_only || config.nut.authenticate)
+            && (saving || (!self.monitor_only && config.nut.credential.is_none()))
             && !config.nut.same_server(saved)
         {
             return Err((StatusCode::FORBIDDEN,
@@ -406,7 +471,9 @@ async fn discover(
     Json(mut edit): Json<Edit>,
 ) -> Reply {
     // Discovery needs only the proposed endpoint and authentication.
-    if let Some(config) = &mut edit.config {
+    if let Some(config) = &mut edit.config
+        && (config.nut.ups.is_empty() || config.nut.credential.is_none())
+    {
         config.nut.ups = "unused".into();
     }
     let (config, secrets) = {
@@ -448,7 +515,7 @@ async fn description(
 async fn test_connection(
     State(app): State<Shared>,
     headers: HeaderMap,
-    Json(edit): Json<Edit>,
+    Json(mut edit): Json<Edit>,
 ) -> Reply {
     let (config, secrets) = {
         let server = app.lock().await;
@@ -495,7 +562,7 @@ fn only_warn_for_unsupported_hibernation() {
     assert!(HIBERNATION_WARNING.contains("powercfg /a"));
 }
 
-async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
+async fn apply_edit(app: Shared, headers: HeaderMap, mut edit: Edit) -> Reply {
     let mut server = app.lock().await;
     server.authorize(&headers)?;
     if server.updates.restarting {
@@ -525,6 +592,12 @@ async fn apply_edit(app: Shared, headers: HeaderMap, edit: Edit) -> Reply {
         ));
     }
     config::write(&server.path.with_added_extension("bak"), &server.raw).map_err(io_error)?;
+    credentials::save(&server.path, &server.config, &config).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot save UPS credentials. Check Windows DPAPI and folder permissions.".into(),
+        )
+    })?;
     config::write(&server.path, &raw).map_err(io_error)?;
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::set_keep_running(config.keep_running_on_close);
@@ -858,6 +931,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
     let secrets = Arc::new(Secrets::load(dir)?);
     let mut config = config::parse(&raw, &secrets)?;
+    credentials::load(path, &mut config)?;
     #[cfg(all(windows, not(feature = "test-recorder")))]
     if hibernation_unavailable(config.shutdown.action, suspend::hibernate_available) {
         if args.check {

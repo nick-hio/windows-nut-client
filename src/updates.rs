@@ -481,7 +481,8 @@ fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Re
         fresh.same_runtime_settings(secrets),
         "Environment changed. Check .env and restart before installing."
     );
-    crate::config::parse(raw, &fresh)?;
+    let mut config = crate::config::parse(raw, &fresh)?;
+    crate::credentials::load(path, &mut config)?;
     crate::auth::Auth::check(path)?;
     crate::hooks::Hooks::load(dir)?;
     Ok(())
