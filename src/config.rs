@@ -38,6 +38,8 @@ pub struct Nut {
     #[serde(default)]
     pub secondary: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_priority: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
@@ -179,6 +181,21 @@ fn host(value: &str) -> bool {
 }
 
 impl Config {
+    pub fn backups(&self) -> impl Iterator<Item = &Nut> {
+        self.additional
+            .iter()
+            .filter(|n| n.backup_priority.is_some())
+    }
+
+    // Device identities are unique. Rank and list order only choose
+    // which online backup is displayed, so neither resets the rule engine.
+    pub fn same_backups(&self, other: &Self) -> bool {
+        self.backups().count() == other.backups().count()
+            && self
+                .backups()
+                .all(|n| other.backups().any(|old| old.same_poll(n)))
+    }
+
     pub fn devices(&self) -> impl Iterator<Item = &Nut> {
         std::iter::once(&self.nut).chain(&self.additional)
     }
@@ -189,6 +206,20 @@ impl Config {
 }
 
 impl Nut {
+    pub fn same_poll(&self, other: &Self) -> bool {
+        if self.backup_priority == other.backup_priority {
+            return self == other;
+        }
+        self.backup_priority.is_some()
+            && other.backup_priority.is_some()
+            && self.ups == other.ups
+            && self
+                == &Self {
+                    backup_priority: self.backup_priority,
+                    ..other.clone()
+                }
+    }
+
     pub fn same_server(&self, other: &Self) -> bool {
         self.host.eq_ignore_ascii_case(&other.host) && self.port == other.port
     }
@@ -208,6 +239,15 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     ensure!(
         config.additional.len() <= 15,
         "Monitor up to 16 UPS devices"
+    );
+    let mut ranks = std::collections::HashSet::new();
+    ensure!(
+        config.nut.backup_priority.is_none()
+            && config.backups().all(|n| {
+                n.backup_priority
+                    .is_some_and(|rank| (1..=15).contains(&rank) && ranks.insert(rank))
+            }),
+        "Use unique backup priorities from 1 to 15 on additional UPS devices only"
     );
     let devices = config.devices();
     let mut seen = std::collections::HashSet::new();
@@ -242,7 +282,7 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     }
     ensure!(
         config.additional.iter().all(|n| !n.secondary),
-        "Monitor-only devices cannot register as secondary"
+        "Only the main UPS can register as secondary"
     );
     ensure!(
         !config.nut.secondary || config.nut.authenticate,
@@ -435,4 +475,29 @@ mod tests {
         secrets.0.remove("WNC_ADMIN_TOKEN");
         assert!(parse(example, &secrets).is_ok());
     }
+}
+
+#[test]
+fn only_additional_devices_can_hold_unique_backup_ranks() {
+    let base = include_str!("../config.example.yaml");
+    let secrets = Secrets::test();
+    let ranked = |a, b| {
+        parse(
+            &format!(
+                "{base}additional: [{{host: one, ups: a, backup_priority: {a}}}, {{host: two, ups: b, backup_priority: {b}}}]"
+            ),
+            &secrets,
+        )
+    };
+    assert!(ranked(1, 15).is_ok());
+    for (a, b) in [(0, 1), (16, 1), (2, 2)] {
+        assert!(ranked(a, b).is_err());
+    }
+    assert!(
+        parse(
+            &base.replace("nut:", "nut:\n  backup_priority: 1"),
+            &secrets
+        )
+        .is_err()
+    );
 }

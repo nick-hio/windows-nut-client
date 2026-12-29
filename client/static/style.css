@@ -1786,7 +1786,7 @@ summary:hover { color: var(--accent); }
   background: currentColor;
 }
 .powerState.online { font-size: inherit; color: var(--success); }
-.powerState.lost, .powerState.forced_shutdown, .powerState.low_battery { color: #ad3448; }
+.powerState.lost, .powerState.output_off, .powerState.forced_shutdown, .powerState.low_battery { color: #ad3448; }
 #monitorList { max-height: 420px; overflow: auto; }
 #monitorList button:focus-visible { outline-offset: -2px; }
 #monitorList > div {
@@ -2098,3 +2098,25 @@ summary:hover { color: var(--accent); }
 #nutLogin { border-top: 1px solid var(--border); }
 #nutLogin input { margin-left: auto; }
 #nutLogin p { margin: 0 0 14px; }
+
+#powerRole { flex-wrap: wrap; padding-block: 12px; border-bottom: 1px solid var(--border); }
+#backupPriority { margin-left: auto; }
+#activeBackup {
+  display: block;
+  width: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: #e4f6ef;
+  color: var(--success);
+  font-size: 14px;
+  padding: 5px 8px;
+  min-height: 0;
+  text-align: left;
+}
+#activeBackup:enabled:hover { text-decoration: underline; }
+#activeBackup:disabled {
+  background: var(--soft);
+  color: var(--muted);
+  cursor: default;
+  opacity: 1;
+}

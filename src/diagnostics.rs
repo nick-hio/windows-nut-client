@@ -122,7 +122,7 @@ fn mask_entire_fields_including_escaped_and_overlapping_secrets() {
 // Build the export from typed values only. Never include arbitrary NUT strings,
 // configuration, identifiers, server banners, paths, log text or error bodies.
 fn report(config: &Config, live: &Live) -> Value {
-    let sample = live.current(config);
+    let sample = live.telemetry(config).cloned().unwrap_or_default();
     json!({
         "version":crate::updates::CURRENT,
         "generated_at":nut::timestamp(),
@@ -132,7 +132,7 @@ fn report(config: &Config, live: &Live) -> Value {
         "poll_seconds":config.poll_seconds, "secondary":config.nut.secondary,
         "registered":live.registration==crate::secondary::REGISTERED,
         "dry_run":config.shutdown.dry_run, "ordinary_action":config.shutdown.action,
-        "decision":live.decision(config), "read_error":live.error.is_some(),
+        "decision":live.decision(config), "read_error":sample.power == nut::Power::Unknown && live.read_error(config).is_some(),
         "action_error":live.shutdown_error.is_some(),
     })
 }
@@ -150,7 +150,14 @@ pub async fn read(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     let versions = nut::versions(&config.nut, &secrets).await.ok();
     let lines = logs.await.ok().and_then(Result::ok);
     let server = app.lock().await;
-    if server.config.nut != config.nut || server.config.additional != config.additional {
+    // Rank changes do not affect the connection or the secrets used to mask logs.
+    if server.config.additional.len() != config.additional.len()
+        || !server
+            .config
+            .devices()
+            .zip(config.devices())
+            .all(|(now, old)| now.same_poll(old))
+    {
         return Err((
             StatusCode::CONFLICT,
             "Connection changed. Refresh diagnostics.".into(),

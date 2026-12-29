@@ -150,9 +150,11 @@ function endpoint(nut) {
 function showPower(element, nut) {
   const power = nut.state.power;
   const lost = power === "unknown" && nut.nut_error;
-  const style = "powerState " + (lost ? "lost" : power);
+  // OL describes input power. An OFF output cannot power this machine.
+  const off = nut.backup_priority && power !== "forced_shutdown" && nut.state.status?.split(/\s+/).includes("OFF");
+  const style = "powerState " + (lost ? "lost" : off ? "output_off" : power);
   if (element.className !== style) element.className = style;
-  const text = lost ? "Lost contact" : labels[power];
+  const text = lost ? "Lost contact" : off ? "Output off" : labels[power];
   if (element.textContent !== text) element.textContent = text;
 }
 
@@ -180,12 +182,21 @@ function upsButton(nut, label, action) {
   return button;
 }
 
+function roleName(nut, additional) {
+  if (!additional) return "Main UPS";
+  return nut.backup_priority ? "Backup " + nut.backup_priority : "Monitor only";
+}
+function deviceRoles(devices) {
+  return JSON.stringify(devices.map(n => [sourceName(n), n.backup_priority]));
+}
 function showMonitors(data) {
   const extra = data.additional ?? [];
   $("monitors").hidden = !extra.length;
   $("addMonitor").disabled = $("addDevice").disabled = extra.length >= 15;
   const list = $("monitorList");
-  const sources = JSON.stringify(extra.map(sourceName));
+  const sources = deviceRoles(extra);
+  const backups = extra.some(n => n.backup_priority);
+  setText("otherDevices", backups ? "Other UPS devices" : "Monitor only");
   if (list.sources !== sources) {
     list.sources = sources;
     list.replaceChildren();
@@ -195,7 +206,7 @@ function showMonitors(data) {
       const device = upsButton(nut, "Inspect", () => openView("device", null, source));
       device.className = "pointer upsLink";
       const address = document.createElement("span");
-      address.textContent = endpoint(nut);
+      address.textContent = (backups ? roleName(nut, true) + " · " : "") + endpoint(nut);
       address.className = "source";
       device.append(nut.ups, address);
       const history = upsButton(nut, "History for", () => openView("archive", null, source));
@@ -250,6 +261,16 @@ function show(data, requestedAt) {
   for (const id of ["source", "pcEndpoint"]) setText(id, endpoint(data));
   setText("plotSource", data.additional?.length ? "· " + data.ups : "");
   showMonitors(data);
+  $("activeBackup").hidden = !data.active_backup && !data.checking_backup;
+  $("activeBackup").disabled = !data.active_backup;
+  if (data.active_backup) {
+    const backup = data.active_backup;
+    setText("activeBackup", roleName(backup, true) + " online · " + backup.ups);
+    $("activeBackup").onclick = () => openView("device", null, sourceName(backup));
+  } else if (data.checking_backup) {
+    setText("activeBackup", "Checking backup power…");
+    $("activeBackup").onclick = null;
+  }
   setText("power", labels[state.power]);
   $("indicator").classList.toggle("alert", state.power !== "online");
   if (page === "configuration") updateConnectionStatus(data);
@@ -789,7 +810,7 @@ function updateConnectionStatus(data) {
     const matches = (item, j) => (i === 0) === (j === 0) && sourceName(item) === sourceName(nut);
     const original = saved.find(matches);
     const unchanged = original && original.authenticate === nut.authenticate &&
-      original.username === nut.username && !nut.pendingPassword &&
+      original.backup_priority === nut.backup_priority && original.username === nut.username && !nut.pendingPassword &&
       !!original.secondary === !!nut.secondary;
     const current = unchanged && live.find(matches);
     if (current) showPower(power, current);
@@ -823,7 +844,7 @@ function editTarget(index) {
     }
     const role = document.createElement("span");
     role.className = i ? "monitorRole" : "pcRole";
-    role.textContent = i ? "Monitor only" : "Main UPS";
+    role.textContent = roleName(nut, i);
     button.append(document.createElement("b"), role, document.createElement("span"), document.createElement("span"));
     button.onclick = () => {
       if (i === targetIndex || saving || !$("connectionForm").reportValidity()) return;
@@ -838,6 +859,15 @@ function editTarget(index) {
   $("addUps").disabled = connections.length >= 16;
   $("removeUps").hidden = index === 0;
   $("secondaryRow").hidden = index !== 0;
+  $("makeMain").hidden = $("backupPriority").hidden = index === 0;
+  $("powerRole").hidden = index === 0;
+  const priority = $("backupPriority");
+  priority.replaceChildren();
+  priority.add(new Option("Monitor only", ""));
+  for (let rank = 1; rank <= 15; rank++) {
+    priority.add(new Option("Backup " + rank, String(rank)));
+  }
+  priority.value = connections[index].backup_priority ?? "";
   const nut = connections[index];
   for (const key of ["host", "port", "ups"]) $(key).value = nut[key];
   $("nutUsername").value = nut.username ?? "";
@@ -903,9 +933,53 @@ function readTarget() {
     username,
     credential: username ? draft.credential : undefined,
     pendingPassword,
+    backup_priority: draft.backup_priority,
     secondary: targetIndex === 0 && $("secondary").checked,
   };
 }
+
+$("makeMain").onclick = () => {
+  if (!targetIndex || saving || !$("connectionForm").reportValidity()) return;
+  const main = readTarget();
+  const registration = connections[0].secondary ? " NUT secondary registration will turn off." : "";
+  if (!confirm("Make " + sourceName(main) + " the main UPS?\n\n" +
+      sourceName(connections[0]) + " will become monitor-only." + registration)) return;
+  delete main.backup_priority;
+  connections[0].secondary = false;
+  connections[targetIndex] = connections[0];
+  connections[0] = main;
+  dirty = true;
+  editTarget(0);
+  $("host").focus();
+};
+$("backupPriority").onchange = () => {
+  if (!targetIndex || saving) return;
+  const selected = connections[targetIndex];
+  const rank = Number($("backupPriority").value) || undefined;
+  const other = rank && connections.find(n => n.backup_priority === rank);
+  if (other && other !== selected) {
+    if (selected.backup_priority) {
+      other.backup_priority = selected.backup_priority;
+    } else {
+      // Insert a new backup without changing the order of existing feeds.
+      // Shift toward the previous free slot if the last ranks are full.
+      const slots = new Map(connections.map(n => [n.backup_priority, n]));
+      let free = rank;
+      while (slots.has(free)) free++;
+      if (free > 15) {
+        free = rank;
+        while (slots.has(free)) free--;
+      }
+      const step = Math.sign(free - rank);
+      for (let i = rank; i !== free; i += step) slots.get(i).backup_priority += step;
+    }
+  }
+  selected.backup_priority = rank;
+  connections.forEach((n, i) => {
+    $("targets").children[i].children[0].children[1].textContent = roleName(n, i);
+  });
+  dirty = true;
+};
 
 $("addUps").onclick = () => {
   if (connections.length >= 16) {
@@ -934,6 +1008,7 @@ function probeDraft() {
   const { revision, config } = structuredClone(edit);
   updateAuthentication();
   config.nut = readTarget();
+  delete config.nut.backup_priority;
   config.additional = [];
   return connectionRequest(revision, config, targetIndex !== 0);
 }
@@ -1172,13 +1247,13 @@ $("deviceSearch").oninput = () => {
 function showDirectory(devices) {
   const picker = $("devicePicker");
   $("directory").hidden = devices.length < 2;
-  const sources = JSON.stringify(devices.map(sourceName));
+  const sources = deviceRoles(devices);
   if (picker.sources !== sources) {
     picker.sources = sources;
     picker.replaceChildren();
     devices.forEach((nut, i) => {
       const source = i ? sourceName(nut) : "";
-      const button = upsButton(nut, i ? "Monitor only" : "Main UPS", () => {
+      const button = upsButton(nut, roleName(nut, i), () => {
         selectedDevice = source;
         showDevice(lastStatus);
         return refresh();
@@ -1189,7 +1264,7 @@ function showDirectory(devices) {
       const name = document.createElement("b");
       name.textContent = nut.ups;
       const role = document.createElement("span");
-      role.textContent = i ? "" : "Main UPS";
+      role.textContent = roleName(nut, i);
       title.append(name, role);
       const address = document.createElement("span");
       address.className = "source";
@@ -1233,7 +1308,7 @@ function showDevice(primary) {
   const v = deviceReading.variables ?? {};
   renderVariables(deviceReading);
   setText("deviceName", data.ups);
-  setText("deviceRole", selected ? "Monitor only" : "Main UPS");
+  setText("deviceRole", roleName(data, selected));
   setText("deviceSource", endpoint(data));
   showPower($("devicePower"), data);
   const [battery, duration, percent] = metrics(data.state);

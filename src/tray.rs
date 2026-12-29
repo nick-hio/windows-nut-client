@@ -15,6 +15,7 @@ pub struct Tray {
     countdown_start: Option<tokio::time::Instant>,
     mains_restored: bool,
     outage: bool,
+    on_backup: bool,
     expired: bool,
 }
 
@@ -32,11 +33,16 @@ impl Tray {
     }
 
     pub fn from_live(live: &crate::monitor::Live, previous: Option<Self>) -> Self {
+        if live.on_backup && live.checking_feeds() && live.tray_action() == Action::AwaitingMetric {
+            return Self::during_poll(&live.sample, previous);
+        }
         let mut tray = Self::new(&live.sample, live.tray_action(), previous);
+        tray.on_backup = live.on_backup;
         // Show the missing reading immediately, but preserve alert history
         // across one failed poll unless contact-loss protection has started.
         if live.first_miss && !tray.pending {
             tray.alert_power = previous.and_then(|p| p.alert_power);
+            tray.on_backup = previous.is_some_and(|p| p.on_backup);
             tray.pending = previous.is_some_and(|p| p.pending);
         }
         if tray.pending {
@@ -47,6 +53,23 @@ impl Tray {
                 .or_else(|| previous.and_then(|p| p.countdown_start));
         }
         tray
+    }
+
+    // Refresh the icon and tip while backups are pending. Only a complete
+    // decision can change the alert history or say which feed is active.
+    pub fn during_poll(sample: &Sample, previous: Option<Self>) -> Self {
+        let reading = Self::new(sample, Action::Idle, previous);
+        Self {
+            power: reading.power,
+            charge: reading.charge,
+            minutes: reading.minutes,
+            expired: false,
+            ..previous.unwrap_or(Self {
+                alert_power: None,
+                outage: false,
+                ..reading
+            })
+        }
     }
 
     fn new(sample: &Sample, action: Action, previous: Option<Self>) -> Self {
@@ -70,6 +93,7 @@ impl Tray {
             alert_power: Some(sample.power),
             mains_restored,
             outage,
+            on_backup: false,
             expired: false,
             charge: sample.battery_percent.map(|n| n.round() as u8),
             minutes: sample.runtime_seconds.map(|n| (n / 60.) as u32),
@@ -123,7 +147,9 @@ impl Tray {
             return Some("Mains power restored.");
         }
         let last = previous.and_then(|p| p.alert_power);
-        if last != Some(self.power) {
+        let protection_changed = matches!(self.power, LowBattery | ForcedShutdown)
+            && previous.is_some_and(|p| p.on_backup != self.on_backup);
+        if last != Some(self.power) || protection_changed {
             match self.power {
                 OnBattery if self.pending => {
                     return Some(
@@ -131,6 +157,12 @@ impl Tray {
                     );
                 }
                 OnBattery => return Some("UPS is running on battery."),
+                LowBattery if self.on_backup => {
+                    return Some("Main UPS battery is low. A backup UPS reported online.");
+                }
+                ForcedShutdown if self.on_backup => {
+                    return Some("Main UPS requested shutdown. A backup UPS reported online.");
+                }
                 LowBattery => return Some("UPS battery is low."),
                 ForcedShutdown => return Some("UPS requested forced shutdown."),
                 Unknown if self.pending => {
@@ -206,6 +238,31 @@ fn tray_transitions() {
     sample.power = Power::OnBattery;
     let outage = Tray::new(&sample, Action::Idle, None);
     assert!(outage.alert(Some(online)).is_some());
+    for power in [Power::LowBattery, Power::ForcedShutdown] {
+        let mut live = crate::monitor::Live::default();
+        live.sample.power = power;
+        live.on_backup = true;
+        let interim = Tray::during_poll(&live.sample, Some(online));
+        assert!(interim.alert(Some(online)).is_none());
+        let protected = Tray::from_live(&live, Some(interim));
+        assert!(
+            protected
+                .alert(Some(interim))
+                .unwrap()
+                .contains("backup UPS")
+        );
+        assert_eq!(Tray::during_poll(&live.sample, Some(protected)), protected);
+        live.on_backup = false;
+        let exposed = Tray::from_live(&live, Some(protected));
+        assert!(exposed.alert(Some(protected)).is_some());
+        assert!(exposed.alert(Some(exposed)).is_none());
+        assert!(
+            protected
+                .alert(Some(exposed))
+                .unwrap()
+                .contains("backup UPS")
+        );
+    }
     let combined = Tray::new(&sample, Action::Pending, None);
     let message = combined.alert(Some(online)).unwrap();
     assert!(message.contains("battery") && message.contains("Countdown"));

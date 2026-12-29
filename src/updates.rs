@@ -178,7 +178,78 @@ pub fn start(app: Shared) {
 }
 
 fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
-    state.current(config).power == Power::Online && state.decision(config).action == Action::Idle
+    !state.checking_feeds()
+        && state.current(config).power == Power::Online
+        && state.decision(config).action == Action::Idle
+}
+
+fn check_restart_power(state: &crate::Live, config: &crate::Config) -> Result<()> {
+    ensure!(
+        !state.checking_feeds(),
+        "Update deferred. Try again after the backup power check finishes."
+    );
+    ensure!(
+        safe_to_restart(state, config),
+        "Update deferred. Try again on mains power with no pending power action."
+    );
+    Ok(())
+}
+
+// The native window can retry while a poll is running, but approval
+// is only for this configuration and one bounded wait.
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+pub(crate) struct InstallWait {
+    started: std::time::SystemTime,
+    config: std::sync::Weak<crate::Config>,
+}
+
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+impl InstallWait {
+    pub fn new(config: &std::sync::Arc<crate::Config>) -> Self {
+        Self {
+            started: std::time::SystemTime::now(),
+            config: std::sync::Arc::downgrade(config),
+        }
+    }
+
+    pub fn check_deadline(&self) -> Result<()> {
+        ensure!(
+            self.started
+                .elapsed()
+                .is_ok_and(|age| age < Duration::from_secs(6)),
+            "Power check timed out. Try again."
+        );
+        Ok(())
+    }
+
+    pub fn validate(&self, config: &std::sync::Arc<crate::Config>) -> Result<()> {
+        self.check_deadline()?;
+        ensure!(
+            self.config.ptr_eq(&std::sync::Arc::downgrade(config)),
+            "Settings changed. Try again."
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn service_install_wait_expires_on_config_change_or_timeout() {
+    let config = || {
+        std::sync::Arc::new(
+            crate::config::parse(
+                include_str!("../config.example.yaml"),
+                &crate::config::Secrets::test(),
+            )
+            .unwrap(),
+        )
+    };
+    let original = config();
+    let mut wait = InstallWait::new(&original);
+    assert!(wait.validate(&original).is_ok());
+    assert!(wait.validate(&config()).is_err());
+    wait.started -= Duration::from_secs(7);
+    assert!(wait.check_deadline().is_err());
+    assert!(wait.validate(&original).is_err());
 }
 
 // An unconfigured dry-run monitor can move to the service before the first
@@ -187,8 +258,21 @@ fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
 pub(crate) fn safe_to_install(state: &crate::Live, config: &crate::Config) -> bool {
     safe_to_restart(state, config)
         || (config.shutdown.dry_run
+            && !state.checking_feeds()
             && state.current(config).power == Power::Unknown
             && state.decision(config).action == Action::Idle)
+}
+
+// A backup may take the full NUT timeout on every cycle. Wait outside
+// both locks, then recheck power and configuration before committing.
+// A configuration change can replace the poller, so bound the wait.
+async fn wait_for_poll(app: &Shared) {
+    let live = app.lock().await.live.clone();
+    let _ = tokio::time::timeout(
+        Duration::from_secs(6),
+        crate::monitor::after_feeds(&live, |_, _| ()),
+    )
+    .await;
 }
 
 fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: bool) {
@@ -211,6 +295,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
             let mut delay = 15;
             let deadline = Instant::now() + Duration::from_secs(3600);
             loop {
+                wait_for_poll(&app).await;
                 {
                     let mut server = app.lock().await;
                     if server.config.updates != schedule || server.revision() != revision {
@@ -246,6 +331,9 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
             Ok::<_, anyhow::Error>((version, helper))
         }
         .await;
+        if matches!(&prepared, Ok((_, Some(_)))) {
+            wait_for_poll(&app).await;
+        }
         let mut server = app.lock().await;
         let result: Result<String> = async {
             let (version, helper) = prepared?;
@@ -563,10 +651,7 @@ impl Prepared {
     ) -> Result<()> {
         let (sequence, ack) = {
             let state = live.lock().unwrap();
-            ensure!(
-                safe_to_restart(&state, config),
-                "Update deferred. Try again on mains power."
-            );
+            check_restart_power(&state, config)?;
             state.history.checkpoint()?
         };
         ensure!(
@@ -588,10 +673,7 @@ impl Prepared {
             verify_inputs(path, raw, secrets).context("Startup settings changed or unavailable. Check configuration, saved UPS logins, .env and hooks before updating.")?;
             let mut pipe = self.child.stdin.take().context("Missing helper pipe")?;
             let mut state = live.lock().unwrap();
-            ensure!(
-                safe_to_restart(&state, config),
-                "Update deferred. Try again on mains power."
-            );
+            check_restart_power(&state, config)?;
             ensure!(
                 state.history.unchanged_since(sequence) && !state.history.recorded_after(start),
                 "A newer reading arrived during handoff. Retry the update."

@@ -140,6 +140,10 @@ class SimulationTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "422.*missing UPS password"):
                 api(port, "config", token, dict(revision=doc["revision"], config=config))
             config["nut"], extra[0] = extra[0], config["nut"]
+            extra[0]["backup_priority"] = 1
+            with self.assertRaisesRegex(RuntimeError, "422.*missing UPS password"):
+                api(port, "config", token, dict(revision=doc["revision"], config=config))
+            del extra[0]["backup_priority"]
             doc["config"]["shutdown"]["dry_run"] = False
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
             self.assertEqual(doc["missing_credentials"], ["a" * 64])
@@ -217,6 +221,275 @@ class SimulationTest(unittest.TestCase):
             self.assertNotIn("new-secret", (directory / "config.yaml.bak").read_text())
             with self.assertRaisesRegex(RuntimeError, "422|403"):
                 api(port, "test-connection", token, probe)
+
+    def test_backup_priority(self):
+        with simulation(record=True) as (nut, directory, port, _):
+            token = api(port, "login", body={})["token"]
+
+            def wait_for(ready):
+                deadline = time.monotonic() + 12
+                while time.monotonic() < deadline:
+                    status = api(port, "status", token)
+                    if ready(status):
+                        return status
+                    time.sleep(0.1)
+                self.fail(f"Last state: {status['state']}, action: {status['action']}")
+
+            doc = api(port, "config", token)
+            # Move protection to another device. The former main is now a monitor.
+            config = doc["config"]
+            other = config["additional"]
+            config["nut"], other[1] = other[1], config["nut"]
+            doc = api(port, "config", token, dict(config=config, revision=doc["revision"]))
+            nut.change(["low"])
+            state = wait_for(lambda s: s["ups"] == "network" and s["state"]["power"] == "online"
+                             and s["additional"][1]["state"]["power"] == "low_battery")
+            self.assertEqual(state["action"], "idle")
+            self.assertIsNone(state["active_backup"])
+            self.assertFalse((directory / "requests.txt").exists())
+
+            # Restore the original main while it is already reporting low battery.
+            config = doc["config"]
+            other = config["additional"]
+            config["nut"], other[1] = other[1], config["nut"]
+            rack, network, _ = other
+            rack.update(backup_priority=2)
+            network.update(backup_priority=1)
+            nut.change(["rack", "online"])
+            nut.change(["studio", "online"])
+            api(port, "config", token, dict(config=doc["config"], revision=doc["revision"]))
+            requests = directory / "requests.txt"
+            # The badge updates as each device replies. Check rank only
+            # after both feeds are online and the main poll is recorded.
+            state = wait_for(lambda s: s["history"] and s["history"][-1]["power"] == "low_battery"
+                             and all(n["state"]["power"] == "online" for n in s["additional"][:2])
+                             and (s["active_backup"] or {}).get("ups") == "network")
+            self.assertEqual(state["action"], "idle")
+            nut.change(["network", "disconnected"])
+            nut.change(["fsd"])
+            wait_for(lambda s: s["history"] and s["history"][-1]["power"] == "forced_shutdown"
+                     and s["additional"][1]["nut_error"] and (s["active_backup"] or {}).get("ups") == "rack")
+            self.assertFalse(requests.exists())
+            nut.change(["countdown"])
+            nut.change(["rack", "battery"])
+            wait_for(lambda s: s["action"] == "pending")
+            nut.change(["rack", "online"])
+            wait_for(lambda s: s["action"] == "idle" and s["active_backup"])
+            self.assertFalse(requests.exists())
+            nut.change(["rack", "stale"])
+            nut.change(["low"])
+            wait_for(lambda s: s["action"] == "sent")
+            self.assertTrue(requests.exists())
+            # An online backup cannot recall an accepted command. Editing
+            # membership must not dispatch it a second time either.
+            nut.change(["rack", "online"])
+            wait_for(lambda s: s["action"] == "sent" and s["active_backup"])
+            doc = api(port, "config", token)
+            del doc["config"]["additional"][0]["backup_priority"]
+            api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            wait_for(lambda s: s["action"] == "sent" and not s["active_backup"]
+                     and s["additional"][0]["state"]["power"] == "online")
+            self.assertEqual(len(requests.read_text().splitlines()), 1)
+
+    def test_reordering_backups_preserves_a_confirmed_outage(self):
+        with simulation(record=True) as (nut, directory, port, _):
+            token = api(port, "login", body={})["token"]
+            doc = api(port, "config", token)
+            doc["config"]["shutdown"]["contact_loss_seconds"] = 30
+            rack, network, _ = doc["config"]["additional"]
+            rack.update(backup_priority=1)
+            network.update(backup_priority=2)
+            nut.change(["rack", "online"])
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+
+            def wait_for(power, action, active=None):
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    status = api(port, "status", token)
+                    if (status["state"]["power"] == power and status["action"] == action
+                            and (active is None or (status["active_backup"] or {}).get("ups") == active)):
+                        return
+                    time.sleep(0.1)
+                self.fail(f"Expected {power}/{action}, backup {active}")
+
+            nut.change(["battery"])
+            wait_for("on_battery", "idle", "rack")
+            nut.change(["disconnected"])
+            wait_for("unknown", "idle", "rack")
+            doc["config"]["additional"].reverse()
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            wait_for("unknown", "idle", "rack")
+            _, network, rack = doc["config"]["additional"]
+            rack.update(backup_priority=2)
+            network.update(backup_priority=1)
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            wait_for("unknown", "idle", "network")
+            # Removing or editing backups must not forget the outage even
+            # if the main never answers another poll.
+            del doc["config"]["additional"][2]["backup_priority"]
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            wait_for("unknown", "idle", "network")
+            del doc["config"]["additional"][1]["backup_priority"]
+            api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            wait_for("unknown", "pending")
+            self.assertFalse((directory / "requests.txt").exists())
+
+    def test_contact_loss_stays_visible_through_backup_timeouts(self):
+        from simulate import NutHandler
+        original = NutHandler.query
+        with simulation(record=True) as (nut, directory, port, _):
+            token = api(port, "login", body={})["token"]
+            doc = api(port, "config", token)
+            doc["config"]["additional"][1]["backup_priority"] = 1
+            doc["config"]["shutdown"]["contact_loss_seconds"] = 40
+            api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            nut.change(["battery"])
+            deadline = time.monotonic() + 12
+            while not api(port, "status", token)["active_backup"]:
+                if time.monotonic() >= deadline:
+                    self.fail("Expected an outage protected by backup power")
+                time.sleep(0.1)
+
+            def delayed(handler, parts, authenticated):
+                if parts == ["LIST", "VAR", "network"]:
+                    time.sleep(5.5)
+                return original(handler, parts, authenticated)
+
+            with patch.object(NutHandler, "query", delayed):
+                nut.change(["disconnected"])
+                deadline = time.monotonic() + 15
+                while (status := api(port, "status", token))["action"] != "pending":
+                    if status["state"]["power"] == "unknown":
+                        # The previous OL remains visible in the individual
+                        # UPS reading but cannot protect this new outage.
+                        self.assertIsNone(status["active_backup"])
+                        self.assertTrue(status["nut_error"])
+                    if time.monotonic() >= deadline:
+                        self.fail("Contact-loss countdown did not start")
+                    time.sleep(0.1)
+                # The previous main reading expires four seconds into the
+                # next six-second cycle. The countdown must not disappear.
+                deadline = time.monotonic() + 7
+                while time.monotonic() < deadline:
+                    status = api(port, "status", token)
+                    self.assertEqual(status["action"], "pending")
+                    self.assertEqual(status["state"]["power"], "unknown")
+                    time.sleep(0.1)
+                self.assertFalse((directory / "requests.txt").exists())
+
+    def test_late_online_reply_from_a_demoted_backup_cannot_veto_fsd(self):
+        self.check_demotion_during_fsd(timeouts=False)
+
+    def test_demoting_last_backup_does_not_shorten_fsd_lifetime(self):
+        self.check_demotion_during_fsd(timeouts=True)
+
+    def check_demotion_during_fsd(self, timeouts):
+        from threading import Event
+        from simulate import NutHandler
+        with simulation(record=True) as (nut, directory, port, _):
+            token = api(port, "login", body={})["token"]
+            doc = api(port, "config", token)
+            doc["config"]["additional"][1]["backup_priority"] = 1
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            # Start both delayed replies in the same poll, after the
+            # first lookup on the promoted device has completed.
+            deadline = time.monotonic() + 6
+            while api(port, "status", token)["additional"][1]["state"]["power"] != "online":
+                if time.monotonic() >= deadline:
+                    self.fail("Backup did not come online")
+                time.sleep(0.05)
+            original = NutHandler.query
+            main, backup, release = Event(), Event(), Event()
+
+            def delayed(handler, parts, authenticated):
+                if parts == ["LIST", "VAR", "network"]:
+                    backup.set()
+                    release.wait(5.5 if timeouts else 4)
+                if parts == ["LIST", "VAR", "office"] and timeouts and main.is_set():
+                    time.sleep(5.5)
+                if parts == ["LIST", "VAR", "office"] and not main.is_set():
+                    nut.change(["fsd"])
+                    reply = original(handler, parts, authenticated)
+                    nut.change(["disconnected"])
+                    main.set()
+                    return reply
+                return original(handler, parts, authenticated)
+
+            with patch.object(NutHandler, "query", delayed):
+                self.assertTrue(main.wait(4) and backup.wait(4))
+                del doc["config"]["additional"][1]["backup_priority"]
+                api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+                if not timeouts:
+                    release.set()
+                deadline = time.monotonic() + (14 if timeouts else 6)
+                while not (directory / "requests.txt").exists():
+                    if time.monotonic() >= deadline:
+                        self.fail("Demoting the backup suppressed forced shutdown")
+                    time.sleep(0.1)
+
+    def test_backup_recovery_during_hook(self):
+        self.check_during_hook(["network", "online"], "low_battery")
+
+    def test_main_calibration_during_slow_backup_poll(self):
+        self.check_during_hook(["calibration"], "calibrating")
+
+    def test_slow_backup_does_not_starve_a_valid_shutdown(self):
+        self.check_during_hook(["disconnected"], "unknown", "sent")
+
+    def test_forced_shutdown_survives_hook_and_two_backup_timeouts(self):
+        self.check_during_hook(["disconnected"], "unknown", "sent", repeated_timeouts=True, initial="fsd")
+
+    def test_repeated_backup_timeouts_allow_a_confirmed_ordinary_shutdown(self):
+        self.check_during_hook(["countdown"], "on_battery", "sent", repeated_timeouts=True, initial="countdown")
+
+    def check_during_hook(self, change, expected, action="idle", repeated_timeouts=False, initial="low"):
+        from simulate import NutHandler
+        original = NutHandler.query
+        with simulation(record=True) as (nut, directory, port, process):
+            token = api(port, "login", body={})["token"]
+            code = subprocess.check_output([process.args[0], "--record-shutdown", "--edit-hooks"],
+                                           cwd=directory, text=True).strip()
+            hooks = api(port, "hooks", token, {"code": code})
+            marker = directory / "hook-started"
+            hook = dict(event="before_shutdown", program=sys.executable, after_seconds=0,
+                        args=["-c", "from pathlib import Path; import time; Path('hook-started').touch(); time.sleep(1.8)"])
+            api(port, "hooks", token, dict(code=code, revision=hooks["revision"], entries=[hook], save=True))
+            doc = api(port, "config", token)
+            rack, network, _ = doc["config"]["additional"]
+            rack.update(backup_priority=1)
+            network.update(backup_priority=2)
+            nut.change(["network", "battery"])
+            if repeated_timeouts:
+                doc["config"]["shutdown"]["delay_seconds"] = 0
+
+            def delayed(handler, parts, authenticated):
+                if parts == ["LIST", "VAR", "rack"]:
+                    if repeated_timeouts:
+                        time.sleep(5.5)
+                    elif marker.exists():
+                        time.sleep(3)
+                return original(handler, parts, authenticated)
+
+            with patch.object(NutHandler, "query", delayed):
+                api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+                nut.change([initial])
+                deadline = time.monotonic() + (25 if repeated_timeouts else 12)
+                while not marker.exists():
+                    if time.monotonic() >= deadline:
+                        self.fail("Hook did not start")
+                    time.sleep(0.05)
+                nut.change(change)
+                while True:
+                    status = api(port, "status", token)
+                    if initial == "countdown":
+                        self.assertEqual(status["state"]["power"], "on_battery")
+                        self.assertEqual(api(port, "power")["power"], "on_battery")
+                    if status["state"]["power"] == expected and status["action"] == action:
+                        break
+                    if time.monotonic() >= deadline:
+                        self.fail(f"Expected {expected}/{action}, got {status['state']['power']}/{status['action']}")
+                    time.sleep(0.1)
+                self.assertEqual((directory / "requests.txt").exists(), action == "sent")
 
     def test_cli_sessions(self):
         command = [*CLI, "--state", "low"]

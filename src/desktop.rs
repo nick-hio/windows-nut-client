@@ -1,6 +1,6 @@
 //! The interactive Windows controller. All HWNDs and shell calls stay on one
 //! thread. A missing shell (including session zero) must never stop polling.
-use crate::tray::Tray;
+use crate::{tray::Tray, updates::InstallWait};
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
@@ -27,6 +27,7 @@ const TRAY: u32 = WM_APP + 1;
 const OPEN: usize = 100;
 const EXIT: usize = 101;
 const UNATTENDED: usize = 102;
+const POWER_CHECK: usize = 2;
 struct Installation {
     event: crate::ready::Ready,
     child: OwnedHandle,
@@ -34,6 +35,7 @@ struct Installation {
 }
 thread_local! {
     static INSTALL: std::cell::RefCell<Option<Installation>> = const { std::cell::RefCell::new(None) };
+    static WAITING: std::cell::RefCell<Option<InstallWait>> = const { std::cell::RefCell::new(None) };
 }
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 // Keep the requested port separate so a temporary OS assignment never
@@ -246,9 +248,43 @@ fn run() -> bool {
     }
 }
 
+// Only a confirmed request can arm this timer. Never defer an elevation
+// prompt across a configuration change or a long pause.
+fn stop_waiting(window: HWND) {
+    WAITING.take();
+    // SAFETY: the timer and button belong to this controller window.
+    unsafe {
+        KillTimer(window, POWER_CHECK);
+        SetDlgItemTextW(window, UNATTENDED as i32, w!("Run &unattended…"));
+    }
+}
+
+fn wait_for_feeds(window: HWND, wait: InstallWait) -> anyhow::Result<()> {
+    wait.check_deadline()?;
+    // SAFETY: the owning thread remains responsive during a slow poll.
+    unsafe {
+        anyhow::ensure!(
+            SetTimer(window, POWER_CHECK, 150, None) != 0,
+            "Cannot wait for backup power. Try again."
+        );
+        WAITING.set(Some(wait));
+        SetDlgItemTextW(window, UNATTENDED as i32, w!("Cancel install"));
+    }
+    Ok(())
+}
+
+fn try_install(window: HWND, pending: Option<InstallWait>) {
+    if let Err(error) = install(window, pending) {
+        stop_waiting(window);
+        let message: Vec<_> = error.to_string().encode_utf16().chain([0]).collect();
+        // SAFETY: message stays alive for the modal call.
+        unsafe { MessageBoxW(window, message.as_ptr(), TITLE, MB_ICONWARNING) };
+    }
+}
+
 // Only the native controller can request elevation. Keep monitoring until
 // the elevated installer has secured the destination and registered the service.
-fn install(window: HWND) -> anyhow::Result<()> {
+fn install(window: HWND, pending: Option<InstallWait>) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use std::os::windows::ffi::OsStrExt;
     ensure!(
@@ -265,24 +301,46 @@ fn install(window: HWND) -> anyhow::Result<()> {
         .get()
         .and_then(|weak| weak.upgrade())
         .context("Monitor unavailable.")?;
-    let event = crate::ready::Ready::for_installer()?;
-    let (config, config_hash) = {
-        let mut server = server.try_lock().context("Monitor busy. Try again.")?;
+    let (config, config_hash, event) = {
+        let Ok(mut server) = server.try_lock() else {
+            // The periodic timer is still armed. A dashboard request may
+            // briefly hold the lock while a backup check is in progress.
+            let wait = pending.context("Monitor busy. Try again.")?;
+            wait.check_deadline()?;
+            WAITING.set(Some(wait));
+            return Ok(());
+        };
         ensure!(!server.updates.busy, "Wait for the update to finish.");
+        let wait = pending.unwrap_or_else(|| InstallWait::new(&server.config));
+        wait.validate(&server.config)?;
+        if server.live.lock().unwrap().checking_feeds() {
+            drop(server);
+            return wait_for_feeds(window, wait);
+        }
         ensure!(
             !server.path.with_added_extension("password").try_exists()?,
             "Legacy password file found. Check folder permissions and restart WNC. For conflicting passwords use --reset-password."
         );
         let hash = crate::config::installation_hash(&server.path, &server.raw)?;
-        ensure!(
-            crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config),
-            "Wait for a fresh online UPS reading and no pending power action."
-        );
+        {
+            let live = server.live.lock().unwrap();
+            if live.checking_feeds() {
+                drop(live);
+                drop(server);
+                return wait_for_feeds(window, wait);
+            }
+            ensure!(
+                crate::updates::safe_to_install(&live, &server.config),
+                "Wait for a fresh online UPS reading and no pending power action."
+            );
+        }
         // Manual and scheduled updates use the same reservation. Release
         // it on cancelled elevation or when the installer exits early.
+        let event = crate::ready::Ready::for_installer()?;
         server.updates.busy = true;
-        (server.path.clone(), hash)
+        (server.path.clone(), hash, event)
     };
+    stop_waiting(window);
     let args = format!(
         r#"--install-service {} --config "{}" --config-hash {config_hash} {} --ready-event {}"#,
         std::process::id(),
@@ -422,6 +480,9 @@ fn refresh(window: HWND) {
         let previous = Tray::previous_for(&server.config, LAST.get());
         let tray = Tray::from_live(&live, previous);
         (previous, tray)
+    } else if let Some(sample) = live.telemetry(&server.config) {
+        let previous = Tray::previous_for(&server.config, LAST.get());
+        (previous, Tray::during_poll(sample, previous))
     } else {
         let Some(last) = LAST.get() else { return };
         (Some(last), last.expire())
@@ -505,6 +566,16 @@ unsafe extern "system" fn window_proc(
     // No pointers from message parameters are dereferenced.
     unsafe {
         match message {
+            WM_TIMER if wp == POWER_CHECK => {
+                if GetWindowLongW(window, GWL_STYLE) as u32 & WS_DISABLED == 0
+                    && let Some(wait) = WAITING.take()
+                {
+                    try_install(window, Some(wait));
+                }
+            }
+            WM_COMMAND if wp == UNATTENDED && WAITING.with_borrow(Option::is_some) => {
+                stop_waiting(window);
+            }
             WM_TIMER if wp == 1 => {
                 // A modal dialog also dispatches timer messages. Let the
                 // user finish with it before closing the owner window.
@@ -533,10 +604,8 @@ unsafe extern "system" fn window_proc(
                     TITLE,
                     MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
                 ) == IDYES
-                    && let Err(error) = install(window)
                 {
-                    let message: Vec<_> = error.to_string().encode_utf16().chain([0]).collect();
-                    MessageBoxW(window, message.as_ptr(), TITLE, MB_ICONWARNING);
+                    try_install(window, None);
                 }
             }
             WM_CLOSE | WM_COMMAND
@@ -551,6 +620,7 @@ unsafe extern "system" fn window_proc(
                 );
             }
             WM_CLOSE if KEEP_RUNNING.load(Relaxed) => {
+                stop_waiting(window);
                 // Never hide the only way out if Explorer is unavailable.
                 if notify(window, NIM_MODIFY) || notify(window, NIM_ADD) {
                     ShowWindow(window, SW_HIDE);

@@ -16,7 +16,7 @@ Choose **one** way to run the monitor on each PC.
 
 Use the Windows service to monitor the UPS before sign-in and after sign-out. It can start and keep running on battery. It has no desktop window or tray icon.
 
-To switch from the desktop app, save your changes and connect to mains power. Select **Run unattended** in the Windows controller and approve the administrator prompt. Live monitoring requires a fresh online UPS reading and no pending power action at the start and end of the switch. WNC starts the service in standby. The service checks settings and live UPS access as SYSTEM before the desktop monitor closes. Polling transfers only after the desktop exits. The service then confirms fresh readings and any required secondary registration. Open the dashboard on the reported port. While the service is installed, WNC blocks a second desktop monitor, even when the service is stopped. If installation fails, check [service status](#windows-service).
+To switch from the desktop app, save your changes and connect to mains power. Select **Run unattended** in the Windows controller and approve the administrator prompt. If WNC is checking backups, it waits up to six seconds before requesting elevation. Select **Cancel install** to stop the wait. Live monitoring requires a fresh online UPS reading and no pending power action at the start and end of the switch. WNC starts the service in standby. The service checks settings and live UPS access as SYSTEM before the desktop monitor closes. Polling transfers only after the desktop exits. The service then confirms fresh readings and any required secondary registration. Open the dashboard on the reported port. While the service is installed, WNC blocks a second desktop monitor, even when the service is stopped. If installation fails, check [service status](#windows-service).
 
 WNC copies the saved YAML, encrypted device logins, dashboard password state, dashboard port setting, and NUT credentials and host from your `.env` files. Personal environment variables do not follow you to the service. If you rely on environment credentials, put them in `.env` before switching. The service retries the preferred `WNC_PORT` at each start and selects a free port if it is busy. An explicit `--port` stays fixed. Port `0` asks Windows to pick a free port. Check `monitor.log` for the address. History and hooks stay in the original folder. Review any hooks before installing them as SYSTEM.
 
@@ -62,11 +62,14 @@ For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#second
 
 ### Monitor additional UPS devices
 
-The **Protection** panel shows the name and address of the UPS that controls power actions. Select its name to inspect it. Only this device can start or cancel a countdown, trigger hooks, register as a secondary or change the tray icon and notifications. Diagnostics, the Overview chart and the public power API also follow this device.
+The **Protection** panel shows the main UPS and any active backup. The main UPS supplies the shutdown readings, power events, tray icon, diagnostics, Overview chart and public power API.
 
 1. In **Configuration**, select **Add UPS**. Check the server and port. For authentication on a different server, enter a login for this UPS.
 2. Discover or enter another UPS name. Select **Test connection**, then **Save changes**.
-3. On **Overview**, find the **Monitor only** section. Select a UPS name to inspect its variables, or **History** for its readings.
+3. Select **Make main UPS** to change which UPS controls shutdown. The previous main becomes monitor-only. Review NUT secondary registration after switching.
+4. For a second power feed, choose **Backup 1** under **Power source**. Add more feeds in priority order. Leave unrelated devices on **Monitor only**. Save your changes.
+
+**Only select backups that actually power this machine.** Any [online backup](CONFIGURATION.md#multiple-ups-devices) cancels a countdown and prevents WNC from starting a power action, even on low battery or forced shutdown. Test with **Dry run** enabled first.
 
 In **Configuration**, select a UPS row to edit its connection or remove a monitor. **Save changes** applies all edits, including those in other rows. Removing a monitor keeps its history. The [poll interval and history retention](CONFIGURATION.md#multiple-ups-devices) apply to every device.
 
@@ -94,7 +97,7 @@ Upgrades import an existing `.password` file before considering any old setup to
 
 Select **Edit rules** under **Protection**. Choose a shutdown reason from the codes Windows reports, or keep the system default. See [power event commands](CONFIGURATION.md#power-event-commands) for local scripts. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
 
-Choose **Shut down**, **Hibernate** or **Sleep** for ordinary battery rules. Windows must support the chosen action. Monitoring pauses while the PC is suspended. Sleep still consumes power and can lose unsaved work if the UPS runs out. Low battery, forced shutdown and configured contact loss always request shutdown while the monitor is running.
+Choose **Shut down**, **Hibernate** or **Sleep** for ordinary battery rules. Windows must support the chosen action. Monitoring pauses while the PC is suspended. Sleep still consumes power and can lose unsaved work if the UPS runs out. Low battery, forced shutdown and configured contact loss request shutdown unless an online backup blocks the action.
 
 During an ordinary countdown, **Add 60 seconds** extends it once. **Run now** skips the remaining delay if the UPS still qualifies on the next check. Restored mains cancels a pending request. Both controls respect dry run.
 
