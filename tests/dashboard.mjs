@@ -1476,3 +1476,23 @@ test("choose a main UPS and prioritize backup power without moving credentials",
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes.at(-1).config, expected);
 });
+
+test("inserting a backup into an occupied slot preserves the existing order", async () => {
+  for (const [rank, existing, shifted] of [[1, [1,2], [2,3]], [15, [14,15], [13,14]]]) {
+    const app = dashboard();
+    const { ui, replies } = app;
+    await app.login();
+    const nut = {host:"office", port:3493, ups:"desktop", authenticate:false, secondary:false};
+    const additional = ["rack","network","studio"].map((ups,i) => ({
+      ...nut, ups, backup_priority:existing[i],
+    }));
+    replies.push({...config, config:{nut, poll_seconds:5, additional}});
+    await ui.settings.onclick();
+    ui.targets.children[3].children[0].onclick();
+    ui.backupPriority.value = String(rank);
+    ui.backupPriority.onchange();
+    [...shifted,rank].forEach((n,i) => {
+      assert.equal(ui.targets.children[i+1].children[0].children[1].textContent, "Backup " + n);
+    });
+  }
+});

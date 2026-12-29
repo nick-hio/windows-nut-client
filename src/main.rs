@@ -206,7 +206,7 @@ impl Server {
     fn status(&self, include_variables: bool, since: Option<&str>, source: Option<&str>) -> Status {
         let live = self.live.lock().unwrap();
         let sample = live.current(&self.config);
-        let active_priority = live.active_backup.filter(|_| live.fresh(&self.config));
+        let on_backup = live.on_backup && live.fresh(&self.config);
         let mut active_backup = None;
         let decision = live.decision(&self.config);
         let changes = live.history.since(since.unwrap_or_default());
@@ -225,14 +225,12 @@ impl Server {
                 let reading = state.current(&self.config);
                 // A backup may have reported a loss of power while another
                 // device in the next poll cycle is still responding.
-                if active_priority.is_some()
-                    && active_priority == n.backup_priority
+                if on_backup
+                    && let Some(rank) = n.backup_priority
                     && monitor::backup_available(&reading)
+                    && active_backup.is_none_or(|(priority, _)| rank < priority)
                 {
-                    active_backup = Some(json!({
-                        "ups": n.ups, "host": n.host, "port": n.port,
-                        "backup_priority": n.backup_priority,
-                    }));
+                    active_backup = Some((rank, n));
                 }
                 let details = include_variables && source == Some(n.source().as_str());
                 json!({
@@ -243,6 +241,11 @@ impl Server {
                 })
             })
             .collect();
+        let active_backup = active_backup.map(|(rank, n)| {
+            json!({
+                "ups": n.ups, "host": n.host, "port": n.port, "backup_priority": rank
+            })
+        });
         let mut summary = json!({
             "additional":additional, "active_backup":active_backup,
             "controls":controls, "registration":registration, "secondary":nut.secondary,

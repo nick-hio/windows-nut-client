@@ -279,6 +279,15 @@ class SimulationTest(unittest.TestCase):
             self.assertTrue(requests.exists())
 
     def test_backup_recovery_during_hook(self):
+        self.check_during_hook(["network", "online"], "low_battery")
+
+    def test_main_calibration_during_slow_backup_poll(self):
+        self.check_during_hook(["calibration"], "calibrating")
+
+    def test_slow_backup_does_not_starve_a_valid_shutdown(self):
+        self.check_during_hook(["disconnected"], "unknown", "sent")
+
+    def check_during_hook(self, change, expected, action="idle"):
         from simulate import NutHandler
         original = NutHandler.query
         with simulation(record=True) as (nut, directory, port, process):
@@ -309,12 +318,15 @@ class SimulationTest(unittest.TestCase):
                     if time.monotonic() >= deadline:
                         self.fail("Hook did not start")
                     time.sleep(0.05)
-                nut.change(["network", "online"])
-                while not api(port, "status", token)["active_backup"]:
+                nut.change(change)
+                while True:
+                    status = api(port, "status", token)
+                    if status["state"]["power"] == expected and status["action"] == action:
+                        break
                     if time.monotonic() >= deadline:
-                        self.fail("Backup recovery was not detected")
+                        self.fail(f"Expected {expected}/{action}, got {status['state']['power']}/{status['action']}")
                     time.sleep(0.1)
-                self.assertFalse((directory / "requests.txt").exists())
+                self.assertEqual((directory / "requests.txt").exists(), action == "sent")
 
     def test_cli_sessions(self):
         command = [*CLI, "--state", "low"]

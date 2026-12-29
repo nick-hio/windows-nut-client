@@ -950,10 +950,21 @@ $("backupPriority").onchange = () => {
   const rank = Number($("backupPriority").value) || undefined;
   const other = rank && connections.find(n => n.backup_priority === rank);
   if (other && other !== selected) {
-    // Keep every selected backup when inserting a new one at an occupied priority.
-    const available = Array.from({length:15}, (_, i) => i + 1)
-      .find(i => !connections.some(n => n.backup_priority === i));
-    other.backup_priority = selected.backup_priority ?? available;
+    if (selected.backup_priority) {
+      other.backup_priority = selected.backup_priority;
+    } else {
+      // Insert a new backup without changing the order of existing feeds.
+      // Shift toward the previous free slot if the last ranks are full.
+      const slots = new Map(connections.map(n => [n.backup_priority, n]));
+      let free = rank;
+      while (slots.has(free)) free++;
+      if (free > 15) {
+        free = rank;
+        while (slots.has(free)) free--;
+      }
+      const step = Math.sign(free - rank);
+      for (let i = rank; i !== free; i += step) slots.get(i).backup_priority += step;
+    }
   }
   selected.backup_priority = rank;
   connections.forEach((n, i) => {

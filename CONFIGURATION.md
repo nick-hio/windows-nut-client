@@ -65,11 +65,11 @@ additional:
 shutdown: {dry_run: true}
 ```
 
-Only choose backups that can power this machine independently. WNC cannot detect the wiring. It reads the main UPS and all selected backups in parallel before deciding whether to act. This can add up to one five-second timeout to a poll. Monitor-only devices poll separately and never affect power actions.
+Only choose backups that can power this machine independently. WNC cannot detect the wiring. It reads the main UPS and all selected backups in parallel before deciding whether to act. This can add up to one five-second timeout to a poll. If a shutdown hook finishes during that poll, WNC waits for the updated decision before sending a command. Monitor-only devices poll separately and never affect power actions.
 
 When the main UPS loses mains power or stops responding, **Protection** shows the first online backup in priority order. Priority 1 comes first. A fresh `OL` reading qualifies. Battery operation, forced shutdown, [output off](https://networkupstools.org/docs/release-notes.chunked/NUT_Release_Notes.html), conflicting flags and missing or stale data do not qualify.
 
-An online backup clears countdowns and outage history. It blocks sleep, hibernation and shutdown, including low battery, contact loss and `FSD`. A command already accepted by Windows cannot be recalled. When no backup qualifies, normal rules apply to the main UPS again. A lost connection alone cannot trigger shutdown without a confirmed outage. Power transition hooks still report the main UPS. A custom hook can run its own commands, so review them before using backups.
+An online backup cancels countdowns. It blocks sleep, hibernation and shutdown, including low battery, contact loss and `FSD`. A command already accepted by Windows cannot be recalled. When no backup qualifies, normal rules apply to the main UPS again. If the main UPS confirmed an outage and then stopped responding, the full contact-loss interval starts when the last online backup drops. This requires `contact_loss_seconds` to be enabled. Losing contact alone cannot confirm an outage. Power transition hooks still report the main UPS. A custom hook can run its own commands, so review them before using backups.
 
 Only devices on the same host and port as `nut` can use the shared environment login. Leave `secondary` off for additional devices. NUT secondary registration is independent of backup priority. If a backup prevents shutdown during `FSD`, the primary may wait for its full synchronization timeout. Edits to monitor-only devices preserve countdowns. Changing the main UPS, backup settings or poll interval restarts protection.
 

@@ -28,6 +28,29 @@ fn live_service_requires_a_fresh_reading_and_configured_registration() {
 // Single-step the same evaluation, dispatch guard and completion paths
 // used by drive. Only the supplied mock can execute.
 impl Rule {
+    fn observe(
+        &mut self,
+        config: &Config,
+        dir: &Path,
+        live: &Mutex<Live>,
+        reading: Reading,
+        acquired: SystemTime,
+        in_flight: Option<Urgency>,
+    ) -> Option<Request> {
+        self.observe_poll(
+            config,
+            dir,
+            live,
+            Poll {
+                on_backup: false,
+                reading,
+                acquired,
+                observed: Instant::now(),
+            },
+            in_flight,
+        )
+    }
+
     fn evaluate(&mut self, rules: &Shutdown, state: &Sample, now: Instant) -> Decision {
         self.evaluate_sample(rules, state, now, None)
     }
@@ -3172,12 +3195,16 @@ async fn backup_revokes_countdowns_and_dispatch_without_changing_telemetry() {
     config.shutdown.contact_loss_seconds = Some(10);
     let live = Mutex::new(Live::default());
     let mut rule = Rule::default();
-    let mut observe =
-        |reading| rule.observe(&config, dir.path(), &live, reading, SystemTime::now(), None);
-    assert!(observe(sample(Power::OnBattery)).is_none());
+    let mut observe = |reading, on_backup| {
+        let poll = Poll {
+            on_backup,
+            ..Poll::from(reading)
+        };
+        rule.observe_poll(&config, dir.path(), &live, poll, None)
+    };
+    assert!(observe(sample(Power::OnBattery), false).is_none());
     assert!(live.lock().unwrap().controls(&config).is_some());
-    let request = observe(sample(Power::ForcedShutdown)).unwrap();
-    live.lock().unwrap().active_backup = Some(1);
+    let request = observe(sample(Power::ForcedShutdown), false).unwrap();
     for reading in [
         sample(Power::LowBattery),
         sample(Power::ForcedShutdown),
@@ -3186,13 +3213,79 @@ async fn backup_revokes_countdowns_and_dispatch_without_changing_telemetry() {
     ] {
         let power = reading.as_ref().map_or(Power::Unknown, |s| s.power);
         sleep(Duration::from_secs(6)).await;
-        assert!(observe(reading).is_none());
+        assert!(observe(reading, true).is_none());
         let state = live.lock().unwrap();
         assert_eq!(state.current(&config).power, power);
         assert_eq!(state.decision(&config).action, Action::Idle);
         assert!(state.controls(&config).is_none());
         assert!(state.dispatch_level(&config, request).is_none());
     }
-    live.lock().unwrap().active_backup = None;
-    assert!(observe(sample(Power::LowBattery)).is_some());
+    assert!(observe(sample(Power::LowBattery), false).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_backup_does_not_refresh_the_main_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    let live = Mutex::new(Live::default());
+    let poll = Poll::from(sample(Power::ForcedShutdown));
+    let stamp = (poll.acquired, poll.observed);
+    sleep(Duration::from_secs(5)).await;
+    let request = Rule::default()
+        .observe_poll(&config, dir.path(), &live, poll, None)
+        .unwrap();
+    assert_eq!((request.acquired, request.observed), stamp);
+    assert!(
+        live.lock()
+            .unwrap()
+            .dispatch_level(&config, request)
+            .is_some()
+    );
+    sleep(Duration::from_secs(5)).await;
+    let state = live.lock().unwrap();
+    assert_eq!(state.current(&config).power, Power::Unknown);
+    assert!(state.dispatch_level(&config, request).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn backup_pauses_contact_loss_only_for_a_confirmed_outage() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.contact_loss_seconds = Some(10);
+    for (initial, recovery, expect_shutdown) in [
+        (Power::OnBattery, None, true),
+        (Power::LowBattery, Some(Power::Online), false),
+        (Power::ForcedShutdown, Some(Power::Calibrating), false),
+        (Power::Unknown, None, false),
+    ] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let mut observe = |power, backup| {
+            let reading = if power == Power::Unknown {
+                Err("missing".into())
+            } else {
+                sample(power)
+            };
+            let mut poll = Poll::from(reading);
+            poll.on_backup = backup;
+            rule.observe_poll(&config, dir.path(), &live, poll, None)
+        };
+        assert!(observe(initial, true).is_none());
+        if let Some(power) = recovery {
+            assert!(observe(power, false).is_none());
+        }
+        for _ in 0..3 {
+            sleep(Duration::from_secs(5)).await;
+            assert!(observe(Power::Unknown, true).is_none());
+        }
+        for _ in 0..2 {
+            sleep(Duration::from_secs(5)).await;
+            assert!(observe(Power::Unknown, false).is_none());
+        }
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(observe(Power::Unknown, false).is_some(), expect_shutdown);
+    }
 }

@@ -412,11 +412,14 @@ async fn dispatch<'a, F: Future<Output = Result<std::process::ExitStatus, String
     if status.success() {
         return Ok(());
     }
-    if reason.is_none()
-        || !live
-            .lock()
-            .unwrap()
-            .still_qualifies(config, Urgency::Normal)
+    if reason.is_none() {
+        return Err(status.to_string());
+    }
+    wait_for_feeds(live).await;
+    if !live
+        .lock()
+        .unwrap()
+        .still_qualifies(config, Urgency::Normal)
     {
         return Err(status.to_string());
     }
@@ -527,7 +530,8 @@ async fn suspend_pc(action: PowerAction, _dir: &Path) -> CommandResult {
 #[derive(Default)]
 pub struct Live {
     pub hooks: Hooks,
-    pub active_backup: Option<u8>,
+    pub on_backup: bool,
+    checking_feeds: Option<Arc<tokio::sync::Notify>>,
     pub history: crate::history::History,
     pub sample: Sample,
     pub first_miss: bool,
@@ -792,6 +796,34 @@ async fn observe_device(nut: &Nut, secrets: &Secrets, live: &Mutex<Live>, interv
 
 type Backup = (Nut, Arc<Mutex<Live>>);
 
+struct Poll {
+    on_backup: bool,
+    reading: Reading,
+    acquired: SystemTime,
+    observed: Instant,
+}
+
+impl From<Reading> for Poll {
+    fn from(reading: Reading) -> Self {
+        Self {
+            reading,
+            on_backup: false,
+            acquired: SystemTime::now(),
+            observed: Instant::now(),
+        }
+    }
+}
+
+// The single command future and the poll run on the same task in drive.
+// A hook or reason retry must see the whole decision, including a cleared
+// main trigger, before it can start another Windows command.
+async fn wait_for_feeds(live: &Mutex<Live>) {
+    let checking = live.lock().unwrap().checking_feeds.clone();
+    if let Some(done) = checking {
+        done.notified().await;
+    }
+}
+
 // Never rely on the previous cycle: even the first urgent reading after
 // startup must be checked against all selected feeds. Read them in parallel
 // so a dead server costs at most one NUT timeout, independent of device count.
@@ -800,10 +832,11 @@ async fn protected_read(
     secrets: &Arc<Secrets>,
     live: &Mutex<Live>,
     backups: &[Backup],
-) -> Reading {
+) -> Poll {
     if backups.is_empty() {
-        return read(&config.nut, secrets).await;
+        return read(&config.nut, secrets).await.into();
     }
+    live.lock().unwrap().checking_feeds = Some(Arc::default());
     let started = SystemTime::now();
     let start = Instant::now();
     let mut checks = tokio::task::JoinSet::new();
@@ -814,44 +847,25 @@ async fn protected_read(
             secrets.clone(),
             config.poll_seconds,
         );
-        checks.spawn(async move {
-            if observe_device(&nut, &secrets, &state, interval).await {
-                nut.backup_priority
-            } else {
-                None
-            }
-        });
+        checks.spawn(async move { observe_device(&nut, &secrets, &state, interval).await });
     }
-    // A before-shutdown hook or retry can finish while a slower UPS
-    // is still responding. Revoke authorization on the first recovery.
-    let source = async {
-        let reading = read(&config.nut, secrets).await;
-        if reading.as_ref().is_ok_and(Sample::mains_restored) {
-            live.lock().unwrap().qualifying = None;
-        }
-        reading
-    };
-    let backups = async {
-        let mut active = None;
-        while let Some(result) = checks.join_next().await {
-            if let Ok(Some(rank)) = result {
-                live.lock().unwrap().qualifying = None;
-                active = Some(active.map_or(rank, |previous: u8| previous.min(rank)));
-            }
-        }
-        active
-    };
-    let (mut main, mut active) = tokio::join!(source, backups);
+    // The backup tasks are already polling in parallel. Stamp the main
+    // reading now so a slow backup cannot extend its useful lifetime.
+    let mut main = Poll::from(read(&config.nut, secrets).await);
+    let mut online = false;
+    while let Some(result) = checks.join_next().await {
+        online |= matches!(result, Ok(true));
+    }
     // Discard the whole cycle if a suspend or clock jump interrupted it.
     let limit = Duration::from_secs(6);
     if start.elapsed() > limit || !started.elapsed().is_ok_and(|age| age <= limit) {
-        main = Err("NUT response expired".into());
-        active = None;
+        main = Poll::from(Err("NUT response expired".into()));
+        online = false;
     }
-    if main.as_ref().is_ok_and(Sample::mains_restored) {
-        active = None;
+    main.on_backup = online && !main.reading.as_ref().is_ok_and(Sample::mains_restored);
+    if let Some(done) = live.lock().unwrap().checking_feeds.take() {
+        done.notify_one();
     }
-    live.lock().unwrap().active_backup = active;
     main
 }
 
@@ -904,7 +918,8 @@ async fn drive<R, D>(
     mut poll: impl FnMut() -> R,
     send: impl Fn(Urgency) -> D,
 ) where
-    R: Future<Output = Reading>,
+    R: Future,
+    R::Output: Into<Poll>,
     D: Future<Output = CommandResult>,
 {
     let wake = live.lock().unwrap().wake.clone();
@@ -947,15 +962,18 @@ async fn drive<R, D>(
                 }
             }
         };
-        let acquired = SystemTime::now();
+        let poll_result = reading.into();
         wait = Duration::from_secs(config.poll_seconds);
-        if matches!(&reading, Ok(s) if s.mains_restored())
-            || live.lock().unwrap().active_backup.is_some()
+        if poll_result
+            .reading
+            .as_ref()
+            .is_ok_and(Sample::mains_restored)
+            || poll_result.on_backup
         {
             command = None;
             in_flight = None;
         }
-        if let Some(request) = rule.observe(config, dir, live, reading, acquired, in_flight) {
+        if let Some(request) = rule.observe_poll(config, dir, live, poll_result, in_flight) {
             in_flight = Some(request.level);
             command = Some(Box::pin(attempt(config, dir, live, request, &send)));
         }
@@ -969,6 +987,7 @@ async fn attempt<F: Future<Output = CommandResult>>(
     request: Request,
     send: impl FnOnce(Urgency) -> F,
 ) -> Option<(Urgency, CommandResult)> {
+    wait_for_feeds(live).await;
     let (mut level, hooks) = {
         let state = live.lock().unwrap();
         (state.dispatch_level(config, request)?, state.hooks.clone())
@@ -983,6 +1002,7 @@ async fn attempt<F: Future<Output = CommandResult>>(
         {
             log::record(dir, "Before-shutdown hooks timed out");
         }
+        wait_for_feeds(live).await;
         level = live.lock().unwrap().dispatch_level(config, request)?;
     }
     if level == Urgency::Suspend {
@@ -1055,20 +1075,24 @@ impl Rule {
         }
     }
 
-    fn observe(
+    fn observe_poll(
         &mut self,
         config: &Config,
         dir: &Path,
         live: &Mutex<Live>,
-        reading: Reading,
-        acquired: SystemTime,
+        poll: Poll,
         in_flight: Option<Urgency>,
     ) -> Option<Request> {
+        let Poll {
+            on_backup,
+            reading,
+            acquired,
+            observed: now,
+        } = poll;
         let (sample, error) = match reading {
             Ok(sample) => (sample, None),
             Err(err) => (Sample::default(), Some(err)),
         };
-        let now = Instant::now();
         let mut state = live.lock().unwrap();
         self.control = state.control;
         // Bridge intermittent outages for one minute or three slow poll
@@ -1102,22 +1126,38 @@ impl Rule {
             self.queued = None;
             return None;
         }
-        // Only the rule engine sees restored mains. Preserve the actual
-        // main UPS sample for telemetry, history and power event hooks.
-        let protected = Sample {
-            power: Power::Online,
-            ..Default::default()
-        };
-        let effective = if state.active_backup.is_some() {
-            &protected
-        } else {
-            &sample
-        };
-        if effective.mains_restored() {
+        if state.on_backup != on_backup {
+            state.on_backup = on_backup;
+            if on_backup {
+                log::record(dir, "Online backup is blocking power actions");
+            } else {
+                log::record(dir, "Backup protection ended, evaluating the main UPS");
+                // Give a still-missing main a full contact-loss interval.
+                if self.last_battery.is_some() {
+                    self.last_battery = Some(now);
+                }
+            }
+        }
+        if on_backup || sample.mains_restored() {
             state.shutdown_error = None;
         }
-        let paused_at = state.resume.as_ref().and_then(|watch| watch.paused_at);
-        let mut decision = self.evaluate_sample(&config.shutdown, effective, now, paused_at);
+        let mut decision = if on_backup {
+            // Cancel countdowns without forgetting that the main lost power.
+            // A backup cannot confirm or clear an outage on another UPS.
+            let outage = match sample.power {
+                Power::OnBattery | Power::LowBattery | Power::ForcedShutdown => true,
+                Power::Unknown => self.last_battery.is_some(),
+                Power::Online | Power::Calibrating => false,
+            };
+            *self = Self {
+                last_battery: outage.then_some(now),
+                ..Self::default()
+            };
+            Decision::default()
+        } else {
+            let paused_at = state.resume.as_ref().and_then(|watch| watch.paused_at);
+            self.evaluate_sample(&config.shutdown, &sample, now, paused_at)
+        };
         if self.shutdown_sent.is_none()
             && let Some(tx) = &state.release
         {
