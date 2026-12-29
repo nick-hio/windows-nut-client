@@ -363,8 +363,9 @@ async function refresh() {
     clearDiagnostics();
     clearDeviceReading();
     clearInterval(countdown);
+    resetProbe();
+    connections?.forEach((draft, i) => discardReplacement(draft, i === targetIndex));
     $("nutPassword").value = "";
-    for (const draft of connections ?? []) delete draft.pendingPassword;
     if (connections?.[targetIndex]) updateAuthentication();
     token = undefined;
     lastStatus = undefined;
@@ -857,13 +858,30 @@ function updateAuthentication() {
   $("authenticate").onchange();
 }
 
-function savedLogin(draft) {
+function storedLogin(draft) {
   if (!draft.credential) return;
+  return [edit.config.nut, ...(edit.config.additional ?? [])]
+    .find(device => device.credential === draft.credential);
+}
+
+// Discard the paired username whenever a replacement password is forgotten.
+// Keep unrelated draft edits, including deliberate username-only changes.
+function discardReplacement(draft, visible) {
+  if (!draft.pendingPassword && !(visible && $("nutPassword").value)) return;
+  const saved = storedLogin(draft);
+  if (saved) {
+    draft.username = saved.username;
+    if (visible) $("nutUsername").value = saved.username;
+  }
+  delete draft.pendingPassword;
+  if (visible) $("nutPassword").value = "";
+}
+
+function savedLogin(draft) {
+  const saved = storedLogin(draft);
   const port = $("port").value === "" ? 3493 : $("port").valueAsNumber;
-  return [edit.config.nut, ...(edit.config.additional ?? [])].find(device =>
-    device.credential === draft.credential &&
-    device.host.toLowerCase() === $("host").value.toLowerCase() &&
-    device.port === port && device.ups === $("ups").value);
+  if (saved && saved.host.toLowerCase() === $("host").value.toLowerCase() &&
+      saved.port === port && saved.ups === $("ups").value) return saved;
 }
 
 function readTarget() {
@@ -1044,9 +1062,7 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
     $(kind + "Form").oninput = (event) => {
       if (event?.target === $("devices")) return;
       if (event?.target === $("host") || event?.target === $("port")) {
-        // A replacement typed before switching devices must not follow a host edit.
-        delete connections[targetIndex].pendingPassword;
-        $("nutPassword").value = "";
+        discardReplacement(connections[targetIndex], true);
         updateAuthentication();
       }
       if (event?.target === $("nutPassword") ||

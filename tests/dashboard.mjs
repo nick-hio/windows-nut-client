@@ -1396,3 +1396,56 @@ test("disabling authentication discards both parts of a draft replacement", asyn
     assert.equal(writes[0].passwords, undefined);
   }
 });
+
+test("disconnect restores saved login pairs and invalidates the connection test", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, secondary:false,
+    username:"first", credential:"one"};
+  const rack = {...nut, ups:"rack", username:"second", credential:"two"};
+  const doc = {...config, config:{nut, poll_seconds:5, additional:[rack]}};
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.nutUsername.value = "new-first";
+  ui.nutPassword.value = "first-replacement";
+  ui.targets.children[1].children[0].onclick();
+  ui.nutUsername.value = "new-second";
+  ui.nutPassword.value = "second-replacement";
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(ui.result.textContent, "Connection successful");
+  await app.poll();
+  await app.login();
+  assert.equal(ui.result.textContent, "");
+  assert.equal(ui.nutPassword.value, "");
+  assert.equal(ui.nutUsername.value, "second");
+  assert.equal(ui.nutPassword.placeholder, "Saved");
+  ui.targets.children[0].children[0].onclick();
+  assert.equal(ui.nutUsername.value, "first");
+  assert.equal(ui.nutPassword.placeholder, "Saved");
+  replies.push(doc, dry);
+  await ui.connectionForm.onsubmit(submit);
+  assert.equal(writes.at(-1).passwords, undefined);
+  assert.deepEqual(writes.at(-1).config, doc.config);
+});
+
+test("editing and restoring the address cannot pair a discarded replacement with the saved password", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, secondary:false,
+    username:"original", credential:"id"};
+  replies.push({...config, config:{nut, poll_seconds:5}});
+  await ui.settings.onclick();
+  ui.nutUsername.value = "replacement";
+  ui.nutPassword.value = "pending";
+  for (const host of ["other", "server"]) {
+    ui.host.value = host;
+    ui.connectionForm.oninput({target:ui.host});
+  }
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes[0].passwords, undefined);
+  assert.deepEqual(writes[0].config.nut, nut);
+});
