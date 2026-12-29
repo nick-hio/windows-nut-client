@@ -24,7 +24,7 @@ class SimulationTest(unittest.TestCase):
         self.assertFalse(directory.exists())
 
     def test_hooks_editor(self):
-        with simulation() as (nut, directory, port, process):
+        with simulation(record=True) as (nut, directory, port, process):
             token = api(port, "login", body={})["token"]
 
             def unlock():
@@ -38,9 +38,18 @@ class SimulationTest(unittest.TestCase):
                 api(port, "hooks", body={"code": code})
             doc = api(port, "hooks", token, {"code": code})
             self.assertEqual(doc["entries"], [])
-            marker = directory / "event.txt"
-            entry = dict(event="on_battery", program=sys.executable, after_seconds=0,
-                         args=["-c", "from pathlib import Path; Path('event.txt').touch()"])
+
+            def marker_hook(event, filename):
+                return dict(event=event, program=sys.executable, after_seconds=0,
+                            args=["-c", f"from pathlib import Path; Path('{filename}').touch()"])
+
+            def wait_for(filename):
+                deadline = time.monotonic() + 10
+                while not (directory / filename).exists() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                self.assertTrue((directory / filename).exists())
+
+            entry = marker_hook("on_battery", "event.txt")
             draft = dict(code=code, revision=doc["revision"], entries=[entry])
             preview = api(port, "hooks", token, draft)
             path = directory / "hooks.yaml"
@@ -59,10 +68,7 @@ class SimulationTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "403"):
                 api(port, "hooks", token, {"code": code})
             nut.change(["battery"])
-            deadline = time.monotonic() + 10
-            while not marker.exists() and time.monotonic() < deadline:
-                time.sleep(0.1)
-            self.assertTrue(marker.exists())
+            wait_for("event.txt")
             code = unlock()
             with self.assertRaisesRegex(RuntimeError, "409"):
                 api(port, "hooks", token, dict(draft, code=code, save=True))
@@ -83,6 +89,17 @@ class SimulationTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "422"):
                 api(port, "hooks", token, dict(code=code, revision=doc["revision"], save=True, yaml=oversized))
             api(port, "hooks", token, dict(code=code, revision=doc["revision"], save=True, yaml=raw))
+
+            # Shutdown dispatch used to hold the registrations from startup.
+            for name in ("original.txt", "replacement.txt"):
+                code = unlock()
+                revision = api(port, "hooks", token, {"code": code})["revision"]
+                api(port, "hooks", token, dict(code=code, revision=revision, save=True,
+                                                entries=[marker_hook("shutdown", name)]))
+            nut.change(["low"])
+            wait_for("replacement.txt")
+            wait_for("requests.txt")
+            self.assertFalse((directory / "original.txt").exists())
 
     def test_cli_sessions(self):
         command = [*CLI, "--state", "low"]

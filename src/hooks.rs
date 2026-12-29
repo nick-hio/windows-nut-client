@@ -1,7 +1,7 @@
 //! Only a local administrator can configure executable paths and arguments.
 //! Never interpolate NUT data into a command line.
 use crate::nut::Power;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -170,7 +170,9 @@ fn lock_permit(permit: &Path) -> Result<std::fs::File> {
 
 pub fn issue_code(config: &Path) -> Result<()> {
     let permit = config.with_added_extension("hooks-key");
-    let _lock = lock_permit(&permit)?;
+    let _lock = lock_permit(&permit).context(
+        "Cannot lock the hook code file. Check permissions or retry after the current save.",
+    )?;
     crate::auth::issue_code(&permit)
 }
 
@@ -180,7 +182,12 @@ fn cannot_replace_a_code_while_saving() {
     let config = dir.path().join("config.yaml");
     let permit = config.with_added_extension("hooks-key");
     let _lock = lock_permit(&permit).unwrap();
-    assert!(issue_code(&config).is_err());
+    assert!(
+        issue_code(&config)
+            .unwrap_err()
+            .to_string()
+            .contains("Cannot lock")
+    );
     assert!(!permit.exists());
 }
 

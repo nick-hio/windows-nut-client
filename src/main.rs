@@ -49,7 +49,7 @@ struct Args {
     #[arg(long, hide=true, exclusive=true, value_parser=["sleep","hibernate"])]
     suspend_helper: Option<String>,
     #[cfg(all(windows, not(feature = "test-recorder")))]
-    #[arg(long, hide = true, requires_all = ["config", "ready_event", "config_hash"])]
+    #[arg(long, hide = true, conflicts_with = "edit_hooks", requires_all = ["config", "ready_event", "config_hash"])]
     install_service: Option<u32>,
     #[cfg(all(windows, not(feature = "test-recorder")))]
     #[arg(long, hide = true, requires = "install_service")]
@@ -81,7 +81,7 @@ struct Args {
     #[arg(long)]
     service: bool,
     #[cfg(windows)]
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, conflicts_with = "edit_hooks")]
     finish_update: Option<PathBuf>,
     #[cfg(windows)]
     #[arg(long, hide = true)]
