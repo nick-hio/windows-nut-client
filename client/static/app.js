@@ -593,7 +593,9 @@ $("authenticate").onchange = () => {
   }
   const current = connections[targetIndex];
   $("nutPassword").placeholder = current.pendingPassword ? "New password entered" :
-    current.credential ? (savedEndpoint(current) ? "Saved" : "Re-enter password") : "";
+    !current.credential || !$("nutUsername").value ? "" :
+    savedEndpoint(current) && !edit.missing_credentials?.includes(current.credential)
+      ? "Saved" : "Re-enter password";
   $("secondary").disabled = !$("authenticate").checked;
   if ($("secondary").disabled) $("secondary").checked = false;
 };
@@ -1045,7 +1047,7 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
         delete connections[targetIndex].pendingPassword;
         updateAuthentication();
       }
-      if (event?.target === $("ups")) updateAuthentication();
+      if (event?.target === $("ups") || event?.target === $("nutUsername")) updateAuthentication();
       if (kind === "connection" && lastStatus) updateConnectionStatus(lastStatus);
       dirty = true;
       resetProbe();

@@ -39,18 +39,18 @@ pub fn load(path: &Path, config: &mut Config) -> Result<()> {
         .context("Cannot read encrypted UPS passwords")?;
     let logins: Bundle = serde_json::from_slice(&protect(&raw, false)?)
         .map_err(|_| anyhow::anyhow!("Invalid UPS credential file"))?;
+    // Attach all valid passwords even if another device's login is missing.
+    let mut missing = false;
     for n in config.devices_mut() {
         if let Some(id) = &n.credential {
-            n.password = Some(
-                logins
-                    .get(id)
-                    .filter(|l| l.matches(n))
-                    .context("UPS password missing or endpoint changed")?
-                    .password
-                    .clone(),
-            );
+            n.password = logins
+                .get(id)
+                .filter(|l| l.matches(n))
+                .map(|l| l.password.clone());
+            missing |= n.password.is_none();
         }
     }
+    anyhow::ensure!(!missing, "UPS password missing or endpoint changed");
     Ok(())
 }
 
@@ -58,7 +58,11 @@ pub fn save(path: &Path, old: &Config, new: &Config) -> Result<()> {
     // Keep both revisions readable if config.yaml replacement fails or the
     // user needs to restore the last backup. Drop older unused credentials.
     let mut logins = Bundle::new();
-    for n in old.devices().chain(new.devices()) {
+    for n in old
+        .devices()
+        .filter(|n| n.password.is_some())
+        .chain(new.devices())
+    {
         if let Some(id) = &n.credential {
             logins.insert(
                 id.clone(),

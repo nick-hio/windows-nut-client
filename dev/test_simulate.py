@@ -113,6 +113,28 @@ class SimulationTest(unittest.TestCase):
             wait_for("requests.txt")
             self.assertFalse((directory / "original.txt").exists())
 
+    def test_missing_device_password_keeps_main_running(self):
+        def missing_login(directory, port):
+            path = directory / "config.yaml"
+            raw = path.read_text().replace("additional: [{", 'additional: [{authenticate: true, '
+                                           'username: demo, credential: "' + "a" * 64 + '", ')
+            path.write_text(raw)
+
+        with patch("simulate.seed_history", missing_login), simulation() as (_, directory, port, process):
+            token = api(port, "login", body={})["token"]
+            doc = api(port, "config", token)
+            self.assertEqual(doc["missing_credentials"], ["a" * 64])
+            check = subprocess.run([process.args[0], "--record-shutdown", "--check"], cwd=directory,
+                                   capture_output=True)
+            self.assertNotEqual(check.returncode, 0)
+            deadline = time.monotonic() + 10
+            while api(port, "status", token)["state"]["power"] != "online":
+                if time.monotonic() >= deadline:
+                    self.fail("Main UPS lost monitoring")
+                time.sleep(0.1)
+            doc["config"]["additional"].pop(0)
+            api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+
     def test_device_credentials(self):
         with simulation() as (_, directory, port, process):
             token = api(port, "login", body={})["token"]
@@ -122,8 +144,14 @@ class SimulationTest(unittest.TestCase):
             shared = dict(config=dict(doc["config"], nut=other, additional=[]),
                           revision=doc["revision"], monitor_only=True)
             for action in ("discover", "test-connection"):
-                with self.assertRaisesRegex(RuntimeError, "another NUT server"):
+                with self.assertRaisesRegex(RuntimeError, "403.*another NUT server"):
                     api(port, action, token, shared)
+            # A main-server change would also redirect later shared-login requests.
+            pinned = dict(shared, monitor_only=False, passwords={"0": "simulation"})
+            other["username"] = "demo"
+            for action in ("discover", "test-connection", "config"):
+                with self.assertRaisesRegex(RuntimeError, "403.*main NUT server"):
+                    api(port, action, token, pinned)
             device.update(authenticate=True, username="demo")
             password = "simulation"
             probe = dict(config=dict(doc["config"], nut=device, additional=[]),

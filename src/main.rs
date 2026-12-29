@@ -243,6 +243,8 @@ impl Server {
     fn document(&self) -> Json<Value> {
         Json(json!({
             "yaml": self.raw, "config": *self.config, "revision": self.revision(),
+            "missing_credentials": self.config.devices().filter(|n| n.password.is_none())
+                .filter_map(|n| n.credential.as_ref()).collect::<Vec<_>>(),
             "desktop": has_desktop(),"reasons":reasons::choices()
         }))
     }
@@ -433,17 +435,18 @@ impl Edit {
             && config.nut.credential.is_none()
             && !config.nut.same_server(saved)
         {
-            return Err(invalid(
+            return Err((
+                StatusCode::FORBIDDEN,
                 "Enter a username and password for devices on another NUT server".into(),
             ));
         }
         if server.auth.pin_nut()
             && server.secrets.has_nut_login()
-            && (saving || (!self.monitor_only && config.nut.credential.is_none()))
+            && (saving || !self.monitor_only)
             && !config.nut.same_server(saved)
         {
             return Err((StatusCode::FORBIDDEN,
-                "To move stored NUT credentials, edit the local YAML and restart WNC, or complete password recovery.".into()));
+                "Shared environment credentials lock the main NUT server. Edit the local YAML and restart WNC, or complete password recovery.".into()));
         }
         if config
             .shutdown
@@ -931,7 +934,15 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
     let secrets = Arc::new(Secrets::load(dir)?);
     let mut config = config::parse(&raw, &secrets)?;
-    credentials::load(path, &mut config)?;
+    if let Err(error) = credentials::load(path, &mut config) {
+        if args.check {
+            return Err(error);
+        }
+        log::record(
+            dir,
+            "Some UPS passwords could not be loaded. Re-enter them in Configuration.",
+        );
+    }
     #[cfg(all(windows, not(feature = "test-recorder")))]
     if hibernation_unavailable(config.shutdown.action, suspend::hibernate_available) {
         if args.check {

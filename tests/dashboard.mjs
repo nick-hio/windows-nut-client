@@ -1286,3 +1286,26 @@ test("moving a disabled login to a different endpoint never carries its credenti
   assert.equal(writes[0].config.nut.credential, undefined);
   assert.equal(writes[0].config.nut.username, undefined);
 });
+
+test("the password hint follows username removal and unavailable credentials", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, username:"user", credential:"id"};
+  const doc = {...config, config:{nut, poll_seconds:5}};
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.nutUsername.value = "";
+  ui.connectionForm.oninput({target:ui.nutUsername});
+  assert.equal(ui.nutPassword.placeholder, "");
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes[0].config.nut.credential, undefined);
+  ui.nutUsername.value = "new-user";
+  ui.connectionForm.oninput({target:ui.nutUsername});
+  assert.equal(ui.nutPassword.placeholder, "Saved");
+  ui.connectioncancel.onclick();
+  replies.push({...doc, missing_credentials:["id"]});
+  await ui.settings.onclick();
+  assert.equal(ui.nutPassword.placeholder, "Re-enter password");
+});
