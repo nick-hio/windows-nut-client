@@ -588,13 +588,16 @@ function fillRules(config) {
 $("authenticate").onchange = () => {
   $("nutLogin").hidden = !$("authenticate").checked;
   if ($("nutLogin").hidden) {
+    // Discard the replacement as a pair, including after a device switch.
+    const saved = savedLogin(connections[targetIndex]);
+    if (saved && $("nutUsername").value) $("nutUsername").value = saved.username;
     $("nutPassword").value = "";
     delete connections[targetIndex].pendingPassword;
   }
   const current = connections[targetIndex];
   $("nutPassword").placeholder = current.pendingPassword ? "New password entered" :
     !current.credential || !$("nutUsername").value ? "" :
-    savedEndpoint(current) && !edit.missing_credentials?.includes(current.credential)
+    savedLogin(current) && !edit.missing_credentials?.includes(current.credential)
       ? "Saved" : "Re-enter password";
   $("secondary").disabled = !$("authenticate").checked;
   if ($("secondary").disabled) $("secondary").checked = false;
@@ -854,12 +857,13 @@ function updateAuthentication() {
   $("authenticate").onchange();
 }
 
-function savedEndpoint(draft) {
-  const saved = [edit.config.nut, ...(edit.config.additional ?? [])]
-    .find(device => device.credential === draft.credential);
-  return saved && saved.host.toLowerCase() === $("host").value.toLowerCase() &&
-    saved.port === ($("port").value === "" ? 3493 : $("port").valueAsNumber) &&
-    saved.ups === $("ups").value;
+function savedLogin(draft) {
+  if (!draft.credential) return;
+  const port = $("port").value === "" ? 3493 : $("port").valueAsNumber;
+  return [edit.config.nut, ...(edit.config.additional ?? [])].find(device =>
+    device.credential === draft.credential &&
+    device.host.toLowerCase() === $("host").value.toLowerCase() &&
+    device.port === port && device.ups === $("ups").value);
 }
 
 function readTarget() {
@@ -869,7 +873,7 @@ function readTarget() {
   // A missing reference is cleared only when disabling an active login.
   const disableMissing = draft.authenticate && edit.missing_credentials?.includes(draft.credential);
   const username = $("authenticate").checked ? $("nutUsername").value || undefined :
-    $("nutUsername").value && draft.credential && !disableMissing && savedEndpoint(draft) ? draft.username : undefined;
+    $("nutUsername").value && !disableMissing ? savedLogin(draft)?.username : undefined;
   const pendingPassword = $("authenticate").checked
     ? $("nutPassword").value || draft.pendingPassword : undefined;
   return {

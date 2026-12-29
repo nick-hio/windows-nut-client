@@ -1370,3 +1370,29 @@ test("a polling edit preserves an already disabled unavailable login", async () 
   assert.deepEqual(writes[0].config.nut, nut);
   assert.equal(writes[0].config.poll_seconds, 7);
 });
+
+test("disabling authentication discards both parts of a draft replacement", async () => {
+  for (const switchDevice of [true, false]) {
+    const app = dashboard();
+    const {ui, replies, writes} = app;
+    await app.login();
+    const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, secondary:false,
+      username:"original", credential:"saved"};
+    const rack = {host:"server", ups:"rack", port:3493, authenticate:false, secondary:false};
+    const doc = {...config, config:{nut, poll_seconds:5, additional:[rack]}};
+    replies.push(doc);
+    await ui.settings.onclick();
+    ui.nutUsername.value = "replacement";
+    ui.nutPassword.value = "pending";
+    if (switchDevice) {
+      ui.targets.children[1].children[0].onclick();
+      ui.targets.children[0].children[0].onclick();
+    }
+    ui.authenticate.checked = false;
+    ui.authenticate.onchange();
+    replies.push(doc, dry);
+    await ui.connectionForm.onsubmit(submit);
+    assert.deepEqual(writes[0].config.nut, {...nut, authenticate:false});
+    assert.equal(writes[0].passwords, undefined);
+  }
+});

@@ -416,7 +416,7 @@ impl Edit {
                         })
                         .ok_or_else(|| {
                             invalid(
-                                "Re-enter the UPS password after changing its host, port or name."
+                                "Use the original host, port and UPS name or re-enter the password."
                                     .into(),
                             )
                         })?;
