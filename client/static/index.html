@@ -433,7 +433,7 @@
             <div class="fields" id="connectionFields">
               <div class="formrow" id="powerRole">
                 <label for="backupPriority">Power source</label>
-                <button class="pointer info" type="button" aria-label="Only choose UPS devices that power this machine. An online backup prevents shutdown. Priority 1 is preferred. Monitor-only devices never block a shutdown.">i</button>
+                <button class="pointer info" type="button" aria-label="Only choose UPS devices that power this machine. Only a current online reading blocks shutdown. A missed reading can allow shutdown. Priority 1 is preferred. Monitor-only devices never block a shutdown.">i</button>
                 <select class="pointer" id="backupPriority"></select>
                 <button class="pointer" type="button" id="makeMain">Make main UPS</button>
               </div>

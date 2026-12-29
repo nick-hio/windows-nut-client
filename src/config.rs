@@ -259,7 +259,7 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     }
     ensure!(
         config.additional.iter().all(|n| !n.secondary),
-        "Monitor-only devices cannot register as secondary"
+        "Only the main UPS can register as secondary"
     );
     ensure!(
         !config.nut.secondary || config.nut.authenticate,

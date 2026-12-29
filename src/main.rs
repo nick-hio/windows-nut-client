@@ -205,14 +205,17 @@ impl Server {
 
     fn status(&self, include_variables: bool, since: Option<&str>, source: Option<&str>) -> Status {
         let live = self.live.lock().unwrap();
-        let sample = live.current(&self.config);
-        let on_backup = live.on_backup && live.fresh(&self.config);
+        let telemetry = live.telemetry(&self.config);
+        let on_backup = live.on_backup && telemetry.is_some_and(|s| !s.mains_restored());
+        let sample = telemetry.cloned().unwrap_or_default();
         let mut active_backup = None;
         let decision = live.decision(&self.config);
         let changes = live.history.since(since.unwrap_or_default());
         let controls = live.controls(&self.config);
         let registration = live.registration.clone();
-        let error = live.error.clone();
+        let error = (sample.power == nut::Power::Unknown)
+            .then(|| live.error.clone())
+            .flatten();
         let shutdown_error = live.shutdown_error.clone();
         drop(live);
         let nut = &self.config.nut;
@@ -315,7 +318,15 @@ async fn power(State(app): State<Shared>) -> Result<Json<nut::Sample>, StatusCod
     if !server.config.power_api_enabled {
         return Err(StatusCode::NOT_FOUND);
     }
-    Ok(Json(server.live.lock().unwrap().current(&server.config)))
+    Ok(Json(
+        server
+            .live
+            .lock()
+            .unwrap()
+            .telemetry(&server.config)
+            .cloned()
+            .unwrap_or_default(),
+    ))
 }
 
 #[derive(Deserialize)]

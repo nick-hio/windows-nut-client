@@ -532,6 +532,8 @@ pub struct Live {
     pub hooks: Hooks,
     pub on_backup: bool,
     checking_feeds: Option<Arc<tokio::sync::Notify>>,
+    pending_sample: Option<(Sample, SystemTime, Instant)>,
+    completed: Option<(SystemTime, Instant)>,
     pub history: crate::history::History,
     pub sample: Sample,
     pub first_miss: bool,
@@ -582,6 +584,13 @@ impl Live {
             .is_some_and(|(at, observed)| fresh(at, observed, config))
     }
 
+    // A completed poll can be younger than its main UPS sample by one
+    // backup timeout. Use its clock only for continuity, never dispatch.
+    fn cycle_fresh(&self, config: &Config) -> bool {
+        self.completed
+            .map_or_else(|| self.fresh(config), |(wall, at)| fresh(wall, at, config))
+    }
+
     fn still_qualifies(&self, config: &Config, level: Urgency) -> bool {
         self.fresh(config)
             && self.qualifying.is_some_and(|latest| {
@@ -607,6 +616,19 @@ impl Live {
         } else {
             Sample::default()
         }
+    }
+
+    // A healthy main can answer long before a backup times out. If the last
+    // complete poll expires, keep its replacement visible. Only a completed
+    // poll may authorize an action, update, or service handoff.
+    pub fn telemetry(&self, config: &Config) -> Option<&Sample> {
+        if self.fresh(config) {
+            return Some(&self.sample);
+        }
+        self.pending_sample
+            .as_ref()
+            .filter(|(_, wall, at)| fresh(*wall, *at, config))
+            .map(|(sample, _, _)| sample)
     }
 
     pub fn controls(&self, config: &Config) -> Option<Control> {
@@ -692,11 +714,22 @@ impl Live {
     }
 
     pub fn decision(&self, config: &Config) -> Decision {
-        if !self.fresh(config) {
+        if !self.fresh(config)
+            && !(self.checking_feeds.is_some()
+                && self.cycle_fresh(config)
+                && self
+                    .telemetry(config)
+                    .is_some_and(|sample| sample.power == self.sample.power))
+        {
             return Decision::default();
         }
         let mut decision = self.decision.clone();
-        if let (Some(left), Some(at)) = (&mut decision.remaining_seconds, self.observed) {
+        let start = if self.sample.power == Power::Unknown {
+            self.completed.map(|(_, at)| at).or(self.observed)
+        } else {
+            self.observed
+        };
+        if let (Some(left), Some(at)) = (&mut decision.remaining_seconds, start) {
             *left = (*left - at.elapsed().as_secs_f64()).max(0.0);
         }
         decision
@@ -817,11 +850,13 @@ impl From<Reading> for Poll {
 // The single command future and the poll run on the same task in drive.
 // A hook or reason retry must see the whole decision, including a cleared
 // main trigger, before it can start another Windows command.
-async fn wait_for_feeds(live: &Mutex<Live>) {
+async fn wait_for_feeds(live: &Mutex<Live>) -> bool {
     let checking = live.lock().unwrap().checking_feeds.clone();
     if let Some(done) = checking {
         done.notified().await;
+        return true;
     }
+    false
 }
 
 // Never rely on the previous cycle: even the first urgent reading after
@@ -852,6 +887,9 @@ async fn protected_read(
     // The backup tasks are already polling in parallel. Stamp the main
     // reading now so a slow backup cannot extend its useful lifetime.
     let mut main = Poll::from(read(&config.nut, secrets).await);
+    if let Ok(sample) = &main.reading {
+        live.lock().unwrap().pending_sample = Some((sample.clone(), main.acquired, main.observed));
+    }
     let mut online = false;
     while let Some(result) = checks.join_next().await {
         online |= matches!(result, Ok(true));
@@ -1002,8 +1040,21 @@ async fn attempt<F: Future<Output = CommandResult>>(
         {
             log::record(dir, "Before-shutdown hooks timed out");
         }
-        wait_for_feeds(live).await;
-        level = live.lock().unwrap().dispatch_level(config, request)?;
+        // A slow backup can occupy most of two successive poll cycles.
+        // Only the completed poll can renew an ordinary request that was
+        // still valid when the hook finished. A cleared trigger revokes it.
+        let valid = live
+            .lock()
+            .unwrap()
+            .dispatch_level(config, request)
+            .is_some();
+        let waited = wait_for_feeds(live).await;
+        let state = live.lock().unwrap();
+        level = if waited && valid && state.still_qualifies(config, request.level) {
+            state.qualifying?.level
+        } else {
+            state.dispatch_level(config, request)?
+        };
     }
     if level == Urgency::Suspend {
         let mut state = live.lock().unwrap();
@@ -1027,7 +1078,13 @@ async fn attempt<F: Future<Output = CommandResult>>(
             Err(_) => timeout(Duration::from_secs(2), command).await,
         }
     } else {
-        timeout(COMMAND_TIMEOUT, command).await
+        // A fallback without a reason may wait for a full feed check.
+        let budget = if config.shutdown.reason.is_some() && config.backups().next().is_some() {
+            COMMAND_TIMEOUT + Duration::from_secs(5)
+        } else {
+            COMMAND_TIMEOUT
+        };
+        timeout(budget, command).await
     }
     .unwrap_or_else(|_| Err("command timed out".into()));
     // Once dispatched, retain the outcome and its retry delay even if a
@@ -1054,7 +1111,7 @@ impl Rule {
         now: Instant,
         wake_time: impl FnOnce() -> Option<u64>,
     ) {
-        let stale = !state.fresh(config);
+        let stale = !state.cycle_fresh(config);
         let Some(watch) = &mut state.resume else {
             return;
         };
@@ -1094,6 +1151,7 @@ impl Rule {
             Err(err) => (Sample::default(), Some(err)),
         };
         let mut state = live.lock().unwrap();
+        state.pending_sample = None;
         self.control = state.control;
         // Bridge intermittent outages for one minute or three slow poll
         // intervals, whichever is longer. Never extend telemetry freshness.
@@ -1126,6 +1184,15 @@ impl Rule {
             self.queued = None;
             return None;
         }
+        // Contact loss depends on all feeds. Start its timer only when
+        // the completed poll confirms the last backup is unavailable.
+        let completed = Instant::now();
+        state.completed = Some((SystemTime::now(), completed));
+        let evaluated = if sample.power == Power::Unknown {
+            completed
+        } else {
+            now
+        };
         if state.on_backup != on_backup {
             state.on_backup = on_backup;
             if on_backup {
@@ -1134,11 +1201,13 @@ impl Rule {
                 log::record(dir, "Backup protection ended, evaluating the main UPS");
                 // Give a still-missing main a full contact-loss interval.
                 if self.last_battery.is_some() {
-                    self.last_battery = Some(now);
+                    self.last_battery = Some(evaluated);
                 }
             }
         }
-        if on_backup || sample.mains_restored() {
+        if sample.mains_restored()
+            || (on_backup && self.retry.is_none_or(|(_, until)| until <= completed))
+        {
             state.shutdown_error = None;
         }
         let mut decision = if on_backup {
@@ -1149,14 +1218,16 @@ impl Rule {
                 Power::Unknown => self.last_battery.is_some(),
                 Power::Online | Power::Calibrating => false,
             };
-            *self = Self {
-                last_battery: outage.then_some(now),
-                ..Self::default()
-            };
+            // A backup coming online cannot undo an accepted command,
+            // re-register a released secondary or bypass failure backoff.
+            self.clear_timers();
+            self.last_battery = outage.then_some(now);
+            self.shutdown_sent = self.shutdown_sent.filter(|(_, until)| *until > completed);
+            self.suspend_until = self.suspend_until.filter(|until| *until > completed);
             Decision::default()
         } else {
             let paused_at = state.resume.as_ref().and_then(|watch| watch.paused_at);
-            self.evaluate_sample(&config.shutdown, &sample, now, paused_at)
+            self.evaluate_sample(&config.shutdown, &sample, evaluated, paused_at)
         };
         if self.shutdown_sent.is_none()
             && let Some(tx) = &state.release

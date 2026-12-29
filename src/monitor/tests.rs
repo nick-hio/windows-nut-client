@@ -3289,3 +3289,70 @@ async fn backup_pauses_contact_loss_only_for_a_confirmed_outage() {
         assert_eq!(observe(Power::Unknown, false).is_some(), expect_shutdown);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn contact_loss_starts_when_the_last_backup_finishes_responding() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.contact_loss_seconds = Some(2);
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let mut observe = |poll| rule.observe_poll(&config, dir.path(), &live, poll, None);
+    let outage = Poll {
+        on_backup: true,
+        ..Poll::from(sample(Power::OnBattery))
+    };
+    assert!(observe(outage).is_none());
+    let missing = || Poll::from(Err("missing".into()));
+    let first = missing();
+    sleep(Duration::from_secs(5)).await;
+    assert!(observe(first).is_none());
+    assert_eq!(
+        live.lock().unwrap().decision(&config).remaining_seconds,
+        Some(2.)
+    );
+    sleep(Duration::from_secs(1)).await;
+    assert!(observe(missing()).is_none());
+    sleep(Duration::from_secs(1)).await;
+    assert!(observe(missing()).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn backup_recovery_preserves_accepted_commands_and_retry_backoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    for accepted in [false, true] {
+        let (release, released) = tokio::sync::watch::channel(false);
+        let live = Mutex::new(Live {
+            release: Some(release),
+            ..Default::default()
+        });
+        let mut rule = Rule::default();
+        let result = if accepted {
+            Ok(())
+        } else {
+            Err("failed".into())
+        };
+        rule.finish(&config, dir.path(), &live, Urgency::ForcedShutdown, result);
+        for on_backup in [true, false] {
+            let poll = Poll {
+                on_backup,
+                ..Poll::from(sample(Power::ForcedShutdown))
+            };
+            assert!(
+                rule.observe_poll(&config, dir.path(), &live, poll, None)
+                    .is_none()
+            );
+            assert_eq!(*released.borrow(), accepted);
+        }
+        sleep(Duration::from_secs(if accepted { 121 } else { 31 })).await;
+        let poll = Poll::from(sample(Power::ForcedShutdown));
+        assert!(
+            rule.observe_poll(&config, dir.path(), &live, poll, None)
+                .is_some()
+        );
+    }
+}

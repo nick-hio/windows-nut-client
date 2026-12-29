@@ -287,7 +287,10 @@ class SimulationTest(unittest.TestCase):
     def test_slow_backup_does_not_starve_a_valid_shutdown(self):
         self.check_during_hook(["disconnected"], "unknown", "sent")
 
-    def check_during_hook(self, change, expected, action="idle"):
+    def test_repeated_backup_timeouts_allow_a_confirmed_ordinary_shutdown(self):
+        self.check_during_hook(["countdown"], "on_battery", "sent", repeated_timeouts=True)
+
+    def check_during_hook(self, change, expected, action="idle", repeated_timeouts=False):
         from simulate import NutHandler
         original = NutHandler.query
         with simulation(record=True) as (nut, directory, port, process):
@@ -304,16 +307,21 @@ class SimulationTest(unittest.TestCase):
             rack.update(backup_priority=1)
             network.update(backup_priority=2)
             nut.change(["network", "battery"])
-            api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            if repeated_timeouts:
+                doc["config"]["shutdown"]["delay_seconds"] = 0
 
             def delayed(handler, parts, authenticated):
-                if marker.exists() and parts == ["LIST", "VAR", "rack"]:
-                    time.sleep(3)
+                if parts == ["LIST", "VAR", "rack"]:
+                    if repeated_timeouts:
+                        time.sleep(5.5)
+                    elif marker.exists():
+                        time.sleep(3)
                 return original(handler, parts, authenticated)
 
             with patch.object(NutHandler, "query", delayed):
-                nut.change(["low"])
-                deadline = time.monotonic() + 12
+                api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+                nut.change(["countdown" if repeated_timeouts else "low"])
+                deadline = time.monotonic() + (25 if repeated_timeouts else 12)
                 while not marker.exists():
                     if time.monotonic() >= deadline:
                         self.fail("Hook did not start")
@@ -321,6 +329,9 @@ class SimulationTest(unittest.TestCase):
                 nut.change(change)
                 while True:
                     status = api(port, "status", token)
+                    if repeated_timeouts:
+                        self.assertEqual(status["state"]["power"], "on_battery")
+                        self.assertEqual(api(port, "power")["power"], "on_battery")
                     if status["state"]["power"] == expected and status["action"] == action:
                         break
                     if time.monotonic() >= deadline:

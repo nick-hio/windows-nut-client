@@ -15,6 +15,7 @@ pub struct Tray {
     countdown_start: Option<tokio::time::Instant>,
     mains_restored: bool,
     outage: bool,
+    on_backup: bool,
     expired: bool,
 }
 
@@ -33,6 +34,7 @@ impl Tray {
 
     pub fn from_live(live: &crate::monitor::Live, previous: Option<Self>) -> Self {
         let mut tray = Self::new(&live.sample, live.tray_action(), previous);
+        tray.on_backup = live.on_backup;
         // Show the missing reading immediately, but preserve alert history
         // across one failed poll unless contact-loss protection has started.
         if live.first_miss && !tray.pending {
@@ -49,7 +51,7 @@ impl Tray {
         tray
     }
 
-    fn new(sample: &Sample, action: Action, previous: Option<Self>) -> Self {
+    pub(crate) fn new(sample: &Sample, action: Action, previous: Option<Self>) -> Self {
         use Power::*;
         let mains_restored = sample.mains_restored();
         // A missing metric pauses the same countdown. Don't notify again
@@ -70,6 +72,7 @@ impl Tray {
             alert_power: Some(sample.power),
             mains_restored,
             outage,
+            on_backup: false,
             expired: false,
             charge: sample.battery_percent.map(|n| n.round() as u8),
             minutes: sample.runtime_seconds.map(|n| (n / 60.) as u32),
@@ -131,6 +134,12 @@ impl Tray {
                     );
                 }
                 OnBattery => return Some("UPS is running on battery."),
+                LowBattery if self.on_backup => {
+                    return Some("Main UPS battery is low. A backup UPS reported online.");
+                }
+                ForcedShutdown if self.on_backup => {
+                    return Some("Main UPS requested shutdown. A backup UPS reported online.");
+                }
                 LowBattery => return Some("UPS battery is low."),
                 ForcedShutdown => return Some("UPS requested forced shutdown."),
                 Unknown if self.pending => {
@@ -206,6 +215,18 @@ fn tray_transitions() {
     sample.power = Power::OnBattery;
     let outage = Tray::new(&sample, Action::Idle, None);
     assert!(outage.alert(Some(online)).is_some());
+    for power in [Power::LowBattery, Power::ForcedShutdown] {
+        let mut live = crate::monitor::Live::default();
+        live.sample.power = power;
+        live.on_backup = true;
+        let protected = Tray::from_live(&live, Some(online));
+        assert!(
+            protected
+                .alert(Some(online))
+                .unwrap()
+                .contains("backup UPS")
+        );
+    }
     let combined = Tray::new(&sample, Action::Pending, None);
     let message = combined.alert(Some(online)).unwrap();
     assert!(message.contains("battery") && message.contains("Countdown"));
