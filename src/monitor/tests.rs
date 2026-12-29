@@ -3437,10 +3437,16 @@ async fn completed_poll_releases_both_command_and_update_waiters() {
             None,
         );
     };
-    let both = async { tokio::join!(wait_for_feeds(&live), wait_for_feeds(&live), finish) };
+    let both = async {
+        tokio::join!(
+            after_feeds(&live, |_, waited| waited),
+            after_feeds(&live, |_, waited| waited),
+            finish
+        )
+    };
     let (command, update, ()) = timeout(Duration::from_secs(6), both).await.unwrap();
     assert!(command && update);
-    assert!(!wait_for_feeds(&live).await);
+    assert!(!after_feeds(&live, |_, waited| waited).await);
     assert!(!crate::updates::safe_to_install(
         &live.lock().unwrap(),
         &config
@@ -3483,4 +3489,54 @@ async fn only_an_in_flight_emergency_can_outlast_a_second_feed_timeout() {
     live.on_backup = false;
     sleep(Duration::from_secs(4)).await;
     assert!(!live.request_fresh(&config, request, Power::Unknown));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_backup_check_blocks_a_command_woken_by_the_previous_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let request = rule
+        .observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(Power::ForcedShutdown),
+            SystemTime::now(),
+            None,
+        )
+        .unwrap();
+    live.lock().unwrap().checking_feeds = Some(Arc::default());
+    let command = attempt(&config, dir.path(), &live, request, |_| async {
+        panic!("dispatched before checking the new backup")
+    });
+    tokio::pin!(command);
+    assert!(
+        timeout(Duration::from_millis(1), &mut command)
+            .await
+            .is_err()
+    );
+    {
+        let mut state = live.lock().unwrap();
+        state.checking_feeds.take().unwrap().notify_waiters();
+        state.checking_feeds = Some(Arc::default());
+    }
+    assert!(
+        timeout(Duration::from_millis(1), &mut command)
+            .await
+            .is_err()
+    );
+    rule.observe_poll(
+        &config,
+        dir.path(),
+        &live,
+        Poll {
+            on_backup: true,
+            ..Poll::from(sample(Power::ForcedShutdown))
+        },
+        Some(request.level),
+    );
+    assert!(command.await.is_none());
 }

@@ -369,6 +369,47 @@ class SimulationTest(unittest.TestCase):
                     time.sleep(0.1)
                 self.assertFalse((directory / "requests.txt").exists())
 
+    def test_late_online_reply_from_a_demoted_backup_cannot_veto_fsd(self):
+        from threading import Event
+        from simulate import NutHandler
+        with simulation(record=True) as (nut, directory, port, _):
+            token = api(port, "login", body={})["token"]
+            doc = api(port, "config", token)
+            doc["config"]["additional"][1]["backup_priority"] = 1
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            # Start both delayed replies in the same poll, after the
+            # first lookup on the promoted device has completed.
+            deadline = time.monotonic() + 6
+            while api(port, "status", token)["additional"][1]["state"]["power"] != "online":
+                if time.monotonic() >= deadline:
+                    self.fail("Backup did not come online")
+                time.sleep(0.05)
+            original = NutHandler.query
+            main, backup, release = Event(), Event(), Event()
+
+            def delayed(handler, parts, authenticated):
+                if parts == ["LIST", "VAR", "network"]:
+                    backup.set()
+                    release.wait(4)
+                if parts == ["LIST", "VAR", "office"] and not main.is_set():
+                    nut.change(["fsd"])
+                    reply = original(handler, parts, authenticated)
+                    nut.change(["disconnected"])
+                    main.set()
+                    return reply
+                return original(handler, parts, authenticated)
+
+            with patch.object(NutHandler, "query", delayed):
+                self.assertTrue(main.wait(4) and backup.wait(4))
+                del doc["config"]["additional"][1]["backup_priority"]
+                api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+                release.set()
+                deadline = time.monotonic() + 6
+                while not (directory / "requests.txt").exists():
+                    if time.monotonic() >= deadline:
+                        self.fail("Late reply from a monitor-only UPS suppressed forced shutdown")
+                    time.sleep(0.1)
+
     def test_backup_recovery_during_hook(self):
         self.check_during_hook(["network", "online"], "low_battery")
 

@@ -183,6 +183,18 @@ fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
         && state.decision(config).action == Action::Idle
 }
 
+fn check_restart_power(state: &crate::Live, config: &crate::Config) -> Result<()> {
+    ensure!(
+        !state.checking_feeds(),
+        "Update deferred. Try again after the backup power check finishes."
+    );
+    ensure!(
+        safe_to_restart(state, config),
+        "Update deferred. Try again on mains power with no pending power action."
+    );
+    Ok(())
+}
+
 // An unconfigured dry-run monitor can move to the service before the first
 // UPS connection. Never interrupt a known outage or a live power action.
 #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
@@ -201,7 +213,7 @@ async fn wait_for_poll(app: &Shared) {
     let live = app.lock().await.live.clone();
     let _ = tokio::time::timeout(
         Duration::from_secs(6),
-        crate::monitor::wait_for_feeds(&live),
+        crate::monitor::after_feeds(&live, |_, _| ()),
     )
     .await;
 }
@@ -582,10 +594,7 @@ impl Prepared {
     ) -> Result<()> {
         let (sequence, ack) = {
             let state = live.lock().unwrap();
-            ensure!(
-                safe_to_restart(&state, config),
-                "Update deferred. Try again on mains power."
-            );
+            check_restart_power(&state, config)?;
             state.history.checkpoint()?
         };
         ensure!(
@@ -607,10 +616,7 @@ impl Prepared {
             verify_inputs(path, raw, secrets).context("Startup settings changed or unavailable. Check configuration, saved UPS logins, .env and hooks before updating.")?;
             let mut pipe = self.child.stdin.take().context("Missing helper pipe")?;
             let mut state = live.lock().unwrap();
-            ensure!(
-                safe_to_restart(&state, config),
-                "Update deferred. Try again on mains power."
-            );
+            check_restart_power(&state, config)?;
             ensure!(
                 state.history.unchanged_since(sequence) && !state.history.recorded_after(start),
                 "A newer reading arrived during handoff. Retry the update."

@@ -415,11 +415,10 @@ async fn dispatch<'a, F: Future<Output = Result<std::process::ExitStatus, String
     if reason.is_none() {
         return Err(status.to_string());
     }
-    wait_for_feeds(live).await;
-    if !live
-        .lock()
-        .unwrap()
-        .still_qualifies(config, Urgency::Normal)
+    if !after_feeds(live, |state, _| {
+        state.still_qualifies(config, Urgency::Normal)
+    })
+    .await
     {
         return Err(status.to_string());
     }
@@ -658,8 +657,9 @@ impl Live {
     }
 
     // The main can answer long before a backup times out. If the last
-    // complete poll expires, keep its replacement visible. Only a completed
-    // poll may authorize an action, update, or service handoff.
+    // complete poll expires, show the replacement if it has arrived.
+    // If both reads are slow, show unknown until a fresh reading arrives.
+    // Only a complete poll may authorize a power action or handoff.
     pub fn telemetry(&self, config: &Config) -> Option<&Sample> {
         if self.fresh(config) {
             return Some(&self.sample);
@@ -886,23 +886,24 @@ impl From<Reading> for Poll {
     }
 }
 
-// The single command future and the poll run on the same task in drive.
-// A hook or reason retry must see the whole decision, including a cleared
-// main trigger, before it can start another Windows command.
-pub(crate) async fn wait_for_feeds(live: &Mutex<Live>) -> bool {
-    // Subscribe under the lock so completion cannot race registration.
-    // Both an update and a power command may be waiting for this poll.
-    let checking = live
-        .lock()
-        .unwrap()
-        .checking_feeds
-        .as_ref()
-        .map(|done| done.clone().notified_owned());
-    if let Some(done) = checking {
+// A configuration edit can start a new check after the previous poll
+// wakes us. Authorize under the same lock that verifies the gate is open.
+pub(crate) async fn after_feeds<T>(
+    live: &Mutex<Live>,
+    decide: impl FnOnce(&mut Live, bool) -> T,
+) -> T {
+    let mut waited = false;
+    loop {
+        let done = {
+            let mut state = live.lock().unwrap();
+            let Some(done) = &state.checking_feeds else {
+                return decide(&mut state, waited);
+            };
+            done.clone().notified_owned()
+        };
         done.await;
-        return true;
+        waited = true;
     }
-    false
 }
 
 // Never rely on the previous cycle: even the first urgent reading after
@@ -930,7 +931,11 @@ async fn protected_read(config: &Config, secrets: &Arc<Secrets>, live: &Mutex<Li
             secrets.clone(),
             config.poll_seconds,
         );
-        checks.spawn(async move { observe_device(&nut, &secrets, &state, interval).await });
+        checks.spawn(async move {
+            observe_device(&nut, &secrets, &state, interval)
+                .await
+                .then_some(state)
+        });
     }
     // The backup tasks are already polling in parallel. Stamp the main
     // reading now so a slow backup cannot extend its useful lifetime.
@@ -942,17 +947,26 @@ async fn protected_read(config: &Config, secrets: &Arc<Secrets>, live: &Mutex<Li
         main.acquired,
         main.observed,
     ));
-    let mut online = false;
+    let mut online = Vec::new();
     while let Some(result) = checks.join_next().await {
-        online |= matches!(result, Ok(true));
+        if let Ok(Some(source)) = result {
+            online.push(source);
+        }
     }
     // Discard the whole cycle if a suspend or clock jump interrupted it.
     let limit = Duration::from_secs(6);
     if start.elapsed() > limit || !started.elapsed().is_ok_and(|age| age <= limit) {
-        main = Poll::from(Err("NUT response expired".into()));
-        online = false;
+        return Poll::from(Err("NUT response expired".into()));
     }
-    main.on_backup = online && !main.reading.as_ref().is_ok_and(Sample::mains_restored);
+    // Demotion or a connection edit replaces the observer. Only count
+    // replies from devices that are still selected when this poll closes.
+    if !main.reading.as_ref().is_ok_and(Sample::mains_restored) {
+        let state = live.lock().unwrap();
+        main.on_backup = state
+            .backups
+            .iter()
+            .any(|(_, current)| online.iter().any(|source| Arc::ptr_eq(source, current)));
+    }
     main
 }
 
@@ -1079,12 +1093,12 @@ async fn attempt<F: Future<Output = CommandResult>>(
     request: Request,
     send: impl FnOnce(Urgency) -> F,
 ) -> Option<(Urgency, CommandResult)> {
-    wait_for_feeds(live).await;
-    let (mut level, hooks) = {
-        let state = live.lock().unwrap();
-        (state.dispatch_level(config, request)?, state.hooks.clone())
-    };
-    if hooks.has(Event::BeforeShutdown) {
+    let hooks = after_feeds(live, |state, _| {
+        state.dispatch_level(config, request)?;
+        Some(state.hooks.clone())
+    })
+    .await?;
+    let valid = if hooks.has(Event::BeforeShutdown) {
         if timeout(
             Duration::from_secs(2),
             hooks.run(dir, Event::BeforeShutdown),
@@ -1097,30 +1111,32 @@ async fn attempt<F: Future<Output = CommandResult>>(
         // A slow backup can occupy most of two successive poll cycles.
         // Only the completed poll can renew an ordinary request that was
         // still valid when the hook finished. A cleared trigger revokes it.
-        let valid = live
-            .lock()
+        live.lock()
             .unwrap()
             .dispatch_level(config, request)
-            .is_some();
-        let waited = wait_for_feeds(live).await;
-        let state = live.lock().unwrap();
-        level = if waited && valid && state.still_qualifies(config, request.level) {
+            .is_some()
+    } else {
+        true
+    };
+    let level = after_feeds(live, |state, waited| {
+        let level = if waited && valid && state.still_qualifies(config, request.level) {
             state.qualifying?.level
         } else {
             state.dispatch_level(config, request)?
         };
-    }
-    if level == Urgency::Suspend {
-        let mut state = live.lock().unwrap();
-        if state.current(config).power != Power::OnBattery {
-            return None;
+        if level == Urgency::Suspend {
+            if state.current(config).power != Power::OnBattery {
+                return None;
+            }
+            // A pause during a before hook is not a wake from our own suspend.
+            state.resume = Some(Resume {
+                last_wake: wake_time(),
+                paused_at: None,
+            });
         }
-        // A pause during a before hook is not a wake from our own suspend.
-        state.resume = Some(Resume {
-            last_wake: wake_time(),
-            paused_at: None,
-        });
-    }
+        Some(level)
+    })
+    .await?;
     let command = send(level);
     tokio::pin!(command);
     let result = if level == Urgency::Suspend {
@@ -1259,6 +1275,8 @@ impl Rule {
             state.on_backup = on_backup;
             if on_backup {
                 log::record(dir, "Online backup is blocking power actions");
+            } else if sample.mains_restored() {
+                log::record(dir, "Main UPS reported mains power restored");
             } else {
                 log::record(dir, "Backup protection ended, evaluating the main UPS");
                 // Give a still-missing main a full contact-loss interval.

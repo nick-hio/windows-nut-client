@@ -205,7 +205,7 @@ impl Server {
     fn status(&self, include_variables: bool, since: Option<&str>, source: Option<&str>) -> Status {
         let live = self.live.lock().unwrap();
         let telemetry = live.telemetry(&self.config);
-        let on_backup = live.on_backup && telemetry.is_some_and(|s| !s.mains_restored());
+        let show_backup = telemetry.is_some_and(|s| !s.mains_restored());
         let sample = telemetry.cloned().unwrap_or_default();
         let mut active_backup = None;
         let decision = live.decision(&self.config);
@@ -227,7 +227,7 @@ impl Server {
                 let reading = state.current(&self.config);
                 // A backup may have reported a loss of power while another
                 // device in the next poll cycle is still responding.
-                if on_backup
+                if show_backup
                     && let Some(rank) = n.backup_priority
                     && monitor::backup_available(&reading)
                     && active_backup.is_none_or(|(priority, _)| rank < priority)
