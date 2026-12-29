@@ -132,13 +132,7 @@ impl Thresholds {
         }
     }
 
-    fn update(
-        &mut self,
-        rules: &Shutdown,
-        state: &Sample,
-        elapsed: u64,
-        now: Instant,
-    ) -> Option<Instant> {
+    fn conditions(rules: &Shutdown, state: &Sample, elapsed: u64) -> [Option<bool>; 3] {
         let charge = rules
             .battery_below
             .zip(state.battery_percent)
@@ -148,6 +142,17 @@ impl Thresholds {
             .zip(state.runtime_seconds)
             .map(|(n, v)| v <= n as f64);
         let duration = rules.on_battery_seconds.map(|s| elapsed >= s);
+        [charge, runtime, duration]
+    }
+
+    fn update(
+        &mut self,
+        rules: &Shutdown,
+        state: &Sample,
+        elapsed: u64,
+        now: Instant,
+    ) -> Option<Instant> {
+        let [charge, runtime, duration] = Self::conditions(rules, state, elapsed);
         // A metric owns its history. Never write the shared start back into
         // another metric, even if both qualify on the same poll.
         let mut earliest: Option<Instant> = None;
@@ -194,6 +199,8 @@ pub struct Control {
     id: u64,
     #[serde(skip)]
     start: Instant,
+    #[serde(skip)]
+    on_battery_since: Instant,
     extended: bool,
     #[serde(skip)]
     shortcut: Shortcut,
@@ -207,7 +214,7 @@ pub enum Choice {
 }
 
 impl Control {
-    fn new(start: Instant) -> Self {
+    fn new(start: Instant, on_battery_since: Instant) -> Self {
         // A stale browser tab may outlive the monitor. Use a fresh ID across
         // restarts and keep it within JavaScript's 53-bit integer range.
         // Zero disables interactive controls without stopping monitoring.
@@ -215,6 +222,7 @@ impl Control {
         Self {
             id,
             start,
+            on_battery_since,
             extended: false,
             shortcut: Shortcut::None,
         }
@@ -335,7 +343,9 @@ impl Rule {
         let Some(start) = pending else {
             return Decision::action(self.thresholds.waiting_action());
         };
-        let control = self.control.get_or_insert_with(|| Control::new(start));
+        let control = self
+            .control
+            .get_or_insert_with(|| Control::new(start, self.since.unwrap_or(now)));
         // A returning metric may change the earliest timer without
         // interrupting the current, continuously qualifying countdown.
         control.start = start;
@@ -624,12 +634,12 @@ impl Live {
 
     // A confirmed emergency can span a hook and two consecutive feed
     // timeouts. Allow one extra NUT timeout only for an in-flight emergency
-    // across a missing main reading. Use the original poll, since removing
-    // a backup cannot reclaim time already spent waiting for it.
+    // across a missing main reading. Keep the allowance for checks that
+    // overlap the request even if that backup is subsequently removed.
     fn request_fresh(&self, config: &Config, r: Request, power: Power) -> bool {
         let extra = if r.level > Urgency::Normal
             && power == Power::Unknown
-            && !self.on_backup
+            && (!self.on_backup || self.feeds_changed)
             && r.checked_backups
         {
             5
@@ -798,6 +808,21 @@ impl Live {
             }
             if !fresh {
                 return Decision::default();
+            }
+        }
+        // An OB reply can drop a metric without changing the power flag.
+        // Check all ordinary triggers at the reading time before allowing
+        // any changes to the previous countdown.
+        if reading.power == Power::OnBattery
+            && matches!(self.decision.action, Action::Pending | Action::DryRun)
+            && let (Some(control), Some(pending)) = (self.control, self.pending(config))
+        {
+            let elapsed = pending
+                .observed
+                .duration_since(control.on_battery_since)
+                .as_secs();
+            if !Thresholds::conditions(&config.shutdown, reading, elapsed).contains(&Some(true)) {
+                return Decision::action(Action::AwaitingMetric);
             }
         }
         // An old dashboard tab can submit Run now while another feed is
@@ -1327,10 +1352,10 @@ impl Rule {
         // protection until the replacement has been polled.
         // Main emergencies still enter the gated command path so that a
         // missing reading on the next poll cannot erase them.
-        let rechecking = state.feeds_changed
-            && !on_backup
-            && matches!(sample.power, Power::Unknown | Power::OnBattery);
-        if !rechecking && state.on_backup != on_backup {
+        let waiting_for_feeds = state.feeds_changed && !on_backup && !sample.mains_restored();
+        let rechecking =
+            waiting_for_feeds && matches!(sample.power, Power::Unknown | Power::OnBattery);
+        if !waiting_for_feeds && state.on_backup != on_backup {
             state.on_backup = on_backup;
             if on_backup {
                 log::record(dir, "Online backup is blocking power actions");
@@ -1409,6 +1434,16 @@ impl Rule {
             && request.level != Urgency::Suspend
             && decision.action == Action::Shutdown;
         let running = in_flight.is_some() && !preempt;
+        // A backup can be added after the emergency poll started. Its
+        // checks cost the same time as checks on an existing backup.
+        if checked_backups && running {
+            for prior in [&mut state.qualifying, &mut self.queued]
+                .into_iter()
+                .flatten()
+            {
+                prior.checked_backups = true;
+            }
+        }
         // Missing telemetry revokes ordinary authorization during a hook
         // or reason retry. Only a fresh emergency survives a failed poll.
         let keep_emergency = running
@@ -1450,6 +1485,11 @@ impl Rule {
                 PowerAction::Hibernate => Action::Hibernate,
                 PowerAction::Shutdown => Action::Shutdown,
             };
+        }
+        // Keep the emergency queued behind the dispatch gate. Only the
+        // replacement poll can confirm that backup protection ended.
+        if waiting_for_feeds && state.on_backup && (launch || decision.action == Action::DryRun) {
+            decision = Decision::action(Action::AwaitingMetric);
         }
         if state.sample.power != sample.power
             || state.error != error

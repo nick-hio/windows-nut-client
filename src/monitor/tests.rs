@@ -3783,3 +3783,128 @@ async fn editing_a_slow_feed_keeps_the_active_countdown_and_its_deadline() {
         sleep(Duration::from_secs(1)).await;
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn activating_the_first_backup_during_fsd_allows_two_feed_timeouts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    let live = Mutex::new(Live::default());
+    let mut rule = Rule::default();
+    let fsd = Poll::from(sample(Power::ForcedShutdown));
+    {
+        let mut state = live.lock().unwrap();
+        state.set_backups(&[]);
+        state.backups = Arc::new([(config.nut.clone(), Arc::default())]);
+    }
+    let request = rule
+        .observe_poll(&config, dir.path(), &live, fsd, None)
+        .unwrap();
+    for _ in 0..2 {
+        let poll = Poll::from(Err("lost main".into()));
+        {
+            let mut state = live.lock().unwrap();
+            state.feeds_changed = false;
+            state.stage(&poll);
+        }
+        sleep(READ_TIMEOUT).await;
+        rule.observe_poll(&config, dir.path(), &live, poll, Some(request.level));
+        assert_eq!(
+            live.lock().unwrap().dispatch_level(&config, request),
+            Some(Urgency::ForcedShutdown)
+        );
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn staged_battery_metrics_must_still_qualify_for_countdown_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.battery_below = Some(25);
+    config.shutdown.runtime_below_seconds = Some(60);
+    config.shutdown.delay_seconds = 60;
+    let live = Mutex::new(Live::default());
+    let battery = |charge, runtime| {
+        Poll::from(Ok(Sample {
+            power: Power::OnBattery,
+            battery_percent: charge,
+            runtime_seconds: runtime,
+            ..Default::default()
+        }))
+    };
+    Rule::default().observe_poll(&config, dir.path(), &live, battery(Some(20.), None), None);
+    let mut state = live.into_inner().unwrap();
+    let id = state.controls(&config).unwrap().id;
+    for charge in [None, Some(80.)] {
+        state.stage(&battery(charge, None));
+        assert!(state.controls(&config).is_none());
+        assert!(!state.choose(&config, id, Choice::Extend));
+        assert!(!state.choose(&config, id, Choice::Now));
+    }
+    state.stage(&battery(None, Some(40.)));
+    assert_eq!(state.controls(&config).unwrap().id, id);
+    config.shutdown.on_battery_seconds = Some(3);
+    sleep(Duration::from_secs(3)).await;
+    state.stage(&battery(None, None));
+    assert_eq!(state.controls(&config).unwrap().id, id);
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacing_an_online_feed_does_not_announce_an_unconfirmed_emergency() {
+    use crate::tray::Tray;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.poll_seconds = 1;
+    for power in [Power::LowBattery, Power::ForcedShutdown] {
+        for recovered in [false, true] {
+            let live = Mutex::new(Live::default());
+            let mut rule = Rule::default();
+            let emergency = || Poll::from(sample(power));
+            let mut observe =
+                |poll, running| rule.observe_poll(&config, dir.path(), &live, poll, running);
+            assert!(
+                observe(
+                    Poll {
+                        on_backup: true,
+                        ..emergency()
+                    },
+                    None
+                )
+                .is_none()
+            );
+            let before = Tray::from_live(&live.lock().unwrap(), None);
+            let old = emergency();
+            let mut nut = config.nut.clone();
+            nut.ups = "replacement".into();
+            nut.backup_priority = Some(1);
+            live.lock().unwrap().set_backups(&[Observer {
+                nut,
+                interval: 1,
+                live: Arc::default(),
+                task: None,
+            }]);
+            let request = observe(old, None).unwrap();
+            {
+                let mut state = live.lock().unwrap();
+                assert!(state.checking_feeds());
+                let interim = Tray::from_live(&state, Some(before));
+                assert!(interim.alert(Some(before)).is_none());
+                assert_eq!(state.decision(&config).action, Action::AwaitingMetric);
+                state.feeds_changed = false;
+            }
+            let replacement = Poll {
+                on_backup: recovered,
+                ..Poll::from(Err("lost main".into()))
+            };
+            sleep(READ_TIMEOUT).await;
+            observe(replacement, (!recovered).then_some(request.level));
+            let state = live.lock().unwrap();
+            assert!(!state.checking_feeds());
+            assert_eq!(state.on_backup, recovered);
+            assert_eq!(state.dispatch_level(&config, request).is_some(), !recovered);
+        }
+    }
+}

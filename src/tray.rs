@@ -33,6 +33,9 @@ impl Tray {
     }
 
     pub fn from_live(live: &crate::monitor::Live, previous: Option<Self>) -> Self {
+        if live.on_backup && live.checking_feeds() && live.tray_action() == Action::AwaitingMetric {
+            return Self::during_poll(&live.sample, previous);
+        }
         let mut tray = Self::new(&live.sample, live.tray_action(), previous);
         tray.on_backup = live.on_backup;
         // Show the missing reading immediately, but preserve alert history
