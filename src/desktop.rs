@@ -274,10 +274,17 @@ fn install(window: HWND) -> anyhow::Result<()> {
             "Legacy password file found. Check folder permissions and restart WNC. For conflicting passwords use --reset-password."
         );
         let hash = crate::config::installation_hash(&server.path, &server.raw)?;
-        ensure!(
-            crate::updates::safe_to_install(&server.live.lock().unwrap(), &server.config),
-            "Wait for a fresh online UPS reading and no pending power action."
-        );
+        {
+            let live = server.live.lock().unwrap();
+            ensure!(
+                !live.checking_feeds(),
+                "Checking backup power. Try again after this poll finishes."
+            );
+            ensure!(
+                crate::updates::safe_to_install(&live, &server.config),
+                "Wait for a fresh online UPS reading and no pending power action."
+            );
+        }
         // Manual and scheduled updates use the same reservation. Release
         // it on cancelled elevation or when the installer exits early.
         server.updates.busy = true;

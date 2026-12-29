@@ -1496,3 +1496,18 @@ test("inserting a backup into an occupied slot preserves the existing order", as
     });
   }
 });
+
+test("a backup with utility power but no output does not appear online", async () => {
+  const app = dashboard();
+  const backup = {host:"office", port:3493, ups:"rack", backup_priority:1};
+  const status = flags => ({...dry, additional:[{...backup, state:{
+    power:"online", status:flags, sampled_at:1000,
+  }}]});
+  await app.login(status("OL OFF"));
+  const label = app.ui.monitorList.children[0].children[1];
+  assert.equal(label.textContent, "Output off");
+  assert.doesNotMatch(label.className, /online/);
+  app.replies.push(status("OL CHRG"));
+  await app.poll();
+  assert.equal(label.textContent, "Online");
+});

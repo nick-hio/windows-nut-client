@@ -277,6 +277,16 @@ class SimulationTest(unittest.TestCase):
             nut.change(["low"])
             wait_for(lambda s: s["action"] == "sent")
             self.assertTrue(requests.exists())
+            # An online backup cannot recall an accepted command. Editing
+            # membership must not dispatch it a second time either.
+            nut.change(["rack", "online"])
+            wait_for(lambda s: s["action"] == "sent" and s["active_backup"])
+            doc = api(port, "config", token)
+            del doc["config"]["additional"][0]["backup_priority"]
+            api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            wait_for(lambda s: s["action"] == "sent" and not s["active_backup"]
+                     and s["additional"][0]["state"]["power"] == "online")
+            self.assertEqual(len(requests.read_text().splitlines()), 1)
 
     def test_reordering_backups_preserves_a_confirmed_outage(self):
         with simulation(record=True) as (nut, directory, port, _):
@@ -289,19 +299,20 @@ class SimulationTest(unittest.TestCase):
             nut.change(["rack", "online"])
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
 
-            def wait_for(power, action):
+            def wait_for(power, action, active=None):
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline:
                     status = api(port, "status", token)
-                    if status["state"]["power"] == power and status["action"] == action:
-                        return status
+                    if (status["state"]["power"] == power and status["action"] == action
+                            and (active is None or (status["active_backup"] or {}).get("ups") == active)):
+                        return
                     time.sleep(0.1)
-                self.fail(f"Expected {power}/{action}")
+                self.fail(f"Expected {power}/{action}, backup {active}")
 
             nut.change(["battery"])
-            self.assertEqual(wait_for("on_battery", "idle")["active_backup"]["ups"], "rack")
+            wait_for("on_battery", "idle", "rack")
             nut.change(["disconnected"])
-            self.assertEqual(wait_for("unknown", "idle")["active_backup"]["ups"], "rack")
+            wait_for("unknown", "idle", "rack")
             doc["config"]["additional"].reverse()
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
             self.assertEqual(doc["status"]["active_backup"]["ups"], "rack")
@@ -310,8 +321,13 @@ class SimulationTest(unittest.TestCase):
             network.update(backup_priority=1)
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
             self.assertEqual(doc["status"]["active_backup"]["ups"], "network")
-            nut.change(["network", "battery"])
-            nut.change(["rack", "battery"])
+            # Removing or editing backups must not forget the outage even
+            # if the main never answers another poll.
+            del doc["config"]["additional"][2]["backup_priority"]
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            wait_for("unknown", "idle", "network")
+            del doc["config"]["additional"][1]["backup_priority"]
+            api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
             wait_for("unknown", "pending")
             self.assertFalse((directory / "requests.txt").exists())
 
@@ -362,10 +378,13 @@ class SimulationTest(unittest.TestCase):
     def test_slow_backup_does_not_starve_a_valid_shutdown(self):
         self.check_during_hook(["disconnected"], "unknown", "sent")
 
-    def test_repeated_backup_timeouts_allow_a_confirmed_ordinary_shutdown(self):
-        self.check_during_hook(["countdown"], "on_battery", "sent", repeated_timeouts=True)
+    def test_forced_shutdown_survives_hook_and_two_backup_timeouts(self):
+        self.check_during_hook(["disconnected"], "unknown", "sent", repeated_timeouts=True, initial="fsd")
 
-    def check_during_hook(self, change, expected, action="idle", repeated_timeouts=False):
+    def test_repeated_backup_timeouts_allow_a_confirmed_ordinary_shutdown(self):
+        self.check_during_hook(["countdown"], "on_battery", "sent", repeated_timeouts=True, initial="countdown")
+
+    def check_during_hook(self, change, expected, action="idle", repeated_timeouts=False, initial="low"):
         from simulate import NutHandler
         original = NutHandler.query
         with simulation(record=True) as (nut, directory, port, process):
@@ -395,7 +414,7 @@ class SimulationTest(unittest.TestCase):
 
             with patch.object(NutHandler, "query", delayed):
                 api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
-                nut.change(["countdown" if repeated_timeouts else "low"])
+                nut.change([initial])
                 deadline = time.monotonic() + (25 if repeated_timeouts else 12)
                 while not marker.exists():
                     if time.monotonic() >= deadline:
@@ -404,7 +423,7 @@ class SimulationTest(unittest.TestCase):
                 nut.change(change)
                 while True:
                     status = api(port, "status", token)
-                    if repeated_timeouts:
+                    if initial == "countdown":
                         self.assertEqual(status["state"]["power"], "on_battery")
                         self.assertEqual(api(port, "power")["power"], "on_battery")
                     if status["state"]["power"] == expected and status["action"] == action:

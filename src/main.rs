@@ -134,17 +134,15 @@ impl Server {
     ) -> (Arc<Mutex<Live>>, JoinHandle<()>) {
         let mut state = Live::with_history(history);
         state.hooks = hooks.clone();
+        if config.backups().next().is_some() {
+            state.set_backups(observers);
+        }
         let live = Arc::new(Mutex::new(state));
         let worker = tokio::spawn(monitor::run(
             config.clone(),
             secrets.clone(),
             path.parent().unwrap().to_owned(),
             live.clone(),
-            observers
-                .iter()
-                .filter(|o| o.nut.backup_priority.is_some())
-                .map(|o| (o.nut.clone(), o.live.clone()))
-                .collect(),
         ));
         (live, worker)
     }
@@ -658,11 +656,12 @@ async fn apply_edit(app: Shared, headers: HeaderMap, mut edit: Edit) -> Reply {
     if let Some(archive) = &mut server.archive {
         archive.configure(&config);
     }
-    // Monitor-only and preference edits must not interrupt a shutdown countdown.
+    // Backup edits require fresh readings, but the main UPS still owns
+    // the outage, command history, countdowns and NUT registration.
+    let backups_changed = !config.same_backups(&server.config);
     let restart = if config.nut == server.config.nut
         && config.poll_seconds == server.config.poll_seconds
         && config.shutdown == server.config.shutdown
-        && config.same_backups(&server.config)
     {
         None
     } else {
@@ -699,6 +698,8 @@ async fn apply_edit(app: Shared, headers: HeaderMap, mut edit: Edit) -> Reply {
             &server.hooks,
             &server.observers,
         );
+    } else if backups_changed {
+        server.live.lock().unwrap().set_backups(&server.observers);
     }
     // Return the actual decision, including any preserved pending countdown.
     let mut saved = server.document();

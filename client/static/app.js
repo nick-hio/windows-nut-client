@@ -150,9 +150,11 @@ function endpoint(nut) {
 function showPower(element, nut) {
   const power = nut.state.power;
   const lost = power === "unknown" && nut.nut_error;
-  const style = "powerState " + (lost ? "lost" : power);
+  // OL describes input power. An OFF output cannot power this machine.
+  const off = nut.backup_priority && power !== "forced_shutdown" && nut.state.status?.split(/\s+/).includes("OFF");
+  const style = "powerState " + (lost ? "lost" : off ? "output_off" : power);
   if (element.className !== style) element.className = style;
-  const text = lost ? "Lost contact" : labels[power];
+  const text = lost ? "Lost contact" : off ? "Output off" : labels[power];
   if (element.textContent !== text) element.textContent = text;
 }
 

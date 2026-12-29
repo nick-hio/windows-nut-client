@@ -531,6 +531,8 @@ async fn suspend_pc(action: PowerAction, _dir: &Path) -> CommandResult {
 pub struct Live {
     pub hooks: Hooks,
     pub on_backup: bool,
+    backups: Arc<[Backup]>,
+    feeds_changed: bool,
     checking_feeds: Option<Arc<tokio::sync::Notify>>,
     pending_sample: Option<(Sample, SystemTime, Instant)>,
     completed: Option<(SystemTime, Instant)>,
@@ -552,7 +554,11 @@ pub struct Live {
 }
 
 fn fresh(at: SystemTime, observed: Instant, config: &Config) -> bool {
-    let limit = Duration::from_secs(config.poll_seconds + 8);
+    within_limit(at, observed, config.poll_seconds + 8)
+}
+
+fn within_limit(at: SystemTime, observed: Instant, seconds: u64) -> bool {
+    let limit = Duration::from_secs(seconds);
     // Wall time catches sleep on clocks that pause during suspend. Monotonic
     // time prevents a clock correction from extending a sample's lifetime.
     observed.elapsed() <= limit && at.elapsed().is_ok_and(|age| age <= limit)
@@ -591,15 +597,44 @@ impl Live {
             .map_or_else(|| self.fresh(config), |(wall, at)| fresh(wall, at, config))
     }
 
+    pub fn set_backups(&mut self, observers: &[Observer]) {
+        self.backups = observers
+            .iter()
+            .filter(|o| o.nut.backup_priority.is_some())
+            .map(|o| (o.nut.clone(), o.live.clone()))
+            .collect();
+        // If a previous poll is running, keep the dispatch gate closed
+        // across its completion until the new feeds have also been read.
+        self.feeds_changed = true;
+        self.checking_feeds.get_or_insert_default();
+        self.wake.notify_one();
+    }
+
     pub fn checking_feeds(&self) -> bool {
         self.checking_feeds.is_some()
+    }
+
+    // A confirmed emergency can span a hook and two consecutive feed
+    // timeouts. Allow one extra NUT timeout only for an in-flight emergency
+    // across a missing main reading. Never extend telemetry or timers.
+    fn request_fresh(&self, config: &Config, r: Request, power: Power) -> bool {
+        let extra = if r.level > Urgency::Normal
+            && power == Power::Unknown
+            && !self.on_backup
+            && !self.backups.is_empty()
+        {
+            5
+        } else {
+            0
+        };
+        within_limit(r.acquired, r.observed, config.poll_seconds + 8 + extra)
     }
 
     fn still_qualifies(&self, config: &Config, level: Urgency) -> bool {
         self.fresh(config)
             && self.qualifying.is_some_and(|latest| {
                 (latest.level == Urgency::Suspend) == (level == Urgency::Suspend)
-                    && fresh(latest.acquired, latest.observed, config)
+                    && self.request_fresh(config, latest, self.sample.power)
             })
     }
 
@@ -873,20 +908,22 @@ pub(crate) async fn wait_for_feeds(live: &Mutex<Live>) -> bool {
 // Never rely on the previous cycle: even the first urgent reading after
 // startup must be checked against all selected feeds. Read them in parallel
 // so a dead server costs at most one NUT timeout, independent of device count.
-async fn protected_read(
-    config: &Config,
-    secrets: &Arc<Secrets>,
-    live: &Mutex<Live>,
-    backups: &[Backup],
-) -> Poll {
+async fn protected_read(config: &Config, secrets: &Arc<Secrets>, live: &Mutex<Live>) -> Poll {
+    let backups = {
+        let mut state = live.lock().unwrap();
+        state.feeds_changed = false;
+        if !state.backups.is_empty() {
+            state.checking_feeds.get_or_insert_default();
+        }
+        state.backups.clone()
+    };
     if backups.is_empty() {
         return read(&config.nut, secrets).await.into();
     }
-    live.lock().unwrap().checking_feeds = Some(Arc::default());
     let started = SystemTime::now();
     let start = Instant::now();
     let mut checks = tokio::task::JoinSet::new();
-    for (nut, state) in backups {
+    for (nut, state) in backups.iter() {
         let (nut, state, secrets, interval) = (
             nut.clone(),
             state.clone(),
@@ -919,18 +956,12 @@ async fn protected_read(
     main
 }
 
-pub async fn run(
-    config: Arc<Config>,
-    secrets: Arc<Secrets>,
-    dir: PathBuf,
-    live: Arc<Mutex<Live>>,
-    backups: Vec<Backup>,
-) {
+pub async fn run(config: Arc<Config>, secrets: Arc<Secrets>, dir: PathBuf, live: Arc<Mutex<Live>>) {
     let monitor = drive(
         &config,
         &dir,
         &live,
-        || protected_read(&config, &secrets, &live, &backups),
+        || protected_read(&config, &secrets, &live),
         |level| execute(&config, &dir, &live, level),
     );
     if config.nut.secondary && !config.shutdown.dry_run {
@@ -1102,7 +1133,8 @@ async fn attempt<F: Future<Output = CommandResult>>(
         }
     } else {
         // A fallback without a reason may wait for a full feed check.
-        let budget = if config.shutdown.reason.is_some() && config.backups().next().is_some() {
+        let budget = if config.shutdown.reason.is_some() && !live.lock().unwrap().backups.is_empty()
+        {
             COMMAND_TIMEOUT + Duration::from_secs(5)
         } else {
             COMMAND_TIMEOUT
@@ -1176,7 +1208,9 @@ impl Rule {
         let mut state = live.lock().unwrap();
         // Keep the handoff veto until this lock also covers the new
         // decision and history entry. The command shares this poll task.
-        if let Some(done) = state.checking_feeds.take() {
+        if !state.feeds_changed
+            && let Some(done) = state.checking_feeds.take()
+        {
             done.notify_waiters();
         }
         state.pending_sample = None;
@@ -1252,7 +1286,11 @@ impl Rule {
             self.last_battery = outage.then_some(now);
             self.shutdown_sent = self.shutdown_sent.filter(|(_, until)| *until > completed);
             self.suspend_until = self.suspend_until.filter(|until| *until > completed);
-            Decision::default()
+            if self.shutdown_sent.is_some() {
+                Decision::action(Action::Sent)
+            } else {
+                Decision::default()
+            }
         } else {
             let paused_at = state.resume.as_ref().and_then(|watch| watch.paused_at);
             self.evaluate_sample(&config.shutdown, &sample, evaluated, paused_at)
@@ -1286,7 +1324,7 @@ impl Rule {
             && !on_backup
             && sample.power == Power::Unknown
             && state.qualifying.is_some_and(|r| {
-                r.level > Urgency::Normal && fresh(r.acquired, r.observed, config)
+                r.level > Urgency::Normal && state.request_fresh(config, r, sample.power)
             });
         if !keep_emergency {
             state.qualifying = (decision.action == Action::Shutdown).then_some(request);
@@ -1430,10 +1468,9 @@ impl Rule {
                 Action::LocalError
             }
         });
-        let next = self
-            .queued
-            .take()
-            .filter(|r| escalate && r.level > level && fresh(r.acquired, r.observed, config));
+        let next = self.queued.take().filter(|r| {
+            escalate && r.level > level && state.request_fresh(config, *r, state.sample.power)
+        });
         if next.is_some() {
             state.decision = Decision::action(Action::Shutdown);
             log::record(dir, "Retrying shutdown after UPS escalation");

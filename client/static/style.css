@@ -1786,7 +1786,7 @@ summary:hover { color: var(--accent); }
   background: currentColor;
 }
 .powerState.online { font-size: inherit; color: var(--success); }
-.powerState.lost, .powerState.forced_shutdown, .powerState.low_battery { color: #ad3448; }
+.powerState.lost, .powerState.output_off, .powerState.forced_shutdown, .powerState.low_battery { color: #ad3448; }
 #monitorList { max-height: 420px; overflow: auto; }
 #monitorList button:focus-visible { outline-offset: -2px; }
 #monitorList > div {

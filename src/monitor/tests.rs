@@ -3362,6 +3362,9 @@ async fn backup_recovery_preserves_accepted_commands_and_retry_backoff() {
                     .is_none()
             );
             assert_eq!(*released.borrow(), accepted);
+            if accepted {
+                assert_eq!(live.lock().unwrap().decision(&config).action, Action::Sent);
+            }
         }
         sleep(Duration::from_secs(if accepted { 121 } else { 31 })).await;
         let poll = Poll::from(sample(Power::ForcedShutdown));
@@ -3442,4 +3445,42 @@ async fn completed_poll_releases_both_command_and_update_waiters() {
         &live.lock().unwrap(),
         &config
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_an_in_flight_emergency_can_outlast_a_second_feed_timeout() {
+    let mut config = example();
+    config.poll_seconds = 1;
+    let mut live = Live::default();
+    let request = Request {
+        level: Urgency::ForcedShutdown,
+        acquired: SystemTime::now(),
+        observed: Instant::now(),
+    };
+    sleep(Duration::from_secs(11)).await;
+    assert!(!live.request_fresh(&config, request, Power::Unknown));
+    live.backups = Arc::new([(config.nut.clone(), Arc::default())]);
+    assert!(live.request_fresh(&config, request, Power::Unknown));
+    assert!(!live.request_fresh(&config, request, Power::ForcedShutdown));
+    assert!(!live.request_fresh(
+        &config,
+        Request {
+            level: Urgency::Normal,
+            ..request
+        },
+        Power::Unknown
+    ));
+    assert!(!live.request_fresh(
+        &config,
+        Request {
+            acquired: SystemTime::now() - Duration::from_secs(20),
+            ..request
+        },
+        Power::Unknown
+    ));
+    live.on_backup = true;
+    assert!(!live.request_fresh(&config, request, Power::Unknown));
+    live.on_backup = false;
+    sleep(Duration::from_secs(4)).await;
+    assert!(!live.request_fresh(&config, request, Power::Unknown));
 }
