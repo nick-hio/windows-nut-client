@@ -33,6 +33,14 @@ class SimulationTest(unittest.TestCase):
 
             with self.assertRaisesRegex(RuntimeError, "403"):
                 api(port, "hooks", token, {"code": "invalid"})
+            first = unlock()
+            second = unlock()
+            with self.assertRaisesRegex(RuntimeError, "403"):
+                api(port, "hooks", token, {"code": first})
+            key = directory / "config.yaml.hooks-key"
+            key.write_text("1 " + key.read_text().split()[1])
+            with self.assertRaisesRegex(RuntimeError, "403"):
+                api(port, "hooks", token, {"code": second})
             code = unlock()
             with self.assertRaises(PermissionError):
                 api(port, "hooks", body={"code": code})
@@ -80,8 +88,12 @@ class SimulationTest(unittest.TestCase):
             api(port, "hooks", token, dict(code=code, revision=saved["revision"], save=True, yaml=raw))
             self.assertEqual(path.read_text(), raw)
             oversized = "#" * 65536 + "\n[]\n"
-            path.write_text(oversized)
             code = unlock()
+            path.write_text("- event: online\n  program: relative.exe\n")
+            invalid = api(port, "hooks", token, {"code": code})
+            self.assertIn("absolute", invalid["problem"])
+            self.assertEqual(path.read_text(), invalid["yaml"])
+            path.write_text(oversized)
             doc = api(port, "hooks", token, {"code": code})
             self.assertEqual(doc["yaml"], oversized)
             self.assertIsNone(doc["entries"])

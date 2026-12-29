@@ -295,9 +295,9 @@ pub async fn edit(
     }
     let entries = match parse(&raw) {
         Ok(entries) => entries,
-        Err(_) if !editing => {
+        Err(err) if !editing => {
             return Ok(axum::Json(serde_json::json!({
-                "revision":revision, "yaml":raw, "entries":null
+                "revision":revision, "yaml":raw, "entries":null, "problem":err.to_string()
             })));
         }
         Err(err) => return Err(invalid(err)),
@@ -312,7 +312,16 @@ pub async fn edit(
                 "Cannot use the hook code file. Check folder permissions and retry.".to_owned(),
             )
         };
-        let _lock = lock_permit(&permit).map_err(|_| permissions())?;
+        let _lock = lock_permit(&permit).map_err(|err| {
+            if matches!(err.downcast_ref(), Some(std::fs::TryLockError::WouldBlock)) {
+                (
+                    StatusCode::CONFLICT,
+                    "Hook code file is busy. Retry in a moment.".to_owned(),
+                )
+            } else {
+                permissions()
+            }
+        })?;
         if !crate::auth::valid_code(&permit, &edit.code) {
             return Err((
                 StatusCode::FORBIDDEN,
