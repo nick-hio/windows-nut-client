@@ -1187,3 +1187,25 @@ test("reopening a dismissed hook editor always starts a new read", async () => {
     ui.hooks.close();
   }
 });
+
+test("hook argument fields preserve literal paths, spaces and empty arguments", async () => {
+  const app = dashboard();
+  await app.login();
+  const {ui, replies, writes} = app;
+  replies.push(config);
+  await ui.settings.onclick();
+  ui.openHooks.onclick();
+  ui.hookCode.value = "local";
+  const doc = {revision:"r1", yaml:"[]", entries:[]};
+  replies.push(doc, doc);
+  await ui.hooksForm.onsubmit(submit);
+  const args = [String.raw`C:\temp\new\backup.log`, "two words", "", "a\r\nb"];
+  ui.hookList.append({
+    elements: {event:{value:"online"}, delay:{valueAsNumber:0}, program:{value:"/bin/tool"}},
+    querySelectorAll: () => args.map((arg, i) => ({
+      value:arg.replaceAll("\r\n", "\n"), defaultValue:i === 3 ? arg : "",
+    })),
+  });
+  await ui.hooksForm.onsubmit(submit);
+  assert.deepEqual(writes.at(-1).entries[0].args, args);
+});

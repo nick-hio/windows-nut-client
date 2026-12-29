@@ -842,11 +842,20 @@
         <label>Program
           <input name="program" required spellcheck="false" placeholder="C:\Tools\notify.exe" />
         </label>
-        <label>Arguments (JSON array)
-          <input name="args" spellcheck="false" placeholder='["--message", "Power lost"]' />
-        </label>
-        <button type="button" class="pointer removeHook">Remove hook</button>
+        <div class="hookArgs"></div>
+        <div class="row">
+          <button type="button" class="pointer addArg">Add argument</button>
+          <button type="button" class="pointer removeHook">Remove hook</button>
+        </div>
       </fieldset>
+    </template>
+    <template id="hookArgument">
+      <div>
+        <textarea rows="1" aria-label="Argument" placeholder="Argument" spellcheck="false"></textarea>
+        <button type="button" class="pointer close" aria-label="Remove argument">
+          <svg aria-hidden="true"><use href="/icons.svg#x" /></svg>
+        </button>
+      </div>
     </template>
     <div id="help" popover="manual" role="tooltip"></div>
   </body>

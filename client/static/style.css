@@ -2088,5 +2088,9 @@ summary:hover { color: var(--accent); }
 #hooks .row { flex-wrap: wrap; }
 #hookList .row label:first-child { flex: 2 1 210px; }
 #hookList .row label:last-child { flex: 1 1 140px; }
-#hookList .removeHook { color: #a42c42; justify-self: start; }
+#hookList .removeHook { color: #a42c42; margin-left: auto; }
+.hookArgs:empty { display: none; }
+.hookArgs > div { display: flex; align-items: center; gap: 8px; }
+.hookArgs > div + div { margin-top: 8px; }
+.hookArgs textarea { margin: 0; flex: 1; min-width: 0; height: auto; min-height: 42px; resize: vertical; font: inherit; }
 #hookYaml { margin-top: 14px; width: 100%; height: 45dvh; }

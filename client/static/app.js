@@ -1329,10 +1329,22 @@ function hookCount() {
 }
 function addHook(entry) {
   const row = $("hookTemplate").content.firstElementChild.cloneNode(true);
-  const { event, program, args, delay } = row.elements;
+  const { event, program, delay } = row.elements;
   event.value = entry.event;
   program.value = entry.program;
-  args.value = JSON.stringify(entry.args);
+  const args = row.querySelector(".hookArgs");
+  function addArgument(value) {
+    const item = $("hookArgument").content.firstElementChild.cloneNode(true);
+    const field = item.querySelector("textarea");
+    field.value = value;
+    // Textareas normalize CRLF. Keep the literal argv value on unrelated edits.
+    field.defaultValue = value;
+    item.querySelector("button").onclick = () => item.remove();
+    args.append(item);
+    return field;
+  }
+  entry.args.forEach(addArgument);
+  row.querySelector(".addArg").onclick = () => addArgument("").focus();
   delay.value = entry.after_seconds;
   event.onchange = () => {
     delay.readOnly = event.value === "before_shutdown";
@@ -1354,15 +1366,13 @@ $("addHook").onclick = () => {
 const hookKeys = ["event", "program", "args", "after_seconds"];
 function hookDraft() {
   if (!$("hookYaml").hidden) return { yaml: $("hookYaml").value };
-  const entries = Array.from($("hookList").children, (row, i) => {
-    const { event, program, args, delay } = row.elements;
-    let values;
-    try { values = JSON.parse(args.value || "[]"); } catch {}
-    if (!Array.isArray(values) || values.some(value => typeof value !== "string")) {
-      args.focus();
-      throw Error("Use a JSON array of strings for hook " + (i + 1) + " arguments.");
-    }
-    return { event:event.value, program:program.value, args:values, after_seconds:delay.valueAsNumber };
+  const entries = Array.from($("hookList").children, row => {
+    const { event, program, delay } = row.elements;
+    const args = Array.from(row.querySelectorAll(".hookArgs textarea"), field => {
+      const original = field.defaultValue;
+      return field.value === original.replace(/\r\n?/g, "\n") ? original : field.value;
+    });
+    return { event:event.value, program:program.value, args, after_seconds:delay.valueAsNumber };
   });
   // Preserve comments and formatting when no registration changed.
   return JSON.stringify(entries, hookKeys) === JSON.stringify(hookDoc.entries, hookKeys) ? { yaml:hookDoc.yaml } : { entries };
@@ -1400,7 +1410,9 @@ async function updateHooks(toggle) {
       closeHooks();
       $("notice").textContent = "Hooks saved";
     } else {
-      showHooks(doc, !doc.entries || (toggle && $("hookYaml").hidden));
+      const large = doc.entries?.reduce((count, hook) => count + hook.args.length, 0) > 512;
+      showHooks(doc, !doc.entries || large || (toggle && $("hookYaml").hidden));
+      if (large) problem.textContent = "Edit lists with more than 512 arguments in YAML.";
       if (!doc.entries) problem.textContent = doc.problem || "Correct the invalid hooks.yaml before saving.";
     }
   } catch (error) {
