@@ -116,7 +116,7 @@ If the server or switch may shut down before the PC, consider `contact_loss_seco
 
 ## Power event commands
 
-Open **Configuration → Power hooks** on the monitor machine using the loopback dashboard. In the installation directory, run `.\wnc.exe --edit-hooks`. Use the monitor’s `--config` path if set. Run as administrator for the service. Paste the code within ten minutes. It authorizes access to hook commands until you save or the code expires. A new code replaces the previous one. If `WNC_HOST` only listens on a LAN address, edit the file directly.
+Open **Configuration → Power hooks** on the monitor machine using the loopback dashboard. In the installation directory, run `.\wnc.exe --edit-hooks`. Use the monitor’s `--config` path if set. Run as administrator for the service. Check the latest dashboard port in `monitor.log` before pasting the code. The code lasts ten minutes. It authorizes access to hook commands until you save or the code expires. A new code replaces the previous one. If `WNC_HOST` only listens on a LAN address, edit the file directly.
 
 Choose **Add hook** to set the event, full program path, arguments and delay. Choose **Add argument** for each argument. Paste paths directly, including spaces and backslashes. An empty field passes an empty string. **Edit hooks.yaml** opens the current draft. Form edits replace YAML comments. **Save hooks** applies the file to future events immediately. Jobs already running or waiting for their delay still run.
 

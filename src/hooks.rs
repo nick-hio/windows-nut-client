@@ -149,7 +149,8 @@ fn parse(raw: &str) -> Result<Vec<Hook>> {
         );
         ensure!(
             h.after_seconds <= 3600 && (h.event != Event::BeforeShutdown || h.after_seconds == 0),
-            "Use a delay of 0–3600 seconds, or 0 for before_shutdown"
+            "Hook {} needs a delay of 0–3600 seconds, or 0 for before_shutdown",
+            i + 1
         );
     }
     Ok(entries)
@@ -173,6 +174,7 @@ pub fn issue_code(config: &Path) -> Result<()> {
     let _lock = lock_permit(&permit).context(
         "Cannot lock the hook code file. Check permissions or retry after the current save.",
     )?;
+    eprintln!("Before entering the code, verify the dashboard port in monitor.log.");
     crate::auth::issue_code(&permit)
 }
 
@@ -247,7 +249,7 @@ pub async fn edit(
     if !crate::auth::valid_code(&permit, &edit.code) {
         return Err((
             StatusCode::FORBIDDEN,
-            "Run wnc.exe --edit-hooks and enter a valid code.".into(),
+            "Run wnc.exe --edit-hooks in the running monitor’s installation folder with its --config path, if set.".into(),
         ));
     }
     let path = server.path.with_file_name("hooks.yaml");
@@ -268,11 +270,14 @@ pub async fn edit(
     let invalid = |e: anyhow::Error| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string());
     let editing = edit.entries.is_some() || edit.yaml.is_some();
     // A form/YAML conversion must not silently adopt a newer disk revision.
-    if (editing || edit.save) && edit.revision.as_ref() != Some(&revision) {
-        return Err((
+    let conflict = || {
+        (
             StatusCode::CONFLICT,
-            "Hooks changed. Reopen the editor.".into(),
-        ));
+            "Hooks changed. Reopen the editor.".to_owned(),
+        )
+    };
+    if (editing || edit.save) && edit.revision.as_ref() != Some(&revision) {
+        return Err(conflict());
     }
     let raw = match (edit.yaml, edit.entries) {
         (Some(raw), None) => crate::config::normalize(&raw),
@@ -327,6 +332,10 @@ pub async fn edit(
                 StatusCode::FORBIDDEN,
                 "Run wnc.exe --edit-hooks for a new code.".into(),
             ));
+        }
+        // A local edit can land during parsing or format conversion.
+        if crate::config::digest(&read(&path).map_err(io)?) != revision {
+            return Err(conflict());
         }
         std::fs::remove_file(permit).map_err(|_| permissions())?;
         crate::config::write(&path, &raw).map_err(|_| (
