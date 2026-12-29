@@ -97,7 +97,7 @@ Upgrades import an existing `.password` file before considering any old setup to
 
 Select **Edit rules** under **Protection**. Choose a shutdown reason from the codes Windows reports, or keep the system default. See [power event commands](CONFIGURATION.md#power-event-commands) for local scripts. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
 
-Choose **Shut down**, **Hibernate** or **Sleep** for ordinary battery rules. Windows must support the chosen action. Monitoring pauses while the PC is suspended. Sleep still consumes power and can lose unsaved work if the UPS runs out. Low battery, forced shutdown and configured contact loss always request shutdown while the monitor is running.
+Choose **Shut down**, **Hibernate** or **Sleep** for ordinary battery rules. Windows must support the chosen action. Monitoring pauses while the PC is suspended. Sleep still consumes power and can lose unsaved work if the UPS runs out. Low battery, forced shutdown and configured contact loss request shutdown unless an online backup blocks the action.
 
 During an ordinary countdown, **Add 60 seconds** extends it once. **Run now** skips the remaining delay if the UPS still qualifies on the next check. Restored mains cancels a pending request. Both controls respect dry run.
 

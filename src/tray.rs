@@ -39,6 +39,7 @@ impl Tray {
         // across one failed poll unless contact-loss protection has started.
         if live.first_miss && !tray.pending {
             tray.alert_power = previous.and_then(|p| p.alert_power);
+            tray.on_backup = previous.is_some_and(|p| p.on_backup);
             tray.pending = previous.is_some_and(|p| p.pending);
         }
         if tray.pending {
@@ -143,7 +144,9 @@ impl Tray {
             return Some("Mains power restored.");
         }
         let last = previous.and_then(|p| p.alert_power);
-        if last != Some(self.power) {
+        let protection_changed = matches!(self.power, LowBattery | ForcedShutdown)
+            && previous.is_some_and(|p| p.on_backup != self.on_backup);
+        if last != Some(self.power) || protection_changed {
             match self.power {
                 OnBattery if self.pending => {
                     return Some(
@@ -246,6 +249,16 @@ fn tray_transitions() {
                 .contains("backup UPS")
         );
         assert_eq!(Tray::during_poll(&live.sample, Some(protected)), protected);
+        live.on_backup = false;
+        let exposed = Tray::from_live(&live, Some(protected));
+        assert!(exposed.alert(Some(protected)).is_some());
+        assert!(exposed.alert(Some(exposed)).is_none());
+        assert!(
+            protected
+                .alert(Some(exposed))
+                .unwrap()
+                .contains("backup UPS")
+        );
     }
     let combined = Tray::new(&sample, Action::Pending, None);
     let message = combined.alert(Some(online)).unwrap();

@@ -194,6 +194,18 @@ pub(crate) fn safe_to_install(state: &crate::Live, config: &crate::Config) -> bo
             && state.decision(config).action == Action::Idle)
 }
 
+// A backup may take the full NUT timeout on every cycle. Wait outside
+// both locks, then recheck power and configuration before committing.
+// A configuration change can replace the poller, so bound the wait.
+async fn wait_for_poll(app: &Shared) {
+    let live = app.lock().await.live.clone();
+    let _ = tokio::time::timeout(
+        Duration::from_secs(6),
+        crate::monitor::wait_for_feeds(&live),
+    )
+    .await;
+}
+
 fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: bool) {
     server.updates.busy = true;
     server.updates.message = if install {
@@ -214,6 +226,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
             let mut delay = 15;
             let deadline = Instant::now() + Duration::from_secs(3600);
             loop {
+                wait_for_poll(&app).await;
                 {
                     let mut server = app.lock().await;
                     if server.config.updates != schedule || server.revision() != revision {
@@ -249,6 +262,9 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
             Ok::<_, anyhow::Error>((version, helper))
         }
         .await;
+        if matches!(&prepared, Ok((_, Some(_)))) {
+            wait_for_poll(&app).await;
+        }
         let mut server = app.lock().await;
         let result: Result<String> = async {
             let (version, helper) = prepared?;

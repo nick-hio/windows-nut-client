@@ -854,10 +854,17 @@ impl From<Reading> for Poll {
 // The single command future and the poll run on the same task in drive.
 // A hook or reason retry must see the whole decision, including a cleared
 // main trigger, before it can start another Windows command.
-async fn wait_for_feeds(live: &Mutex<Live>) -> bool {
-    let checking = live.lock().unwrap().checking_feeds.clone();
+pub(crate) async fn wait_for_feeds(live: &Mutex<Live>) -> bool {
+    // Subscribe under the lock so completion cannot race registration.
+    // Both an update and a power command may be waiting for this poll.
+    let checking = live
+        .lock()
+        .unwrap()
+        .checking_feeds
+        .as_ref()
+        .map(|done| done.clone().notified_owned());
     if let Some(done) = checking {
-        done.notified().await;
+        done.await;
         return true;
     }
     false
@@ -967,8 +974,19 @@ async fn drive<R, D>(
 {
     let wake = live.lock().unwrap().wake.clone();
     let mut rule = Rule::default();
-    let mut command: Option<std::pin::Pin<Box<_>>> = None;
     let mut in_flight = None;
+    // The poll and the command share a task. Stop a pending hook on
+    // backup recovery, but retain the result once Windows was called.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dispatched = AtomicBool::new(false);
+    let start = |request| {
+        dispatched.store(false, Ordering::Relaxed);
+        Box::pin(attempt(config, dir, live, request, |level| {
+            dispatched.store(true, Ordering::Relaxed);
+            send(level)
+        }))
+    };
+    let mut command: Option<std::pin::Pin<Box<_>>> = None;
     let mut wait = Duration::ZERO;
     loop {
         let pause = wait;
@@ -990,7 +1008,7 @@ async fn drive<R, D>(
                         Some((level, result)) => {
                             if let Some(request) = rule.finish(config, dir, live, level, result) {
                                 in_flight = Some(request.level);
-                                command = Some(Box::pin(attempt(config, dir, live, request, &send)));
+                                command = Some(start(request));
                             }
                         }
                         None => {
@@ -1011,14 +1029,14 @@ async fn drive<R, D>(
             .reading
             .as_ref()
             .is_ok_and(Sample::mains_restored)
-            || poll_result.on_backup
+            || (poll_result.on_backup && !dispatched.load(Ordering::Relaxed))
         {
             command = None;
             in_flight = None;
         }
         if let Some(request) = rule.observe_poll(config, dir, live, poll_result, in_flight) {
             in_flight = Some(request.level);
-            command = Some(Box::pin(attempt(config, dir, live, request, &send)));
+            command = Some(start(request));
         }
     }
 }
@@ -1159,7 +1177,7 @@ impl Rule {
         // Keep the handoff veto until this lock also covers the new
         // decision and history entry. The command shares this poll task.
         if let Some(done) = state.checking_feeds.take() {
-            done.notify_one();
+            done.notify_waiters();
         }
         state.pending_sample = None;
         self.control = state.control;
@@ -1265,6 +1283,7 @@ impl Rule {
         // Missing telemetry revokes ordinary authorization during a hook
         // or reason retry. Only a fresh emergency survives a failed poll.
         let keep_emergency = running
+            && !on_backup
             && sample.power == Power::Unknown
             && state.qualifying.is_some_and(|r| {
                 r.level > Urgency::Normal && fresh(r.acquired, r.observed, config)

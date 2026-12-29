@@ -159,7 +159,7 @@ impl Server {
         // and polling schedules across unrelated edits and reorderings.
         let mut previous = std::mem::take(observers);
         for observer in &mut previous {
-            if !config.additional.contains(&observer.nut)
+            if !config.additional.iter().any(|n| observer.nut.same_poll(n))
                 || observer.interval != config.poll_seconds
             {
                 observer.stop().await;
@@ -168,8 +168,9 @@ impl Server {
         for nut in &config.additional {
             let history =
                 if let Some(index) = previous.iter().position(|o| o.nut.source() == nut.source()) {
-                    let observer = previous.swap_remove(index);
-                    if &observer.nut == nut && observer.interval == config.poll_seconds {
+                    let mut observer = previous.swap_remove(index);
+                    if observer.nut.same_poll(nut) && observer.interval == config.poll_seconds {
+                        observer.nut.backup_priority = nut.backup_priority;
                         observers.push(observer);
                         continue;
                     }
@@ -661,7 +662,7 @@ async fn apply_edit(app: Shared, headers: HeaderMap, mut edit: Edit) -> Reply {
     let restart = if config.nut == server.config.nut
         && config.poll_seconds == server.config.poll_seconds
         && config.shutdown == server.config.shutdown
-        && config.backups().eq(server.config.backups())
+        && config.same_backups(&server.config)
     {
         None
     } else {

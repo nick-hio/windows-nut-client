@@ -636,7 +636,7 @@
             <option value="sleep">Sleep</option>
           </select>
         </label>
-        <p class="hint" id="suspendWarning" hidden>Monitoring pauses during sleep or hibernation. Sleep still uses power. Failed actions retry without switching to shutdown. Low battery, FSD and configured contact loss still request shutdown.</p>
+        <p class="hint" id="suspendWarning" hidden>Monitoring pauses during sleep or hibernation. Sleep still uses power. Failed actions retry without switching to shutdown. Low battery, FSD and configured contact loss request shutdown unless a backup is online.</p>
         <label class="formrow reason" id="reasonRow" hidden>
           Shutdown reason
           <select class="pointer drop" id="reason"></select>

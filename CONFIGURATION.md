@@ -71,7 +71,7 @@ When the main UPS loses mains power or stops responding, **Protection** shows th
 
 An online backup cancels countdowns. It blocks sleep, hibernation and shutdown, including low battery, contact loss and `FSD`. A command already accepted by Windows cannot be recalled. When no backup qualifies, normal rules apply to the main UPS again. If the main UPS confirmed an outage and then stopped responding, the full contact-loss interval starts when the last online backup drops. This requires `contact_loss_seconds` to be enabled. Losing contact alone cannot confirm an outage. Power transition hooks still report the main UPS. A custom hook can run its own commands, so review them before using backups.
 
-Only devices on the same host and port as `nut` can use the shared environment login. Leave `secondary` off for additional devices. NUT secondary registration is independent of backup priority. If a backup prevents shutdown during `FSD`, the primary may wait for its full synchronization timeout. Edits to monitor-only devices preserve countdowns. Changing the main UPS, backup settings or poll interval restarts protection.
+Only devices on the same host and port as `nut` can use the shared environment login. Leave `secondary` off for additional devices. NUT secondary registration is independent of backup priority. If a backup prevents shutdown during `FSD`, the primary may wait for its full synchronization timeout. Reordering devices, changing backup priorities and editing monitor-only devices preserve countdowns. Changing the main UPS, backup membership, backup connections or poll interval restarts protection.
 
 The archive stores each device separately. Disk use grows with the number of devices. Retention also applies to devices you remove.
 

@@ -187,6 +187,15 @@ impl Config {
             .filter(|n| n.backup_priority.is_some())
     }
 
+    // Device identities are unique. Rank and list order only choose
+    // which online backup is displayed, so neither resets the rule engine.
+    pub fn same_backups(&self, other: &Self) -> bool {
+        self.backups().count() == other.backups().count()
+            && self
+                .backups()
+                .all(|n| other.backups().any(|old| old.same_poll(n)))
+    }
+
     pub fn devices(&self) -> impl Iterator<Item = &Nut> {
         std::iter::once(&self.nut).chain(&self.additional)
     }
@@ -197,6 +206,20 @@ impl Config {
 }
 
 impl Nut {
+    pub fn same_poll(&self, other: &Self) -> bool {
+        if self.backup_priority == other.backup_priority {
+            return self == other;
+        }
+        self.backup_priority.is_some()
+            && other.backup_priority.is_some()
+            && self.ups == other.ups
+            && self
+                == &Self {
+                    backup_priority: self.backup_priority,
+                    ..other.clone()
+                }
+    }
+
     pub fn same_server(&self, other: &Self) -> bool {
         self.host.eq_ignore_ascii_case(&other.host) && self.port == other.port
     }

@@ -278,6 +278,43 @@ class SimulationTest(unittest.TestCase):
             wait_for(lambda s: s["action"] == "sent")
             self.assertTrue(requests.exists())
 
+    def test_reordering_backups_preserves_a_confirmed_outage(self):
+        with simulation(record=True) as (nut, directory, port, _):
+            token = api(port, "login", body={})["token"]
+            doc = api(port, "config", token)
+            doc["config"]["shutdown"]["contact_loss_seconds"] = 30
+            rack, network, _ = doc["config"]["additional"]
+            rack.update(backup_priority=1)
+            network.update(backup_priority=2)
+            nut.change(["rack", "online"])
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+
+            def wait_for(power, action):
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    status = api(port, "status", token)
+                    if status["state"]["power"] == power and status["action"] == action:
+                        return status
+                    time.sleep(0.1)
+                self.fail(f"Expected {power}/{action}")
+
+            nut.change(["battery"])
+            self.assertEqual(wait_for("on_battery", "idle")["active_backup"]["ups"], "rack")
+            nut.change(["disconnected"])
+            self.assertEqual(wait_for("unknown", "idle")["active_backup"]["ups"], "rack")
+            doc["config"]["additional"].reverse()
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            self.assertEqual(doc["status"]["active_backup"]["ups"], "rack")
+            _, network, rack = doc["config"]["additional"]
+            rack.update(backup_priority=2)
+            network.update(backup_priority=1)
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            self.assertEqual(doc["status"]["active_backup"]["ups"], "network")
+            nut.change(["network", "battery"])
+            nut.change(["rack", "battery"])
+            wait_for("unknown", "pending")
+            self.assertFalse((directory / "requests.txt").exists())
+
     def test_contact_loss_stays_visible_through_backup_timeouts(self):
         from simulate import NutHandler
         original = NutHandler.query

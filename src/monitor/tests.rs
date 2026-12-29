@@ -3371,3 +3371,75 @@ async fn backup_recovery_preserves_accepted_commands_and_retry_backoff() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn backup_cancels_reason_fallback_but_keeps_the_failed_attempt() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+    use std::{cell::Cell, process::ExitStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.shutdown.dry_run = false;
+    config.shutdown.reason = Some("6:12".into());
+    config.poll_seconds = 1;
+    let live = Mutex::new(Live::default());
+    let attempts = Cell::new(0);
+    let send = |_| {
+        dispatch(&config, dir.path(), &live, |reason| {
+            assert!(reason.is_some(), "fallback while on backup");
+            attempts.set(attempts.get() + 1);
+            async {
+                sleep(Duration::from_millis(1500)).await;
+                Ok(ExitStatus::from_raw(0x100))
+            }
+        })
+    };
+    let cycles = Cell::new(0);
+    let poll = || async {
+        cycles.set(cycles.get() + 1);
+        let mut poll = Poll::from(sample(Power::ForcedShutdown));
+        if cycles.get() == 2 {
+            live.lock().unwrap().checking_feeds = Some(Arc::default());
+            sleep(Duration::from_secs(1)).await;
+            poll.on_backup = true;
+        }
+        poll
+    };
+    let worker = drive(&config, dir.path(), &live, poll, send);
+    tokio::pin!(worker);
+    assert!(timeout(Duration::from_secs(31), &mut worker).await.is_err());
+    assert_eq!(attempts.get(), 1);
+    assert!(timeout(Duration::from_secs(2), &mut worker).await.is_err());
+    assert_eq!(attempts.get(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn completed_poll_releases_both_command_and_update_waiters() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = example();
+    let live = Mutex::new(Live {
+        checking_feeds: Some(Arc::default()),
+        ..Live::default()
+    });
+    let finish = async {
+        sleep(Duration::from_secs(5)).await;
+        Rule::default().observe(
+            &config,
+            dir.path(),
+            &live,
+            sample(Power::OnBattery),
+            SystemTime::now(),
+            None,
+        );
+    };
+    let both = async { tokio::join!(wait_for_feeds(&live), wait_for_feeds(&live), finish) };
+    let (command, update, ()) = timeout(Duration::from_secs(6), both).await.unwrap();
+    assert!(command && update);
+    assert!(!wait_for_feeds(&live).await);
+    assert!(!crate::updates::safe_to_install(
+        &live.lock().unwrap(),
+        &config
+    ));
+}
