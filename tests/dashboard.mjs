@@ -1355,3 +1355,18 @@ test("clearing a username discards the pending password after switching devices"
   await ui.test.onclick();
   assert.equal(writes[0].passwords, undefined);
 });
+
+test("a polling edit preserves an already disabled unavailable login", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:false, secondary:false, username:"user", credential:"id"};
+  const doc = {...config, config:{nut, poll_seconds:5}, missing_credentials:["id"]};
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.poll_seconds.value = "7";
+  replies.push(doc, dry);
+  await ui.connectionForm.onsubmit(submit);
+  assert.deepEqual(writes[0].config.nut, nut);
+  assert.equal(writes[0].config.poll_seconds, 7);
+});

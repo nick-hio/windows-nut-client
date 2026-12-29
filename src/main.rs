@@ -423,7 +423,7 @@ impl Edit {
                     // A probe only connects to the first device. For saves,
                     // preserve existing failures but never activate a broken login.
                     let needs_login = if saving {
-                        !saved.authenticate
+                        !saved.authenticate || (index == 0 && saved != &server.config.nut)
                     } else {
                         index == 0
                     };

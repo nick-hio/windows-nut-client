@@ -134,6 +134,12 @@ class SimulationTest(unittest.TestCase):
                 time.sleep(0.1)
             for action in ("discover", "test-connection"):
                 api(port, action, token, dict(revision=doc["revision"], config=doc["config"]))
+            config = doc["config"]
+            extra = config["additional"]
+            config["nut"], extra[0] = extra[0], config["nut"]
+            with self.assertRaisesRegex(RuntimeError, "422.*missing UPS password"):
+                api(port, "config", token, dict(revision=doc["revision"], config=config))
+            config["nut"], extra[0] = extra[0], config["nut"]
             doc["config"]["shutdown"]["dry_run"] = False
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
             self.assertEqual(doc["missing_credentials"], ["a" * 64])

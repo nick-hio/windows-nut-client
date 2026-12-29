@@ -594,7 +594,8 @@ $("authenticate").onchange = () => {
   const current = connections[targetIndex];
   $("nutPassword").placeholder = current.pendingPassword ? "New password entered" :
     !current.credential || !$("nutUsername").value ? "" :
-    savedEndpoint(current) ? "Saved" : "Re-enter password";
+    savedEndpoint(current) && !edit.missing_credentials?.includes(current.credential)
+      ? "Saved" : "Re-enter password";
   $("secondary").disabled = !$("authenticate").checked;
   if ($("secondary").disabled) $("secondary").checked = false;
 };
@@ -854,7 +855,6 @@ function updateAuthentication() {
 }
 
 function savedEndpoint(draft) {
-  if (edit.missing_credentials?.includes(draft.credential)) return false;
   const saved = [edit.config.nut, ...(edit.config.additional ?? [])]
     .find(device => device.credential === draft.credential);
   return saved && saved.host.toLowerCase() === $("host").value.toLowerCase() &&
@@ -866,8 +866,10 @@ function readTarget() {
   const host = $("host").value;
   const draft = connections[targetIndex];
   const original = draft.host;
+  // A missing reference is cleared only when disabling an active login.
+  const disableMissing = draft.authenticate && edit.missing_credentials?.includes(draft.credential);
   const username = $("authenticate").checked ? $("nutUsername").value || undefined :
-    $("nutUsername").value && draft.credential && savedEndpoint(draft) ? draft.username : undefined;
+    $("nutUsername").value && draft.credential && !disableMissing && savedEndpoint(draft) ? draft.username : undefined;
   const pendingPassword = $("authenticate").checked
     ? $("nutPassword").value || draft.pendingPassword : undefined;
   return {

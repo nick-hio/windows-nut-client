@@ -89,10 +89,11 @@ pub fn save(path: &Path, old: &Config, new: &Config) -> Result<()> {
     let sealed = protect(&serde_json::to_vec(&logins)?, true)?;
     // A transient read failure must not cost the user other devices' passwords.
     if missing && destination.try_exists()? && !old.devices().any(|n| n.password.is_some()) {
-        write_bytes(
-            &destination.with_added_extension("bak"),
-            &std::fs::read(&destination)?,
-        )?;
+        // A previous attempt may have replaced only the password file.
+        let backup = destination.with_added_extension("bak");
+        if !backup.try_exists()? {
+            write_bytes(&backup, &std::fs::read(&destination)?)?;
+        }
     }
     write_bytes(&destination, &sealed)
 }
@@ -159,6 +160,8 @@ fn dpapi_round_trip_preserves_previous_backup_and_rejects_redirection() {
         std::fs::read(path.with_added_extension("nut-credentials")).unwrap(),
         ciphertext
     );
+    save(&path, &unavailable, &new).unwrap();
+    // Retry with the old configuration if replacing the YAML failed.
     save(&path, &unavailable, &new).unwrap();
     assert_eq!(
         std::fs::read(path.with_added_extension("nut-credentials.bak")).unwrap(),
