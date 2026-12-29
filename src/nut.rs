@@ -105,8 +105,15 @@ pub(super) fn escape(value: &str) -> String {
 pub(super) async fn connect(nut: &Nut, secrets: &Secrets) -> Result<BufReader<TcpStream>> {
     let mut socket = BufReader::new(TcpStream::connect((nut.host.as_str(), nut.port)).await?);
     if nut.authenticate {
-        for field in ["USERNAME", "PASSWORD"] {
-            let value = escape(secrets.get(&format!("NUT_{field}")));
+        let (user, password) = match (&nut.username, &nut.password) {
+            (Some(user), Some(password)) => (user.as_str(), password.as_str()),
+            (None, None) if nut.credential.is_none() => {
+                (secrets.get("NUT_USERNAME"), secrets.get("NUT_PASSWORD"))
+            }
+            _ => bail!("Missing NUT credentials"),
+        };
+        for (field, value) in [("USERNAME", user), ("PASSWORD", password)] {
+            let value = escape(value);
             socket
                 .get_mut()
                 .write_all(format!("{field} \"{value}\"\n").as_bytes())
@@ -313,6 +320,9 @@ mod tests {
             ups: "ups".into(),
             authenticate: true,
             secondary: false,
+            username: None,
+            credential: None,
+            password: None,
         };
         let server = tokio::spawn(async move {
             let mut socket = BufReader::new(listener.accept().await.unwrap().0);
@@ -348,6 +358,9 @@ mod tests {
                 ups: "ups".into(),
                 authenticate: false,
                 secondary: false,
+                username: None,
+                credential: None,
+                password: None,
             };
             let secrets = Secrets::test();
             let (sample, _) = tokio::join!(read(&nut, &secrets), async {
@@ -437,6 +450,9 @@ mod tests {
             ups: "ups".into(),
             authenticate: false,
             secondary: false,
+            username: None,
+            credential: None,
+            password: None,
         };
         let client = tokio::spawn(async move { versions(&nut, &Secrets::test()).await });
         let mut socket = BufReader::new(listener.accept().await.unwrap().0);

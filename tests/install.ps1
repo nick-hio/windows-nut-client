@@ -54,6 +54,21 @@ try {
     $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
     Remove-Item Env:WNC_ADMIN_TOKEN
     for ($i=0; $i -lt 100 -and !(Test-Path "$config.auth.sqlite3"); $i++) { Start-Sleep -Milliseconds 100 }
+    # The SYSTEM service must read an encrypted login saved by the desktop.
+    $base = "http://127.0.0.1:$port"
+    $login = @{password=$seed} | ConvertTo-Json
+    for ($i=0; $i -lt 20; $i++) {
+        try {
+            $session = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body $login -UseBasicParsing
+            break
+        } catch { if ($i -eq 19) { throw }; Start-Sleep -Milliseconds 250 }
+    }
+    $headers = @{Authorization="Bearer $($session.token)"}
+    $doc = Invoke-RestMethod "$base/api/config" -Headers $headers -UseBasicParsing
+    $doc.config.nut.authenticate = $true
+    $doc.config.nut | Add-Member -NotePropertyName username -NotePropertyValue monitor
+    $body = @{revision=$doc.revision; config=$doc.config; passwords=@{'0'='fixture'}} | ConvertTo-Json -Depth 10
+    $null = Invoke-RestMethod "$base/api/config" -Headers $headers -Method Put -ContentType application/json -Body $body -UseBasicParsing
     $hash = (Get-FileHash -LiteralPath $config).Hash
     $arguments = '--install-service {0} --config "{1}" --port {2} --ready-event {3} --no-window --config-hash {4}' -f $desktop.Id,$config,$port,$eventName,$hash
     Add-Content -LiteralPath $config -Value '# changed after approval' -Encoding ascii
@@ -87,7 +102,7 @@ try {
     $installer = Start-WncProcess $arguments
     # The controller approves by consuming the request before exiting.
     if (!$event.WaitOne(60000)) { throw 'Installer did not retry the handoff' }
-    foreach ($file in $config,"$config.auth.sqlite3") {
+    foreach ($file in $config,"$config.auth.sqlite3","$config.nut-credentials") {
         try {
             [IO.File]::OpenWrite($file).Dispose()
             throw 'Settings still writable during handoff'
@@ -129,7 +144,7 @@ try {
     Restart-Service WindowsNUTMonitor
     $tokenFile = Join-Path $dir 'config.yaml.auth.sqlite3'
     for ($i=0; $i -lt 30 -and !(Test-Path $tokenFile); $i++) { Start-Sleep 1 }
-    foreach ($path in $dir,$tokenFile,(Join-Path $dir 'wnc.exe')) {
+    foreach ($path in $dir,$tokenFile,(Join-Path $dir 'config.yaml.nut-credentials'),(Join-Path $dir 'wnc.exe')) {
         $acl = Get-Acl -LiteralPath $path
         if ($path -eq $dir -and !$acl.AreAccessRulesProtected) { throw 'Inherited installation ACL' }
         foreach ($entry in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
@@ -147,6 +162,7 @@ try {
     $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
     $prefs = Invoke-RestMethod "$base/api/config" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
     if ($prefs.desktop -or $prefs.config.nut.ups -ne 'migrated') { throw 'Unexpected controller or lost settings' }
+    if (!$prefs.config.nut.credential -or $prefs.missing_credentials.Count) { throw 'Service lost the encrypted UPS password' }
     if ($prefs.config.history_days -ne 0) { throw 'Migration changed unlimited history' }
     if (!$status.dry_run -or $status.machines) { throw 'Unsafe defaults' }
     if ((Invoke-WebRequest $base -UseBasicParsing).Content -notmatch 'Windows NUT Client') { throw 'Missing dashboard' }

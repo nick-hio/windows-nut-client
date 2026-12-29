@@ -15,9 +15,11 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+pub(crate) use storage::protect;
 use subtle::ConstantTimeEq;
 
-fn random() -> Result<String> {
+pub(crate) fn random() -> Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

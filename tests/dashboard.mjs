@@ -937,9 +937,9 @@ test("monitor drafts keep secondary registration and the PC connection separate"
   assert.equal(ui.secondaryRow.hidden, true);
   ui.host.value = "remote";
   ui.connectionForm.oninput({target: ui.host});
-  assert.equal(ui.authenticate.disabled, true);
+  assert.equal(ui.authenticate.disabled, false);
   assert.equal(ui.authenticate.checked, false);
-  assert.equal(ui.authLimit.hidden, false);
+  assert.match(ui.authLimit.textContent, /different server/);
   ui.host.value = "OFFICE";
   ui.connectionForm.oninput({target: ui.host});
   assert.equal(ui.authenticate.disabled, false);
@@ -1208,4 +1208,244 @@ test("hook argument fields preserve literal paths, spaces and empty arguments", 
   });
   await ui.hooksForm.onsubmit(submit);
   assert.deepEqual(writes.at(-1).entries[0].args, args);
+});
+
+test("UPS credentials stay out of YAML drafts and do not follow a new UPS", async () => {
+  const app = dashboard();
+  const { ui, replies, writes } = app;
+  const nut = {host:"server", ups:"office", port:3493, authenticate:true, secondary:false};
+  const rack = {...nut, host:"other", ups:"rack", username:"operator", credential:"saved"};
+  const doc = {...config, config:{nut, poll_seconds:5, additional:[rack]}};
+  await app.login();
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.targets.children[1].children[0].onclick();
+  assert.equal(ui.nutUsername.value, "operator");
+  assert.equal(ui.nutPassword.value, "");
+  assert.equal(ui.nutPassword.placeholder, "Saved");
+  ui.nutPassword.value = "replacement";
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.deepEqual(writes[0].passwords, {"0":"replacement"});
+  assert.deepEqual(writes[0].config.nut, rack);
+  ui.targets.children[0].children[0].onclick();
+  assert.equal(ui.nutPassword.value, "");
+  replies.push(doc, dry);
+  await ui.connectionForm.onsubmit(submit);
+  assert.deepEqual(writes[1].passwords, {"1":"replacement"});
+  assert.equal(JSON.stringify(writes[1].config).includes("replacement"), false);
+  ui.targets.children[1].children[0].onclick();
+  assert.equal(ui.nutPassword.value, "");
+  ui.addUps.onclick();
+  assert.equal(ui.nutUsername.value, "");
+  assert.equal(ui.nutPassword.placeholder, "");
+});
+
+test("a pending password cannot follow the device to another server", async () => {
+  const app = dashboard();
+  const { ui, replies, writes } = app;
+  const nut = {host:"server", ups:"office", port:3493, authenticate:true, secondary:false};
+  const doc = {...config, config:{nut, poll_seconds:5, additional:[{...nut, ups:"rack"}]}};
+  await app.login();
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.nutUsername.value = "operator";
+  ui.nutPassword.value = "pending";
+  ui.targets.children[1].children[0].onclick();
+  ui.targets.children[0].children[0].onclick();
+  assert.equal(ui.nutPassword.placeholder, "New password entered");
+  ui.host.value = "other";
+  ui.connectionForm.oninput({target:ui.host});
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes.at(-1).passwords, undefined);
+  ui.nutPassword.value = "replacement";
+  ui.port.value = "4000";
+  ui.connectionForm.oninput({target:ui.port});
+  assert.equal(ui.nutPassword.value, "");
+  ui.nutPassword.value = "newest";
+  ui.connectioncancel.onclick();
+  assert.equal(ui.nutPassword.value, "");
+  assert.equal(ui.nutPassword.placeholder, "");
+});
+
+test("moving a disabled login to a different endpoint never carries its credential", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, username:"user", credential:"id"};
+  replies.push({...config, config:{nut, poll_seconds:5}});
+  await ui.settings.onclick();
+  ui.host.value = "new-server";
+  ui.connectionForm.oninput({target:ui.host});
+  assert.equal(ui.nutPassword.placeholder, "Re-enter password");
+  ui.authenticate.checked = false;
+  ui.authenticate.onchange();
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes[0].config.nut.credential, undefined);
+  assert.equal(writes[0].config.nut.username, undefined);
+});
+
+test("the password hint follows username removal and unavailable credentials", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, username:"user", credential:"id"};
+  const doc = {...config, config:{nut, poll_seconds:5}};
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.nutUsername.value = "";
+  ui.connectionForm.oninput({target:ui.nutUsername});
+  assert.equal(ui.nutPassword.placeholder, "");
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes[0].config.nut.credential, undefined);
+  ui.nutUsername.value = "new-user";
+  ui.connectionForm.oninput({target:ui.nutUsername});
+  assert.equal(ui.nutPassword.placeholder, "Saved");
+  ui.nutUsername.value = "";
+  ui.authenticate.checked = false;
+  ui.authenticate.onchange();
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes.at(-1).config.nut.credential, undefined);
+  ui.connectioncancel.onclick();
+  replies.push({...doc, missing_credentials:["id"]});
+  await ui.settings.onclick();
+  assert.equal(ui.nutPassword.placeholder, "Re-enter password");
+});
+
+test("turning off an unavailable login drops its unusable reference on save", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, username:"user", credential:"id"};
+  const doc = {...config, config:{nut, poll_seconds:5}, missing_credentials:["id"]};
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.authenticate.checked = false;
+  ui.authenticate.onchange();
+  replies.push({connected:true}, doc, dry);
+  await ui.test.onclick();
+  await ui.connectionForm.onsubmit(submit);
+  assert.equal(writes.length, 2);
+  for (const request of writes) {
+    assert.equal(request.config.nut.credential, undefined);
+    assert.equal(request.config.nut.username, undefined);
+    assert.equal(request.config.nut.authenticate, false);
+  }
+});
+
+test("clearing a username discards the pending password after switching devices", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true};
+  replies.push({...config, config:{nut, poll_seconds:5, additional:[{...nut, ups:"rack"}]}});
+  await ui.settings.onclick();
+  ui.nutUsername.value = "operator";
+  ui.nutPassword.value = "pending";
+  ui.targets.children[1].children[0].onclick();
+  ui.targets.children[0].children[0].onclick();
+  ui.nutUsername.value = "";
+  ui.connectionForm.oninput({target:ui.nutUsername});
+  assert.equal(ui.nutPassword.placeholder, "");
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes[0].passwords, undefined);
+});
+
+test("a polling edit preserves an already disabled unavailable login", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:false, secondary:false, username:"user", credential:"id"};
+  const doc = {...config, config:{nut, poll_seconds:5}, missing_credentials:["id"]};
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.poll_seconds.value = "7";
+  replies.push(doc, dry);
+  await ui.connectionForm.onsubmit(submit);
+  assert.deepEqual(writes[0].config.nut, nut);
+  assert.equal(writes[0].config.poll_seconds, 7);
+});
+
+test("disabling authentication discards both parts of a draft replacement", async () => {
+  for (const switchDevice of [true, false]) {
+    const app = dashboard();
+    const {ui, replies, writes} = app;
+    await app.login();
+    const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, secondary:false,
+      username:"original", credential:"saved"};
+    const rack = {host:"server", ups:"rack", port:3493, authenticate:false, secondary:false};
+    const doc = {...config, config:{nut, poll_seconds:5, additional:[rack]}};
+    replies.push(doc);
+    await ui.settings.onclick();
+    ui.nutUsername.value = "replacement";
+    ui.nutPassword.value = "pending";
+    if (switchDevice) {
+      ui.targets.children[1].children[0].onclick();
+      ui.targets.children[0].children[0].onclick();
+    }
+    ui.authenticate.checked = false;
+    ui.authenticate.onchange();
+    replies.push(doc, dry);
+    await ui.connectionForm.onsubmit(submit);
+    assert.deepEqual(writes[0].config.nut, {...nut, authenticate:false});
+    assert.equal(writes[0].passwords, undefined);
+  }
+});
+
+test("disconnect restores saved login pairs and invalidates the connection test", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, secondary:false,
+    username:"first", credential:"one"};
+  const rack = {...nut, ups:"rack", username:"second", credential:"two"};
+  const doc = {...config, config:{nut, poll_seconds:5, additional:[rack]}};
+  replies.push(doc);
+  await ui.settings.onclick();
+  ui.nutUsername.value = "new-first";
+  ui.nutPassword.value = "first-replacement";
+  ui.targets.children[1].children[0].onclick();
+  ui.nutUsername.value = "new-second";
+  ui.nutPassword.value = "second-replacement";
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(ui.result.textContent, "Connection successful");
+  await app.poll();
+  await app.login();
+  assert.equal(ui.result.textContent, "");
+  assert.equal(ui.nutPassword.value, "");
+  assert.equal(ui.nutUsername.value, "second");
+  assert.equal(ui.nutPassword.placeholder, "Saved");
+  ui.targets.children[0].children[0].onclick();
+  assert.equal(ui.nutUsername.value, "first");
+  assert.equal(ui.nutPassword.placeholder, "Saved");
+  replies.push(doc, dry);
+  await ui.connectionForm.onsubmit(submit);
+  assert.equal(writes.at(-1).passwords, undefined);
+  assert.deepEqual(writes.at(-1).config, doc.config);
+});
+
+test("editing and restoring the address cannot pair a discarded replacement with the saved password", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  await app.login();
+  const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, secondary:false,
+    username:"original", credential:"id"};
+  replies.push({...config, config:{nut, poll_seconds:5}});
+  await ui.settings.onclick();
+  ui.nutUsername.value = "replacement";
+  ui.nutPassword.value = "pending";
+  for (const host of ["other", "server"]) {
+    ui.host.value = host;
+    ui.connectionForm.oninput({target:ui.host});
+  }
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes[0].passwords, undefined);
+  assert.deepEqual(writes[0].config.nut, nut);
 });

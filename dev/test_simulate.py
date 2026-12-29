@@ -113,6 +113,111 @@ class SimulationTest(unittest.TestCase):
             wait_for("requests.txt")
             self.assertFalse((directory / "original.txt").exists())
 
+    def test_missing_device_password_keeps_main_running(self):
+        def missing_login(directory, port):
+            path = directory / "config.yaml"
+            raw = path.read_text().replace("additional: [{", 'additional: [{authenticate: true, '
+                                           'username: demo, credential: "' + "a" * 64 + '", ')
+            path.write_text(raw)
+
+        with patch("simulate.seed_history", missing_login), simulation() as (_, directory, port, process):
+            token = api(port, "login", body={})["token"]
+            doc = api(port, "config", token)
+            self.assertEqual(doc["missing_credentials"], ["a" * 64])
+            check = subprocess.run([process.args[0], "--record-shutdown", "--check"], cwd=directory,
+                                   capture_output=True)
+            self.assertNotEqual(check.returncode, 0)
+            deadline = time.monotonic() + 10
+            while api(port, "status", token)["state"]["power"] != "online":
+                if time.monotonic() >= deadline:
+                    self.fail("Main UPS lost monitoring")
+                time.sleep(0.1)
+            for action in ("discover", "test-connection"):
+                api(port, action, token, dict(revision=doc["revision"], config=doc["config"]))
+            config = doc["config"]
+            extra = config["additional"]
+            config["nut"], extra[0] = extra[0], config["nut"]
+            with self.assertRaisesRegex(RuntimeError, "422.*missing UPS password"):
+                api(port, "config", token, dict(revision=doc["revision"], config=config))
+            config["nut"], extra[0] = extra[0], config["nut"]
+            doc["config"]["shutdown"]["dry_run"] = False
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            self.assertEqual(doc["missing_credentials"], ["a" * 64])
+            device = doc["config"]["additional"][0]
+            self.assertFalse(doc["config"]["shutdown"]["dry_run"])
+            device["authenticate"] = False
+            doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            device = doc["config"]["additional"][0]
+            device["authenticate"] = True
+            with self.assertRaisesRegex(RuntimeError, "422.*missing UPS password"):
+                api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            device["authenticate"] = False
+            device["host"] = "other"
+            with self.assertRaisesRegex(RuntimeError, "422"):
+                api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+            doc["config"]["additional"].pop(0)
+            api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
+
+    def test_device_credentials(self):
+        with simulation() as (_, directory, port, process):
+            token = api(port, "login", body={})["token"]
+            doc = api(port, "config", token)
+            device = doc["config"]["additional"][0]
+            other = dict(device, port=1 if device["port"] != 1 else 2, authenticate=True)
+            shared = dict(config=dict(doc["config"], nut=other, additional=[]),
+                          revision=doc["revision"], monitor_only=True)
+            for action in ("discover", "test-connection"):
+                with self.assertRaisesRegex(RuntimeError, "403.*another NUT server"):
+                    api(port, action, token, shared)
+            # A main-server change would also redirect later shared-login requests.
+            pinned = dict(shared, monitor_only=False, passwords={"0": "simulation"})
+            other["username"] = "demo"
+            for action in ("discover", "test-connection", "config"):
+                with self.assertRaisesRegex(RuntimeError, "403.*main NUT server"):
+                    api(port, action, token, pinned)
+            device.update(authenticate=True, username="demo")
+            password = "simulation"
+            probe = dict(config=dict(doc["config"], nut=device, additional=[]),
+                         revision=doc["revision"], passwords={"0": password}, monitor_only=True)
+            api(port, "test-connection", token, probe)
+            with self.assertRaisesRegex(RuntimeError, "authentication failed") as rejected:
+                api(port, "test-connection", token, dict(probe, passwords={"0": "wrong-login"}))
+            self.assertNotIn("wrong-login", str(rejected.exception))
+            self.assertFalse((directory / "config.yaml.nut-credentials").exists())
+            edit = dict(config=doc["config"], revision=doc["revision"], passwords={"1": password})
+            if os.name != "nt":
+                with self.assertRaisesRegex(RuntimeError, "Windows"):
+                    api(port, "config", token, edit)
+                self.assertEqual(doc["yaml"], api(port, "config", token)["yaml"])
+                return
+            saved = api(port, "config", token, edit)
+            self.assertNotIn(password, json.dumps(saved))
+            self.assertNotIn(password.encode(), (directory / "config.yaml.nut-credentials").read_bytes())
+            self.assertNotIn(password, (directory / "config.yaml").read_text())
+            self.assertNotIn(password, json.dumps(api(port, "config", token)))
+            subprocess.run([process.args[0], "--record-shutdown", "--check"], cwd=directory, check=True)
+            device = saved["config"]["additional"][0]
+            self.assertEqual(device["username"], "demo")
+            self.assertTrue(device["credential"])
+            probe = dict(config=dict(saved["config"], nut=device, additional=[]),
+                         revision=saved["revision"], monitor_only=True)
+            api(port, "test-connection", token, probe)
+            original_port = device["port"]
+            device["port"] = 1 if original_port != 1 else 2
+            with self.assertRaisesRegex(RuntimeError, "422|403"):
+                api(port, "test-connection", token, probe)
+            device["port"] = original_port
+            device["username"] = "replacement"
+            changed = api(port, "config", token, dict(config=saved["config"], revision=saved["revision"],
+                                                       passwords={"1": "new-secret"}))
+            updated = changed["config"]["additional"][0]
+            self.assertEqual(updated["username"], "replacement")
+            self.assertNotEqual(updated["credential"], device["credential"])
+            self.assertNotIn("new-secret", json.dumps(changed))
+            self.assertNotIn("new-secret", (directory / "config.yaml.bak").read_text())
+            with self.assertRaisesRegex(RuntimeError, "422|403"):
+                api(port, "test-connection", token, probe)
+
     def test_cli_sessions(self):
         command = [*CLI, "--state", "low"]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as cli:

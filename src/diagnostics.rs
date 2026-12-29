@@ -17,7 +17,7 @@ use std::{
 };
 
 // Read only the end of this monitor's own log, even if rotation failed.
-fn tail(dir: &Path, secrets: &Secrets) -> std::io::Result<Vec<String>> {
+fn tail(dir: &Path, secrets: &Secrets, config: &Config) -> std::io::Result<Vec<String>> {
     let mut file = File::open(dir.join("monitor.log"))?;
     const LIMIT: u64 = 64 * 1024;
     let offset = file.metadata()?.len().saturating_sub(LIMIT);
@@ -29,20 +29,32 @@ fn tail(dir: &Path, secrets: &Secrets) -> std::io::Result<Vec<String>> {
     if offset > 0 {
         lines.next();
     }
-    let password = secrets.get("NUT_PASSWORD");
-    let escaped = nut::escape(password);
-    let credentials = [password, &escaped, secrets.get("WNC_ADMIN_TOKEN")];
+    let passwords = std::iter::once(secrets.get("NUT_PASSWORD"))
+        .chain(config.devices().filter_map(|n| n.password.as_deref()))
+        .collect::<Vec<_>>();
+    let escaped = passwords.iter().map(|p| nut::escape(p)).collect::<Vec<_>>();
+    let credentials = passwords
+        .into_iter()
+        .chain(escaped.iter().map(String::as_str))
+        .chain([secrets.get("WNC_ADMIN_TOKEN")])
+        .collect::<Vec<_>>();
     Ok(lines
         .rev()
         .take(250)
-        .map(|line| mask(line, credentials, secrets.get("NUT_USERNAME")))
+        .map(|line| {
+            mask(
+                line,
+                credentials.iter().copied(),
+                secrets.get("NUT_USERNAME"),
+            )
+        })
         .collect())
 }
 
 // Match on the original text so one replacement cannot expose part of
 // another credential. Hide the whole field rather than pinpointing a short
 // password in a recognizable word or timestamp.
-fn mask(line: &str, credentials: [&str; 3], user: &str) -> String {
+fn mask<'a>(line: &str, credentials: impl IntoIterator<Item = &'a str>, user: &str) -> String {
     let mut hidden = vec![false; line.len()];
     for secret in credentials.into_iter().filter(|s| !s.is_empty()) {
         // A repeated multiword password can overlap itself across fields.
@@ -133,11 +145,12 @@ pub async fn read(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     let dir = server.path.parent().unwrap().to_owned();
     drop(server);
     let read_secrets = secrets.clone();
-    let logs = tokio::task::spawn_blocking(move || tail(&dir, &read_secrets));
+    let logged = config.clone();
+    let logs = tokio::task::spawn_blocking(move || tail(&dir, &read_secrets, &logged));
     let versions = nut::versions(&config.nut, &secrets).await.ok();
     let lines = logs.await.ok().and_then(Result::ok);
     let server = app.lock().await;
-    if server.config.nut != config.nut {
+    if server.config.nut != config.nut || server.config.additional != config.additional {
         return Err((
             StatusCode::CONFLICT,
             "Connection changed. Refresh diagnostics.".into(),
@@ -156,17 +169,20 @@ fn bounded_log_and_allowlisted_report() {
     std::fs::write(
         dir.path().join("monitor.log"),
         format!(
-            "{}\nmonitor {} {} monitoring (monitor)\n",
+            "{}\nmonitor {} {} private monitoring (monitor)\n",
             "line\n".repeat(300),
             secrets.get("NUT_PASSWORD"),
             secrets.get("WNC_ADMIN_TOKEN")
         ),
     )
     .unwrap();
-    let lines = tail(dir.path(), &secrets).unwrap();
+    let mut config =
+        crate::config::parse(include_str!("../config.example.yaml"), &secrets).unwrap();
+    config.nut.password = Some("private".into());
+    let lines = tail(dir.path(), &secrets, &config).unwrap();
     assert_eq!(lines.len(), 250);
-    assert_eq!(lines[0], "••• ••• ••• monitoring (•••)");
-    let config = crate::config::parse(include_str!("../config.example.yaml"), &secrets).unwrap();
+    assert_eq!(lines[0], "••• ••• ••• ••• monitoring (•••)");
+
     let mut live = Live::default();
     live.error = Some("sensitive message".into());
     live.registration = "sensitive login".into();

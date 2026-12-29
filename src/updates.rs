@@ -419,7 +419,7 @@ fn validate_candidate(staged: &Path, path: &Path, port: Option<u16>) -> Result<(
         if let Some(status) = child.try_wait()? {
             ensure!(
                 status.success(),
-                "New release failed validation. Check config.yaml and hooks.yaml"
+                "New release failed validation. Check config.yaml, saved UPS logins and hooks.yaml"
             );
             break;
         }
@@ -481,7 +481,8 @@ fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Re
         fresh.same_runtime_settings(secrets),
         "Environment changed. Check .env and restart before installing."
     );
-    crate::config::parse(raw, &fresh)?;
+    let mut config = crate::config::parse(raw, &fresh)?;
+    crate::credentials::load(path, &mut config)?;
     crate::auth::Auth::check(path)?;
     crate::hooks::Hooks::load(dir)?;
     Ok(())
@@ -584,7 +585,7 @@ impl Prepared {
         let send: Result<()> = (|| {
             // A weekly install can have waited for mains power for an hour.
             // Re-read both .env locations and all startup files after staging.
-            verify_inputs(path, raw, secrets).context("Startup settings changed or unavailable. Check configuration, .env and hooks before updating.")?;
+            verify_inputs(path, raw, secrets).context("Startup settings changed or unavailable. Check configuration, saved UPS logins, .env and hooks before updating.")?;
             let mut pipe = self.child.stdin.take().context("Missing helper pipe")?;
             let mut state = live.lock().unwrap();
             ensure!(
