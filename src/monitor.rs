@@ -527,6 +527,13 @@ async fn suspend_pc(action: PowerAction, _dir: &Path) -> CommandResult {
     Err(format!("{mode} requires Windows"))
 }
 
+struct PendingSample {
+    sample: Sample,
+    error: Option<String>,
+    acquired: SystemTime,
+    observed: Instant,
+}
+
 #[derive(Default)]
 pub struct Live {
     pub hooks: Hooks,
@@ -534,7 +541,8 @@ pub struct Live {
     backups: Arc<[Backup]>,
     feeds_changed: bool,
     checking_feeds: Option<Arc<tokio::sync::Notify>>,
-    pending_sample: Option<(Sample, SystemTime, Instant)>,
+    pending_sample: Option<PendingSample>,
+    pub(crate) feed_poll_started: Option<Instant>,
     completed: Option<(SystemTime, Instant)>,
     pub history: crate::history::History,
     pub sample: Sample,
@@ -658,14 +666,37 @@ impl Live {
         }
     }
 
+    fn stage(&mut self, poll: &Poll) {
+        self.pending_sample = Some(PendingSample {
+            sample: poll.reading.as_ref().ok().cloned().unwrap_or_default(),
+            error: poll.reading.as_ref().err().cloned(),
+            acquired: poll.acquired,
+            observed: poll.observed,
+        });
+    }
+
+    fn pending(&self, config: &Config) -> Option<&PendingSample> {
+        self.pending_sample
+            .as_ref()
+            .filter(|p| fresh(p.acquired, p.observed, config))
+    }
+
+    pub fn read_error(&self, config: &Config) -> Option<&str> {
+        self.pending(config)
+            .map_or(&self.error, |p| &p.error)
+            .as_deref()
+    }
+
+    pub fn replied_since(&self, start: Instant) -> bool {
+        self.observed.is_some_and(|at| at >= start)
+    }
+
     // Show the main and backup readings as they arrive. Only a complete
     // poll may authorize a power action or handoff. If both reads are slow,
     // show unknown until a fresh reading arrives.
     pub fn telemetry(&self, config: &Config) -> Option<&Sample> {
-        self.pending_sample
-            .as_ref()
-            .filter(|(_, wall, at)| fresh(*wall, *at, config))
-            .map(|(sample, _, _)| sample)
+        self.pending(config)
+            .map(|p| &p.sample)
             .or_else(|| self.fresh(config).then_some(&self.sample))
     }
 
@@ -784,9 +815,11 @@ impl Live {
 
 type Reading = Result<Sample, String>;
 
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub async fn read(nut: &Nut, secrets: &Secrets) -> Reading {
     let start = SystemTime::now();
-    let limit = Duration::from_secs(5);
+    let limit = READ_TIMEOUT;
     let sample = timeout(limit, nut::read(nut, secrets))
         .await
         .map_err(|_| "NUT timed out")?
@@ -917,8 +950,11 @@ pub(crate) async fn after_feeds<T>(
 // startup must be checked against all selected feeds. Read them in parallel
 // so a dead server costs at most one NUT timeout, independent of device count.
 async fn protected_read(config: &Config, secrets: &Arc<Secrets>, live: &Mutex<Live>) -> Poll {
+    let started = SystemTime::now();
+    let start = Instant::now();
     let backups = {
         let mut state = live.lock().unwrap();
+        state.feed_poll_started = (!state.backups.is_empty()).then_some(start);
         state.feeds_changed = false;
         if !state.backups.is_empty() {
             state.checking_feeds.get_or_insert_default();
@@ -928,15 +964,15 @@ async fn protected_read(config: &Config, secrets: &Arc<Secrets>, live: &Mutex<Li
     if backups.is_empty() {
         return read(&config.nut, secrets).await.into();
     }
-    let started = SystemTime::now();
-    let start = Instant::now();
     let mut checks = tokio::task::JoinSet::new();
     for (nut, state) in backups.iter() {
         let (nut, state, secrets, interval) = (
             nut.clone(),
             state.clone(),
             secrets.clone(),
-            config.poll_seconds,
+            // History can span the previous poll's slowest feed and
+            // this device's own timeout. Freshness limits stay unchanged.
+            config.poll_seconds + READ_TIMEOUT.as_secs(),
         );
         checks.spawn(async move {
             observe_device(&nut, &secrets, &state, interval)
@@ -949,11 +985,7 @@ async fn protected_read(config: &Config, secrets: &Arc<Secrets>, live: &Mutex<Li
     let mut main = Poll::from(read(&config.nut, secrets).await);
     // A second failed read can confirm the contact-loss display while
     // we wait. It grants no authority to dispatch a command.
-    live.lock().unwrap().pending_sample = Some((
-        main.reading.as_ref().ok().cloned().unwrap_or_default(),
-        main.acquired,
-        main.observed,
-    ));
+    live.lock().unwrap().stage(&main);
     let mut online = Vec::new();
     while let Some(result) = checks.join_next().await {
         if let Ok(Some(source)) = result {
@@ -961,8 +993,9 @@ async fn protected_read(config: &Config, secrets: &Arc<Secrets>, live: &Mutex<Li
         }
     }
     // Discard the whole cycle if a suspend or clock jump interrupted it.
-    let limit = Duration::from_secs(6);
+    let limit = READ_TIMEOUT + Duration::from_secs(1);
     if start.elapsed() > limit || !started.elapsed().is_ok_and(|age| age <= limit) {
+        live.lock().unwrap().feed_poll_started = None;
         return Poll::from(Err("NUT response expired".into()));
     }
     // Demotion or a connection edit replaces the observer. Only count
@@ -1273,13 +1306,19 @@ impl Rule {
         // Contact loss depends on all feeds. Start its timer only when
         // the completed poll confirms the last backup is unavailable.
         let completed = Instant::now();
-        state.completed = Some((SystemTime::now(), completed));
         let evaluated = if sample.power == Power::Unknown {
             completed
         } else {
             now
         };
-        if state.on_backup != on_backup {
+        // An edit invalidates a negative backup check. Do not start the
+        // loss interval or a new countdown until the replacement is polled.
+        // Main emergencies still enter the gated command path so that a
+        // missing reading on the next poll cannot erase them.
+        let rechecking = state.feeds_changed
+            && !on_backup
+            && matches!(sample.power, Power::Unknown | Power::OnBattery);
+        if !rechecking && state.on_backup != on_backup {
             state.on_backup = on_backup;
             if on_backup {
                 log::record(dir, "Online backup is blocking power actions");
@@ -1298,7 +1337,16 @@ impl Rule {
         {
             state.shutdown_error = None;
         }
-        let mut decision = if on_backup {
+        let mut decision = if rechecking {
+            if sample.power == Power::OnBattery {
+                self.last_battery = Some(now);
+            }
+            match state.decision.action {
+                Action::Pending if state.sample.power == sample.power => state.decision(config),
+                Action::Sent => Decision::action(Action::Sent),
+                _ => Decision::action(Action::AwaitingMetric),
+            }
+        } else if on_backup {
             // Cancel countdowns without forgetting that the main lost power.
             // A backup cannot confirm or clear an outage on another UPS.
             let outage = match sample.power {
@@ -1321,6 +1369,7 @@ impl Rule {
             let paused_at = state.resume.as_ref().and_then(|watch| watch.paused_at);
             self.evaluate_sample(&config.shutdown, &sample, evaluated, paused_at)
         };
+        state.completed = Some((SystemTime::now(), completed));
         if self.shutdown_sent.is_none()
             && let Some(tx) = &state.release
         {
@@ -1408,7 +1457,13 @@ impl Rule {
             state.hooks.fire(dir, Event::Pending);
         }
         state.decision = decision;
-        state.record(sample, error, acquired, now, config.poll_seconds);
+        let history_interval = config.poll_seconds
+            + if checked_backups {
+                READ_TIMEOUT.as_secs()
+            } else {
+                0
+            };
+        state.record(sample, error, acquired, now, history_interval);
         launch.then_some(request)
     }
 

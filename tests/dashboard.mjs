@@ -12,7 +12,7 @@ const config = {
   status: { ...dry, dry_run: false, action: "idle", state: { power: "unknown" } },
 };
 
-function dashboard(passwordless = false) {
+function dashboard(passwordless = false, confirm) {
   const ui = {};
   for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
@@ -59,7 +59,7 @@ function dashboard(passwordless = false) {
       }),
     }),
     Option: function (text) { this.text = text; },
-    AbortSignal,
+    AbortSignal, confirm,
     performance: { now: () => now },
     Date: class extends Date { static now() { return now; } },
     setTimeout(fn) { poll = fn; },
@@ -1451,13 +1451,19 @@ test("editing and restoring the address cannot pair a discarded replacement with
 });
 
 test("choose a main UPS and prioritize backup power without moving credentials", async () => {
-  const app = dashboard();
+  let accept = false;
+  const app = dashboard(false, message => {
+    assert.match(message, /Make rack @ office:3493 the main UPS/);
+    assert.match(message, /desktop @ office:3493 will become monitor-only/);
+    assert.match(message, /NUT secondary registration will turn off/);
+    return accept;
+  });
   const { ui, replies, writes } = app;
   await app.login();
   const nut = {host:"office", port:3493, ups:"desktop", authenticate:false, secondary:false};
   const rack = {...nut, ups:"rack", authenticate:true, username:"demo", credential:"saved"};
   const network = {...nut, ups:"network", backup_priority:1};
-  const doc = {...config, config:{nut, poll_seconds:5, additional:[rack,network]}};
+  const doc = {...config, config:{nut:{...nut, authenticate:true, secondary:true}, poll_seconds:5, additional:[rack,network]}};
   replies.push(doc);
   await ui.settings.onclick();
   ui.targets.children[1].children[0].onclick();
@@ -1469,9 +1475,13 @@ test("choose a main UPS and prioritize backup power without moving credentials",
   await ui.test.onclick();
   assert.deepEqual(writes.at(-1).config.nut, rack);
   ui.makeMain.onclick();
+  assert.equal(ui.makeMain.hidden, false);
+  accept = true;
+  ui.makeMain.onclick();
+  assert.equal(ui.makeMain.hidden, true);
   assert.equal(ui.ups.value, "rack");
   assert.equal(ui.nutUsername.value, "demo");
-  const expected = {...doc.config, nut:rack, additional:[nut,{...network, backup_priority:2}]};
+  const expected = {...doc.config, nut:rack, additional:[{...nut, authenticate:true},{...network, backup_priority:2}]};
   replies.push({...doc, config:expected},dry);
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes.at(-1).config, expected);

@@ -132,7 +132,7 @@ fn report(config: &Config, live: &Live) -> Value {
         "poll_seconds":config.poll_seconds, "secondary":config.nut.secondary,
         "registered":live.registration==crate::secondary::REGISTERED,
         "dry_run":config.shutdown.dry_run, "ordinary_action":config.shutdown.action,
-        "decision":live.decision(config), "read_error":sample.power == nut::Power::Unknown && live.error.is_some(),
+        "decision":live.decision(config), "read_error":sample.power == nut::Power::Unknown && live.read_error(config).is_some(),
         "action_error":live.shutdown_error.is_some(),
     })
 }

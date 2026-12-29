@@ -205,7 +205,9 @@ impl Server {
     fn status(&self, include_variables: bool, since: Option<&str>, source: Option<&str>) -> Status {
         let live = self.live.lock().unwrap();
         let telemetry = live.telemetry(&self.config);
-        let show_backup = telemetry.is_some_and(|s| !s.mains_restored());
+        let backup_poll = live
+            .feed_poll_started
+            .filter(|_| telemetry.is_some_and(|s| !s.mains_restored()));
         let sample = telemetry.cloned().unwrap_or_default();
         let mut active_backup = None;
         let decision = live.decision(&self.config);
@@ -213,7 +215,7 @@ impl Server {
         let controls = live.controls(&self.config);
         let registration = live.registration.clone();
         let error = (sample.power == nut::Power::Unknown)
-            .then(|| live.error.clone())
+            .then(|| live.read_error(&self.config).map(str::to_owned))
             .flatten();
         let shutdown_error = live.shutdown_error.clone();
         drop(live);
@@ -225,9 +227,9 @@ impl Server {
                 let n = &observer.nut;
                 let state = observer.live.lock().unwrap();
                 let reading = state.current(&self.config);
-                // A backup may have reported a loss of power while another
-                // device in the next poll cycle is still responding.
-                if show_backup
+                // Keep individual readings visible, but only credit a feed
+                // that has answered in this cycle, even during a slow poll.
+                if backup_poll.is_some_and(|start| state.replied_since(start))
                     && let Some(rank) = n.backup_priority
                     && monitor::backup_available(&reading)
                     && active_backup.is_none_or(|(priority, _)| rank < priority)

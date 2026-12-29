@@ -259,13 +259,16 @@ class SimulationTest(unittest.TestCase):
             nut.change(["studio", "online"])
             api(port, "config", token, dict(config=doc["config"], revision=doc["revision"]))
             requests = directory / "requests.txt"
-            state = wait_for(lambda s: s["state"]["power"] == "low_battery" and s["active_backup"])
-            self.assertEqual(state["active_backup"]["ups"], "network")
+            # The badge updates as each device replies. Check rank only
+            # after both feeds are online and the main poll is recorded.
+            state = wait_for(lambda s: s["history"] and s["history"][-1]["power"] == "low_battery"
+                             and all(n["state"]["power"] == "online" for n in s["additional"][:2])
+                             and (s["active_backup"] or {}).get("ups") == "network")
             self.assertEqual(state["action"], "idle")
             nut.change(["network", "disconnected"])
             nut.change(["fsd"])
-            wait_for(lambda s: s["state"]["power"] == "forced_shutdown"
-                     and (s["active_backup"] or {}).get("ups") == "rack")
+            wait_for(lambda s: s["history"] and s["history"][-1]["power"] == "forced_shutdown"
+                     and s["additional"][1]["nut_error"] and (s["active_backup"] or {}).get("ups") == "rack")
             self.assertFalse(requests.exists())
             nut.change(["countdown"])
             nut.change(["rack", "battery"])
@@ -315,12 +318,12 @@ class SimulationTest(unittest.TestCase):
             wait_for("unknown", "idle", "rack")
             doc["config"]["additional"].reverse()
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
-            self.assertEqual(doc["status"]["active_backup"]["ups"], "rack")
+            wait_for("unknown", "idle", "rack")
             _, network, rack = doc["config"]["additional"]
             rack.update(backup_priority=2)
             network.update(backup_priority=1)
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
-            self.assertEqual(doc["status"]["active_backup"]["ups"], "network")
+            wait_for("unknown", "idle", "network")
             # Removing or editing backups must not forget the outage even
             # if the main never answers another poll.
             del doc["config"]["additional"][2]["backup_priority"]
@@ -355,7 +358,12 @@ class SimulationTest(unittest.TestCase):
             with patch.object(NutHandler, "query", delayed):
                 nut.change(["disconnected"])
                 deadline = time.monotonic() + 15
-                while api(port, "status", token)["action"] != "pending":
+                while (status := api(port, "status", token))["action"] != "pending":
+                    if status["state"]["power"] == "unknown":
+                        # The previous OL remains visible in the individual
+                        # UPS reading but cannot protect this new outage.
+                        self.assertIsNone(status["active_backup"])
+                        self.assertTrue(status["nut_error"])
                     if time.monotonic() >= deadline:
                         self.fail("Contact-loss countdown did not start")
                     time.sleep(0.1)

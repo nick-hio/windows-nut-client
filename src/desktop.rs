@@ -288,7 +288,14 @@ fn install(window: HWND, pending: Option<InstallWait>) -> anyhow::Result<()> {
         .and_then(|weak| weak.upgrade())
         .context("Monitor unavailable.")?;
     let (config, config_hash, event) = {
-        let mut server = server.try_lock().context("Monitor busy. Try again.")?;
+        let Ok(mut server) = server.try_lock() else {
+            // The periodic timer is still armed. A dashboard request may
+            // briefly hold the lock while a backup check is in progress.
+            let wait = pending.context("Monitor busy. Try again.")?;
+            wait.check_deadline()?;
+            WAITING.set(Some(wait));
+            return Ok(());
+        };
         ensure!(!server.updates.busy, "Wait for the update to finish.");
         let wait = pending.unwrap_or_else(|| InstallWait::new(&server.config));
         wait.validate(&server.config)?;

@@ -2897,11 +2897,7 @@ fn service_handoff_requires_idle_mains_for_live_monitoring() {
     // The last completed decision was online. A newer FSD is waiting
     // for the other feeds, so neither handoff can use the old decision.
     live.checking_feeds = Some(Arc::default());
-    live.pending_sample = Some((
-        sample(Power::ForcedShutdown).unwrap(),
-        SystemTime::now(),
-        Instant::now(),
-    ));
+    live.stage(&Poll::from(sample(Power::ForcedShutdown)));
     assert!(!safe_to_install(&live, &config));
     live.sample.power = Power::Unknown;
     config.shutdown.dry_run = true;
@@ -3565,10 +3561,114 @@ async fn new_main_reading_updates_the_badge_without_exposing_obsolete_controls()
     assert!(state.controls(&config).is_some());
     state.checking_feeds = Some(Arc::default());
     for power in [Power::ForcedShutdown, Power::Online] {
-        state.pending_sample = Some((sample(power).unwrap(), SystemTime::now(), Instant::now()));
+        state.stage(&Poll::from(sample(power)));
         assert_eq!(state.telemetry(&config).unwrap().power, power);
         assert_eq!(state.current(&config).power, Power::OnBattery);
         assert!(state.controls(&config).is_none());
         assert_eq!(state.decision(&config).action, Action::AwaitingMetric);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacing_a_backup_mid_poll_defers_the_loss_timer_and_pending_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    config.shutdown.dry_run = false;
+    config.shutdown.contact_loss_seconds = Some(2);
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 60;
+    for reading in [Err("missing".into()), sample(Power::OnBattery)] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let mut observe = |poll| rule.observe_poll(&config, dir.path(), &live, poll, None);
+        assert!(
+            observe(Poll {
+                on_backup: true,
+                ..Poll::from(sample(Power::OnBattery))
+            })
+            .is_none()
+        );
+        let obsolete = Poll::from(reading);
+        sleep(Duration::from_secs(4)).await;
+        live.lock().unwrap().set_backups(&[]);
+        assert!(observe(obsolete).is_none());
+        {
+            let mut state = live.lock().unwrap();
+            assert!(state.checking_feeds());
+            assert_ne!(state.decision.action, Action::Pending);
+            state.feeds_changed = false;
+        }
+        let replacement = Poll::from(Err("missing".into()));
+        sleep(Duration::from_secs(5)).await;
+        assert!(observe(replacement).is_none());
+        assert_eq!(
+            live.lock().unwrap().decision(&config).remaining_seconds,
+            Some(2.)
+        );
+        sleep(Duration::from_secs(2)).await;
+        assert!(observe(Poll::from(Err("missing".into()))).is_some());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn staged_failures_and_backup_replies_belong_to_the_current_poll() {
+    let config = example();
+    let mut live = Live::default();
+    let mut backup = Live::default();
+    backup.record(
+        sample(Power::Online).unwrap(),
+        None,
+        SystemTime::now(),
+        Instant::now(),
+        config.poll_seconds,
+    );
+    sleep(Duration::from_secs(1)).await;
+    let start = Instant::now();
+    live.stage(&Poll::from(Err("new error".into())));
+    assert_eq!(live.telemetry(&config).unwrap().power, Power::Unknown);
+    assert_eq!(live.read_error(&config), Some("new error"));
+    assert_eq!(backup.current(&config).power, Power::Online);
+    assert!(!backup.replied_since(start));
+    backup.record(
+        sample(Power::Online).unwrap(),
+        None,
+        SystemTime::now(),
+        Instant::now(),
+        config.poll_seconds,
+    );
+    assert!(backup.replied_since(start));
+    live.stage(&Poll::from(sample(Power::ForcedShutdown)));
+    assert_eq!(live.read_error(&config), None);
+}
+
+#[test]
+fn history_allows_two_consecutive_timeouts_only_for_coordinated_polls() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = example();
+    config.poll_seconds = 1;
+    for (backups, seconds, gap) in [(false, 11, true), (true, 11, false), (true, 15, true)] {
+        let live = Mutex::new(Live::default());
+        let mut rule = Rule::default();
+        let poll = Poll::from(Err("timeout".into()));
+        {
+            let mut state = live.lock().unwrap();
+            if backups {
+                state.stage(&poll);
+            }
+            state.record(
+                sample(Power::Online).unwrap(),
+                None,
+                poll.acquired - Duration::from_secs(seconds),
+                poll.observed - Duration::from_secs(seconds),
+                1,
+            );
+        }
+        rule.observe_poll(&config, dir.path(), &live, poll, None);
+        let points = live.lock().unwrap().history.snapshot();
+        assert_eq!(
+            serde_json::to_value(points.last().unwrap()).unwrap()["gap"],
+            gap
+        );
     }
 }

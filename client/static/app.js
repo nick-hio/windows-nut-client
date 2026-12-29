@@ -936,8 +936,10 @@ function readTarget() {
 
 $("makeMain").onclick = () => {
   if (!targetIndex || saving || !$("connectionForm").reportValidity()) return;
-  if (connections[0].secondary && !confirm("Changing the main UPS turns off NUT secondary registration. Continue?")) return;
   const main = readTarget();
+  const registration = connections[0].secondary ? " NUT secondary registration will turn off." : "";
+  if (!confirm("Make " + sourceName(main) + " the main UPS?\n\n" +
+      sourceName(connections[0]) + " will become monitor-only." + registration)) return;
   delete main.backup_priority;
   connections[0].secondary = false;
   connections[targetIndex] = connections[0];

@@ -212,13 +212,21 @@ impl InstallWait {
         }
     }
 
-    pub fn validate(&self, config: &std::sync::Arc<crate::Config>) -> Result<()> {
+    pub fn check_deadline(&self) -> Result<()> {
         ensure!(
             self.started
                 .elapsed()
-                .is_ok_and(|age| age < Duration::from_secs(6))
-                && self.config.ptr_eq(&std::sync::Arc::downgrade(config)),
-            "Power check timed out or settings changed. Try again."
+                .is_ok_and(|age| age < Duration::from_secs(6)),
+            "Power check timed out. Try again."
+        );
+        Ok(())
+    }
+
+    pub fn validate(&self, config: &std::sync::Arc<crate::Config>) -> Result<()> {
+        self.check_deadline()?;
+        ensure!(
+            self.config.ptr_eq(&std::sync::Arc::downgrade(config)),
+            "Settings changed. Try again."
         );
         Ok(())
     }
@@ -240,6 +248,7 @@ fn service_install_wait_expires_on_config_change_or_timeout() {
     assert!(wait.validate(&original).is_ok());
     assert!(wait.validate(&config()).is_err());
     wait.started -= Duration::from_secs(7);
+    assert!(wait.check_deadline().is_err());
     assert!(wait.validate(&original).is_err());
 }
 
