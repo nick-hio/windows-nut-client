@@ -780,6 +780,7 @@ async fn pause_before_dispatch_discards_decision() {
         &live,
         Request {
             level: Urgency::LowBattery,
+            checked_backups: false,
             acquired: SystemTime::now(),
             observed: Instant::now(),
         },
@@ -3460,12 +3461,16 @@ async fn only_an_in_flight_emergency_can_outlast_a_second_feed_timeout() {
     let mut live = Live::default();
     let request = Request {
         level: Urgency::ForcedShutdown,
+        checked_backups: false,
         acquired: SystemTime::now(),
         observed: Instant::now(),
     };
     sleep(Duration::from_secs(11)).await;
     assert!(!live.request_fresh(&config, request, Power::Unknown));
-    live.backups = Arc::new([(config.nut.clone(), Arc::default())]);
+    let request = Request {
+        checked_backups: true,
+        ..request
+    };
     assert!(live.request_fresh(&config, request, Power::Unknown));
     assert!(!live.request_fresh(&config, request, Power::ForcedShutdown));
     assert!(!live.request_fresh(
@@ -3539,4 +3544,31 @@ async fn a_new_backup_check_blocks_a_command_woken_by_the_previous_poll() {
         Some(request.level),
     );
     assert!(command.await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn new_main_reading_updates_the_badge_without_exposing_obsolete_controls() {
+    let mut config = example();
+    config.shutdown.on_battery_seconds = Some(0);
+    config.shutdown.delay_seconds = 60;
+    let dir = tempfile::tempdir().unwrap();
+    let live = Mutex::new(Live::default());
+    Rule::default().observe(
+        &config,
+        dir.path(),
+        &live,
+        sample(Power::OnBattery),
+        SystemTime::now(),
+        None,
+    );
+    let mut state = live.lock().unwrap();
+    assert!(state.controls(&config).is_some());
+    state.checking_feeds = Some(Arc::default());
+    for power in [Power::ForcedShutdown, Power::Online] {
+        state.pending_sample = Some((sample(power).unwrap(), SystemTime::now(), Instant::now()));
+        assert_eq!(state.telemetry(&config).unwrap().power, power);
+        assert_eq!(state.current(&config).power, Power::OnBattery);
+        assert!(state.controls(&config).is_none());
+        assert_eq!(state.decision(&config).action, Action::AwaitingMetric);
+    }
 }

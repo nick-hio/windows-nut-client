@@ -70,6 +70,7 @@ impl Urgency {
 #[derive(Clone, Copy)]
 struct Request {
     level: Urgency,
+    checked_backups: bool,
     acquired: SystemTime,
     observed: Instant,
 }
@@ -615,12 +616,13 @@ impl Live {
 
     // A confirmed emergency can span a hook and two consecutive feed
     // timeouts. Allow one extra NUT timeout only for an in-flight emergency
-    // across a missing main reading. Never extend telemetry or timers.
+    // across a missing main reading. Use the original poll, since removing
+    // a backup cannot reclaim time already spent waiting for it.
     fn request_fresh(&self, config: &Config, r: Request, power: Power) -> bool {
         let extra = if r.level > Urgency::Normal
             && power == Power::Unknown
             && !self.on_backup
-            && !self.backups.is_empty()
+            && r.checked_backups
         {
             5
         } else {
@@ -656,18 +658,15 @@ impl Live {
         }
     }
 
-    // The main can answer long before a backup times out. If the last
-    // complete poll expires, show the replacement if it has arrived.
-    // If both reads are slow, show unknown until a fresh reading arrives.
-    // Only a complete poll may authorize a power action or handoff.
+    // Show the main and backup readings as they arrive. Only a complete
+    // poll may authorize a power action or handoff. If both reads are slow,
+    // show unknown until a fresh reading arrives.
     pub fn telemetry(&self, config: &Config) -> Option<&Sample> {
-        if self.fresh(config) {
-            return Some(&self.sample);
-        }
         self.pending_sample
             .as_ref()
             .filter(|(_, wall, at)| fresh(*wall, *at, config))
             .map(|(sample, _, _)| sample)
+            .or_else(|| self.fresh(config).then_some(&self.sample))
     }
 
     pub fn controls(&self, config: &Config) -> Option<Control> {
@@ -753,14 +752,22 @@ impl Live {
     }
 
     pub fn decision(&self, config: &Config) -> Decision {
-        if !self.fresh(config)
-            && !(self.checking_feeds.is_some()
-                && self.cycle_fresh(config)
-                && self
-                    .telemetry(config)
-                    .is_some_and(|sample| sample.power == self.sample.power))
-        {
+        let fresh = self.fresh(config);
+        if !fresh && !(self.checking_feeds() && self.cycle_fresh(config)) {
             return Decision::default();
+        }
+        let Some(reading) = self.telemetry(config) else {
+            return Decision::default();
+        };
+        // A new main reading can precede the full backup decision. Do
+        // not attach a previous countdown or its controls to a new state.
+        if reading.power != self.sample.power {
+            if matches!(self.decision.action, Action::Pending | Action::DryRun) {
+                return Decision::action(Action::AwaitingMetric);
+            }
+            if !fresh {
+                return Decision::default();
+            }
         }
         let mut decision = self.decision.clone();
         let start = if self.sample.power == Power::Unknown {
@@ -1229,7 +1236,8 @@ impl Rule {
         {
             done.notify_waiters();
         }
-        state.pending_sample = None;
+        // Only polls with backup checks stage a main reading.
+        let checked_backups = state.pending_sample.take().is_some();
         self.control = state.control;
         // Bridge intermittent outages for one minute or three slow poll
         // intervals, whichever is longer. Never extend telemetry freshness.
@@ -1326,6 +1334,7 @@ impl Rule {
         state.control = self.control;
         state.latest_decision = decision.clone();
         let request = Request {
+            checked_backups,
             level: Urgency::for_sample(&config.shutdown, sample.power),
             acquired,
             observed: now,

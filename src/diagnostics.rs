@@ -150,7 +150,14 @@ pub async fn read(State(app): State<Shared>, headers: HeaderMap) -> Reply {
     let versions = nut::versions(&config.nut, &secrets).await.ok();
     let lines = logs.await.ok().and_then(Result::ok);
     let server = app.lock().await;
-    if server.config.nut != config.nut || server.config.additional != config.additional {
+    // Rank changes do not affect the connection or the secrets used to mask logs.
+    if server.config.additional.len() != config.additional.len()
+        || !server
+            .config
+            .devices()
+            .zip(config.devices())
+            .all(|(now, old)| now.same_poll(old))
+    {
         return Err((
             StatusCode::CONFLICT,
             "Connection changed. Refresh diagnostics.".into(),

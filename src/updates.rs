@@ -195,6 +195,54 @@ fn check_restart_power(state: &crate::Live, config: &crate::Config) -> Result<()
     Ok(())
 }
 
+// The native window can retry while a poll is running, but approval
+// is only for this configuration and one bounded wait.
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+pub(crate) struct InstallWait {
+    started: std::time::SystemTime,
+    config: std::sync::Weak<crate::Config>,
+}
+
+#[cfg(any(test, all(windows, not(feature = "test-recorder"))))]
+impl InstallWait {
+    pub fn new(config: &std::sync::Arc<crate::Config>) -> Self {
+        Self {
+            started: std::time::SystemTime::now(),
+            config: std::sync::Arc::downgrade(config),
+        }
+    }
+
+    pub fn validate(&self, config: &std::sync::Arc<crate::Config>) -> Result<()> {
+        ensure!(
+            self.started
+                .elapsed()
+                .is_ok_and(|age| age < Duration::from_secs(6))
+                && self.config.ptr_eq(&std::sync::Arc::downgrade(config)),
+            "Power check timed out or settings changed. Try again."
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn service_install_wait_expires_on_config_change_or_timeout() {
+    let config = || {
+        std::sync::Arc::new(
+            crate::config::parse(
+                include_str!("../config.example.yaml"),
+                &crate::config::Secrets::test(),
+            )
+            .unwrap(),
+        )
+    };
+    let original = config();
+    let mut wait = InstallWait::new(&original);
+    assert!(wait.validate(&original).is_ok());
+    assert!(wait.validate(&config()).is_err());
+    wait.started -= Duration::from_secs(7);
+    assert!(wait.validate(&original).is_err());
+}
+
 // An unconfigured dry-run monitor can move to the service before the first
 // UPS connection. Never interrupt a known outage or a live power action.
 #[cfg(any(test, all(windows, not(feature = "test-recorder"))))]

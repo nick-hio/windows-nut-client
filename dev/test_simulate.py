@@ -370,6 +370,12 @@ class SimulationTest(unittest.TestCase):
                 self.assertFalse((directory / "requests.txt").exists())
 
     def test_late_online_reply_from_a_demoted_backup_cannot_veto_fsd(self):
+        self.check_demotion_during_fsd(timeouts=False)
+
+    def test_demoting_last_backup_does_not_shorten_fsd_lifetime(self):
+        self.check_demotion_during_fsd(timeouts=True)
+
+    def check_demotion_during_fsd(self, timeouts):
         from threading import Event
         from simulate import NutHandler
         with simulation(record=True) as (nut, directory, port, _):
@@ -390,7 +396,9 @@ class SimulationTest(unittest.TestCase):
             def delayed(handler, parts, authenticated):
                 if parts == ["LIST", "VAR", "network"]:
                     backup.set()
-                    release.wait(4)
+                    release.wait(5.5 if timeouts else 4)
+                if parts == ["LIST", "VAR", "office"] and timeouts and main.is_set():
+                    time.sleep(5.5)
                 if parts == ["LIST", "VAR", "office"] and not main.is_set():
                     nut.change(["fsd"])
                     reply = original(handler, parts, authenticated)
@@ -403,11 +411,12 @@ class SimulationTest(unittest.TestCase):
                 self.assertTrue(main.wait(4) and backup.wait(4))
                 del doc["config"]["additional"][1]["backup_priority"]
                 api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
-                release.set()
-                deadline = time.monotonic() + 6
+                if not timeouts:
+                    release.set()
+                deadline = time.monotonic() + (14 if timeouts else 6)
                 while not (directory / "requests.txt").exists():
                     if time.monotonic() >= deadline:
-                        self.fail("Late reply from a monitor-only UPS suppressed forced shutdown")
+                        self.fail("Demoting the backup suppressed forced shutdown")
                     time.sleep(0.1)
 
     def test_backup_recovery_during_hook(self):
