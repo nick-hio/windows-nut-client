@@ -153,11 +153,15 @@ You can also edit `hooks.yaml` beside the configuration. Protect the folder and 
 ```yaml
 - event: on_battery
   program: 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
-  args: ['-NoProfile', '-File', 'C:\UPS\notify.ps1']
+  args:
+    - '-NoProfile'
+    - '-File'
+    - 'C:\UPS\notify.ps1'
 - event: online
   after_seconds: 15
   program: 'C:\UPS\report.exe'
-  args: ['restored']
+  args:
+    - 'restored'
 - event: before_shutdown
   program: 'C:\UPS\flush.exe'
 ```

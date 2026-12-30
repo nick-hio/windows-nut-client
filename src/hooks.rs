@@ -275,7 +275,26 @@ pub async fn edit(
     let raw = match (edit.yaml, edit.entries) {
         (Some(raw), None) => crate::config::normalize(&raw),
         (None, Some(entries)) => {
-            serde_saphyr::to_string(&entries).map_err(|e| invalid(e.into()))?
+            // The editor JSON needs args even when the YAML can omit them.
+            #[derive(Serialize)]
+            struct YamlHook<'a> {
+                event: Event,
+                program: &'a Path,
+                #[serde(skip_serializing_if = "<[String]>::is_empty")]
+                args: &'a [String],
+                after_seconds: u64,
+            }
+            let hooks: Vec<_> = entries
+                .iter()
+                .map(|h| YamlHook {
+                    event: h.event,
+                    program: &h.program,
+                    args: &h.args,
+                    after_seconds: h.after_seconds,
+                })
+                .collect();
+            let options = serde_saphyr::ser_options! { compact_list_indent: false };
+            serde_saphyr::to_string_with_options(&hooks, options).map_err(|e| invalid(e.into()))?
         }
         (None, None) if !edit.save => current,
         _ => return Err(invalid(anyhow::anyhow!("Supply either entries or YAML"))),

@@ -60,6 +60,10 @@ class SimulationTest(unittest.TestCase):
             entry = marker_hook("on_battery", "event.txt")
             draft = dict(code=code, revision=doc["revision"], entries=[entry])
             preview = api(port, "hooks", token, draft)
+            self.assertIn("  args:\n    - ", preview["yaml"])
+            no_args = api(port, "hooks", token, dict(draft, entries=[dict(entry, args=[])]))
+            self.assertNotIn("args:", no_args["yaml"])
+            self.assertEqual(no_args["entries"][0]["args"], [])
             path = directory / "hooks.yaml"
             self.assertFalse(path.exists())
             with self.assertRaisesRegex(RuntimeError, "422"):
