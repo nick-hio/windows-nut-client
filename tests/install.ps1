@@ -191,6 +191,8 @@ public class Unresponsive : ServiceBase {
     public static void Main() { ServiceBase.Run(new Unresponsive()); }
 }
 '@ -ReferencedAssemblies 'System.ServiceProcess.dll','System.dll' -OutputAssembly $hung -OutputType ConsoleApplication
+    # Simulate a newer candidate even when both executables use the same CI build.
+    $env:WNC_CANDIDATE_VERSION = '0.9999.1'
     $cases = 'normal','missing-marker','locked-rollback','exit','hung','pending','stopping'
     if ($Published) { $cases += 'published-normal','published-missing-marker' }
     foreach ($case in $cases) {

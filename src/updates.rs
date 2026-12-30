@@ -43,11 +43,14 @@ pub struct State {
 }
 impl State {
     pub fn new(restart: watch::Sender<bool>, path: &Path, updating: bool) -> Self {
-        // Even the v0.2.222 helper writes the rejected version before
-        // attempting rollback. Running that version means it wasn't restored.
+        // New helpers mark the candidate before handoff. v0.2.222 marks
+        // it on rejection. Either way, treat that version as unconfirmed.
         let (rollback, pause) = match std::fs::read_to_string(path.with_added_extension("rollback"))
         {
-            Ok(tag) if tag == CURRENT => (None, Some("The rollback marker names this version.")),
+            Ok(tag) if tag.trim_start_matches('v') == CURRENT => {
+                (None, Some("The rollback marker names this version."))
+            }
+            Ok(tag) if newer(&tag).is_err() => (None, Some("Invalid rollback marker.")),
             Ok(tag) => (Some(tag), None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
             Err(_) => (None, Some("Cannot read the rollback marker.")),
@@ -140,6 +143,8 @@ fn rejected_binary_cannot_overwrite_its_backup_after_restart() {
     let restored = restart();
     assert!(!restored.install_paused);
     assert_eq!(restored.rollback.as_deref(), Some("0.9999.1"));
+    std::fs::write(&marker, "unknown").unwrap();
+    assert!(restart().install_paused);
     std::fs::remove_file(&marker).unwrap();
     assert!(!restart().install_paused);
     std::fs::create_dir(&marker).unwrap();
@@ -247,6 +252,12 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                     crate::ready::Ready::signal(name)
                         .context(Preflight("Cannot signal update helper"))
                 })?;
+                // The helper also clears this file. Cover a helper exiting
+                // just after the signal, including retries from v0.2.222.
+                let rollback = path.with_added_extension("rollback");
+                if std::fs::read_to_string(&rollback).is_ok_and(|v| v == CURRENT) {
+                    let _ = std::fs::remove_file(rollback);
+                }
                 archive.resume_retention(config);
                 // A successful manual retry supersedes the old rejection.
                 server.updates.install_paused = false;
@@ -904,6 +915,56 @@ fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Res
     anyhow::bail!("Update helper failed to acknowledge startup")
 }
 
+// A readable marker can still be locked against replacement. Save the
+// candidate before signalling readiness, while the original is monitoring.
+#[cfg(any(test, windows))]
+fn reserve_rollback(
+    path: &Path,
+    version: &str,
+    commit: impl FnOnce() -> Result<String>,
+) -> Result<String> {
+    let previous = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).context("Cannot read rollback marker"),
+    };
+    crate::config::write(path, version).context("Cannot save rollback marker")?;
+    match commit() {
+        Ok(start) => Ok(start),
+        Err(error) => {
+            match previous {
+                Some(bytes) => crate::config::write_bytes(path, &bytes),
+                None => std::fs::remove_file(path).map_err(Into::into),
+            }
+            .context("Update cancelled. Cannot restore previous rollback marker")?;
+            Err(error)
+        }
+    }
+}
+
+#[test]
+fn reserve_recovery_before_accepting_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.rollback");
+    let reserve = |ok: bool| {
+        reserve_rollback(&path, "0.2.3", || {
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.3");
+            ensure!(ok, "cancelled");
+            Ok("start".into())
+        })
+    };
+    assert!(reserve(false).is_err());
+    assert!(!path.exists());
+    std::fs::write(&path, "0.2.2").unwrap();
+    assert!(reserve(false).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.2");
+    reserve(true).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.3");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(reserve_rollback(&path, "0.2.4", || panic!("handed off without a marker")).is_err());
+}
+
 // Open the parent before acknowledging readiness. An open process handle
 // stays valid across PID reuse and requires no filesystem access after commit.
 #[cfg(windows)]
@@ -950,23 +1011,32 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
     let rollback = path.with_added_extension("rollback");
     let dir = path.parent().unwrap();
     let lock = fs::File::open(path.with_added_extension("lock"))?;
-    let started = if let Ok(ready) = std::env::var("WNC_HELPER_READY") {
-        await_commit(&ready)?
+    let version = std::env::var("WNC_CANDIDATE_VERSION").unwrap_or_else(|_| "unknown".into());
+    let (started, reserved) = if let Ok(ready) = std::env::var("WNC_HELPER_READY") {
+        (
+            reserve_rollback(&rollback, &version, || await_commit(&ready))?,
+            true,
+        )
     } else {
         // Direct recovery invocations have no live parent.
         lock.lock_shared()?;
-        fs::read_to_string(&marker)
-            .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis().to_string())
+        let start = fs::read_to_string(&marker)
+            .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis().to_string());
+        (start, crate::config::write(&rollback, &version).is_ok())
     };
     drop(lock);
     // Windows releases the image a little after the configuration lock.
     let mut replaced = false;
-    for _ in 0..100 {
-        if fs::rename(staged, &exe).is_ok() {
-            replaced = true;
-            break;
+    if reserved {
+        for _ in 0..100 {
+            if fs::rename(staged, &exe).is_ok() {
+                replaced = true;
+                break;
+            }
+            sleep(Duration::from_millis(50));
         }
-        sleep(Duration::from_millis(50));
+    } else {
+        crate::log::update(dir, "Cannot save rollback marker. Skipping installation.");
     }
     if !replaced {
         let _ = fs::remove_file(staged);
@@ -1069,13 +1139,6 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
     };
     if !ready {
         crate::log::update(dir, "Candidate did not start. Restoring previous monitor.");
-        let version = std::env::var("WNC_CANDIDATE_VERSION").unwrap_or_else(|_| "unknown".into());
-        let record_rejection = || {
-            crate::config::write(&rollback, &version).inspect_err(|_| {
-                crate::log::update(dir, "Cannot save the rollback marker. Verify the running version and preserve the backup before another update.");
-            })
-        };
-        let recorded = record_rejection().is_ok();
         let deadline = Instant::now() + Duration::from_secs(15);
         let restored = loop {
             match fs::rename(&previous, &exe) {
@@ -1084,9 +1147,6 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
                 Err(_) => sleep(Duration::from_millis(100)),
             }
         };
-        if !recorded {
-            let _ = record_rejection();
-        }
         let _ = crate::config::write(&marker, &started);
         if let Err(e) = restored {
             // A controlled rejection suppresses SCM failure actions. If
@@ -1099,8 +1159,13 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             return Err(e.into());
         }
         restore(Restart::Restore).context("Rollback failed")?;
-    } else {
-        let _ = fs::remove_file(rollback);
+    } else if let Err(e) = fs::remove_file(rollback)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::log::update(
+            dir,
+            "Update accepted, but the rollback marker could not be cleared. Check OPERATIONS.md before restarting.",
+        );
     }
     Ok(())
 }

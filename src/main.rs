@@ -932,7 +932,10 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
     if result.is_err() && !args.check {
         // Parser diagnostics can contain configuration text. Keep them off disk.
         #[cfg(windows)]
-        if args.ready_event.is_some()
+        if args
+            .ready_event
+            .as_deref()
+            .is_some_and(ready::Ready::is_candidate)
             && let Err(error) = &result
             && let Some(reason) = error.downcast_ref::<Preflight>()
         {
@@ -1030,12 +1033,10 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             .as_deref()
             .is_some_and(|s| s.starts_with(service::INSTALL_EVENT));
     #[cfg(windows)]
-    let restoring = args
+    let updating = args
         .ready_event
         .as_deref()
-        .is_some_and(|s| s.starts_with(ready::RESTORE_EVENT));
-    #[cfg(windows)]
-    let updating = !installing && !restoring && args.ready_event.is_some();
+        .is_some_and(ready::Ready::is_candidate);
     #[cfg(not(windows))]
     let updating = false;
     // Only reject recoverable errors when a helper can restore monitoring.
@@ -1048,9 +1049,11 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     if !args.check && !updating {
         ensure_config(path)?;
     }
-    let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-    let secrets = Arc::new(Secrets::load(dir)?);
-    let mut config = config::parse(&raw, &secrets)?;
+    let raw = config::read(path).context(Preflight("Cannot read the configuration file"))?;
+    let secrets =
+        Arc::new(Secrets::load(dir).context(Preflight("Cannot load environment settings"))?);
+    let mut config =
+        config::parse(&raw, &secrets).context(Preflight("Invalid monitor configuration"))?;
     if let Err(error) = credentials::load(path, &mut config) {
         if strict() {
             return Err(error.context(Preflight(

@@ -1,14 +1,14 @@
 # Exercise the real restart helper with two isolated dry-run executables.
 param([Parameter(Mandatory)][string]$Binary, [string]$Previous = $Binary)
 $ErrorActionPreference = 'Stop'
-$scenarios = 'no-lock','cancel','normal','exit','hung','write-failure','lost-helper'
+$scenarios = 'no-lock','cancel','normal','exit','hung','write-failure','lost-helper','locked-marker'
 if ($Previous -ne $Binary) { $scenarios = 'normal','write-failure' }
 foreach ($scenario in $scenarios) {
     $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     New-Item -ItemType Directory -Path $root | Out-Null
     $exe = Join-Path $root 'wnc.exe'
     $helperPath = Join-Path $root 'wnc.previous.exe'
-    $helper = $ack = $parent = $null
+    $helper = $ack = $parent = $markerLock = $null
     try {
         Copy-Item -LiteralPath $Previous -Destination $helperPath
         Copy-Item -LiteralPath $Previous -Destination $exe
@@ -66,15 +66,25 @@ with sqlite3.connect(sys.argv[1]) as db:
         $info.Arguments = '--finish-update "{0}" --no-window --port 0' -f $staged
         $info.EnvironmentVariables['WNC_HELPER_READY'] = $eventName
         $info.EnvironmentVariables['WNC_HELPER_PARENT'] = [string]$parent.Id
+        $info.EnvironmentVariables['WNC_CANDIDATE_VERSION'] = '0.9999.1'
+        if ($scenario -eq 'locked-marker') {
+            [IO.File]::WriteAllText("$root/config.yaml.rollback", '0.9999.0')
+            $markerLock = [IO.File]::OpenRead("$root/config.yaml.rollback")
+        }
         $helper = [Diagnostics.Process]::Start($info)
-        if ($scenario -eq 'no-lock') {
+        if ($scenario -in 'no-lock','locked-marker') {
             if (!$helper.WaitForExit(10000) -or !$helper.ExitCode -or $ack.WaitOne(0)) { throw 'Helper acknowledged a failed preflight' }
+            if ($scenario -eq 'locked-marker' -and
+                ($parent.HasExited -or !(Test-Path $staged) -or [IO.File]::ReadAllText("$root/config.yaml.rollback") -ne '0.9999.0')) {
+                throw 'Locked rollback marker did not preserve the old process and recovery state'
+            }
             continue
         }
         if (!$ack.WaitOne(10000)) { throw 'Helper did not acknowledge readiness' }
         if ($scenario -eq 'cancel') {
             $helper.StandardInput.Close()
             if (!$helper.WaitForExit(10000) -or !$helper.ExitCode -or !(Test-Path $staged)) { throw 'Cancelled handoff replaced the monitor' }
+            if (Test-Path "$root/config.yaml.rollback") { throw 'Cancelled handoff left a rejection' }
             continue
         }
         $gapStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 5000
@@ -112,6 +122,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         }
         if (!$status.dry_run -or $status.history[0].update -ne $gapStart) { throw 'Missing update gap in dry run' }
     } finally {
+        if ($markerLock) { $markerLock.Dispose() }
         if ($helper -and !$helper.HasExited) { $helper.Kill(); $helper.WaitForExit() }
         if ($ack) { $ack.Dispose() }
         if ($parent -and !$parent.HasExited) { $parent.Kill(); $parent.WaitForExit() }

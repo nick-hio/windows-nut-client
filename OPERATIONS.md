@@ -198,7 +198,9 @@ Check `monitor.log` for the reason if startup fails. If Windows blocks rollback,
 
 After a blocked rollback or loss of the helper, WNC can check for releases. It pauses manual and scheduled installs to preserve `wnc.previous.exe`. If `config.yaml.rollback` names the running version, installs and history cleanup stay paused across restarts. Stop WNC, back up its folder and restore a known working release. If you have verified the running version, dashboard access, live readings and saved history and choose to keep it, move the rollback marker to the backup while WNC is stopped. Then restart WNC.
 
-If WNC cannot read the rollback marker, it also pauses installs and cleanup. Restore access to the marker and restart WNC. Updates started by the new monitor also stop before handoff if saved dashboard credentials are missing or differ from the running monitor. The v0.2.222 monitor cannot make this comparison.
+Updates started by the new monitor record the incoming version before handoff. If WNC cannot save the marker, the original monitor keeps running. Cancellation restores the previous marker. Acceptance clears it. If the marker is unreadable or invalid, WNC pauses installs and cleanup. Check the file and its permissions before restarting.
+
+The new monitor also stops the handoff if saved dashboard credentials are missing or differ from the running monitor. The v0.2.222 monitor cannot make this comparison.
 
 Use a private, writable directory with one monitor per executable. Rollback replaces the executable only. It does not undo database changes. If WNC reports an incompatible database, keep the files together and use a compatible version. Before manual recovery, stop WNC and back up its private directory, including SQLite sidecar files.
 
