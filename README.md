@@ -6,14 +6,14 @@ Monitor multiple UPS devices through Network UPS Tools (NUT). Each Windows PC ca
 
 ## Run on Windows
 
-Download **windows-nut-client-x64.zip** from the [latest release](https://github.com/nick-hio/windows-nut-client/releases/latest). For changes still on `dev`, [build that branch from source](#development).
+Download **windows-nut-client-x64.zip** from the [latest release](https://github.com/nick-hio/windows-nut-client/releases/latest). For changes still on `dev`, [build that branch from source](OPERATIONS.md#development).
 
 Extract the package to a private, writable folder. Protect the executable, settings and credentials. Anyone with dashboard access can control shutdown.
 
 Choose **one** way to run the monitor on each PC.
 
 - **While signed in**, open `wnc.exe` and select **Open dashboard**. Closing the window keeps monitoring in the tray by default. Choose **Exit** from the tray to stop. Signing out stops monitoring.
-- **Before sign-in**, [install the Windows service](OPERATIONS.md#start-at-system-startup). To switch from the desktop app, save changes, connect to mains and select **Run unattended**. The service runs as SYSTEM. History and hooks stay in the original folder.
+- To monitor **before sign-in and after sign-out**, [install the Windows service](OPERATIONS.md#start-at-system-startup). To switch from the desktop app, save changes, put any environment credentials in `.env`, connect to mains and select **Run unattended**. The service runs as SYSTEM. History and hooks stay in the original folder.
 
 ## Connect to your UPS
 

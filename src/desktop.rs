@@ -61,7 +61,7 @@ pub fn service_installed() {
         MessageBoxW(
             null_mut(),
             w!(
-                "WindowsNUTMonitor is installed. Check Windows Services and monitor.log for status and port. If installation left a stopped Manual service, follow the interrupted installation steps in OPERATIONS.md."
+                "WindowsNUTMonitor is installed. Check Windows Services and monitor.log for status and port. If installation left a stopped Manual service, follow the interrupted installation steps in OPERATIONS.md in the latest release ZIP."
             ),
             TITLE,
             MB_ICONINFORMATION,
