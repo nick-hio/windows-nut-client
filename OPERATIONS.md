@@ -190,21 +190,32 @@ Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Rest
 
 Windows x64 builds check GitHub at startup and every six hours. In **Preferences**, select **Check for updates** or **Install now**. Automatic installation defaults to off. Enable it and save a weekday and time in the monitor PC’s local time zone. The monitor must be running during that minute.
 
-Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and runs `--check` with the staged binary. The check rejects unreadable credentials and unsupported database versions or history layouts. Service installation also checks the destination archive. If it is damaged, stop WNC and move the archive and its SQLite sidecar files together to a private backup before retrying. Installation requires fresh mains power, an idle shutdown policy, any required live secondary registration and confirmation that queued readings were saved. If the history database stays unavailable, WNC keeps monitoring and defers installation. A scheduled install waits up to an hour for mains power, idle rules and required secondary registration. If the final checks fail, use **Install now** or wait for the next scheduled install. Editing the configuration or restarting cancels that pending install. Manual installs can be retried on mains power. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
+Polling continues while WNC downloads the release, checks its GitHub SHA-256 digest and runs `--check` with the new binary. The check rejects unreadable credentials, unsupported database versions and incompatible history layouts. Service installation also checks the destination archive. If it is damaged, stop WNC and move the archive and its SQLite sidecar files together to a private backup before retrying.
 
-The new monitor must bind the dashboard port, load credentials and save a main UPS poll and the update gap. Outside dry run it also needs a fresh power reading and any required secondary registration. While startup is pending, WNC retries failed live polls early. History cleanup waits for acceptance. If startup fails, the helper tries to restore the previous binary. The restored monitor can resume polling while history storage is unavailable. If the helper disappears, follow the rollback marker steps below before restarting.
+Installation requires fresh mains power, idle shutdown rules, any required secondary registration and confirmation that queued readings were saved. If history storage stays unavailable, WNC keeps monitoring and defers installation. A scheduled install waits up to an hour for power, idle rules and registration. Editing settings or restarting cancels that wait. If the final checks fail, use **Install now** on mains power or wait for the next scheduled install.
 
-Check `monitor.log` for the reason if startup fails. If Windows blocks rollback, the new helper tries to restart the installed monitor with history cleanup suspended. Check the running version and restore the backup manually if needed. When upgrading from v0.2.222, the old helper relies on Windows service recovery if rollback is blocked. Desktop installs have no such fallback. Check that monitoring resumed and start WNC if needed.
+The service or desktop process restarts with its existing settings. The new monitor must bind the dashboard port, load credentials and save a main UPS poll and the update gap. Outside dry run it also needs a fresh power reading and any required secondary registration. WNC retries failed live polls early and delays history cleanup until acceptance. Sign in again and check **History** for the highlighted monitoring gap.
 
-After a blocked rollback or loss of the helper, WNC can check for releases. It pauses manual and scheduled installs to preserve `wnc.previous.exe`. If the helper disappears during startup, the new monitor saves its own version in `config.yaml.rollback`. If it cannot save the file, back up the previous executable before restarting. While the marker names the running version, installs and history cleanup stay paused across restarts. Stop WNC, back up its folder and restore a known working release. If you have verified the running version, dashboard access, live readings and saved history and choose to keep it, move the rollback marker to the backup while WNC is stopped. Then restart WNC.
+**If startup fails**
 
-Updates started by the new monitor record the incoming version before handoff. If WNC cannot save the marker, the original monitor keeps running. Cancellation or a blocked executable swap restores the previous marker. Acceptance clears it. If power or the helper fails mid-update, WNC may skip that release automatically. After checking the running version and storage, use **Install now** to retry. If the marker is unreadable or invalid, WNC pauses installs and cleanup. Check the file and its permissions before restarting.
+Check `monitor.log`. The helper tries to restore the previous binary. The restored monitor can resume polling while history storage is unavailable. If Windows blocks rollback, the new helper tries to restart the installed monitor with cleanup suspended. Check the running version and verify that monitoring resumed.
 
-The new monitor also stops the handoff if saved dashboard credentials are missing or differ from the running monitor. The v0.2.222 monitor cannot make this comparison.
+When upgrading from v0.2.222, the new monitor records its version as soon as it locks the configuration. If rollback is blocked, the old helper relies on Windows service recovery. Desktop installs have no such fallback. Start WNC manually if needed.
 
-Use a private, writable directory with one monitor per executable. Rollback replaces the executable only. It does not undo database changes. If WNC reports an incompatible database, keep the files together and use a compatible version. Before manual recovery, stop WNC and back up its private directory, including SQLite sidecar files.
+Later updates record the incoming version in `config.yaml.rollback` before handoff. WNC keeps the original monitor running if it cannot save this marker or if the saved dashboard credentials are missing or differ from the running monitor. The v0.2.222 monitor cannot make these checks. Cancellation or a blocked swap restores the previous marker. Acceptance clears it.
 
-Automatic installation skips that release after rollback. You can retry manually after WNC has saved the previous update gap in SQLite. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
+After rollback or an interruption before the swap, automatic installs may skip that version. After verifying monitoring and storage, use **Install now** to retry once the previous update gap is saved.
+
+**If installs and history cleanup are paused**
+
+WNC protects `wnc.previous.exe` when the marker names the running version or cannot be read or validated. You can still check for releases. The pause survives restarts. If WNC could not save the marker after losing its helper, back up the previous executable before restarting.
+
+1. Check the running version, dashboard access, live readings and saved history.
+2. Stop WNC. After a terminal launch, use Task Manager to stop the restarted process. Back up the entire private directory, including SQLite sidecar files.
+3. To keep a verified version, move the rollback marker to the backup. Otherwise restore a trusted `wnc.exe`. Check file permissions if the marker was unreadable.
+4. Run `.\wnc.exe --check` and start WNC. Verify live readings and history again.
+
+Use a private, writable directory with one monitor per executable. Rollback replaces only the executable. It does not undo database changes. If WNC reports an incompatible database, keep the files together and use a compatible version.
 
 ## Development
 

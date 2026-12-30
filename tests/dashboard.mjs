@@ -107,6 +107,25 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
   };
 }
 
+test("recovery stays visible through update checks and prevents installs", async () => {
+  const { ui, login, replies, poll } = dashboard();
+  const updates = { current: "0.2.3", supported: true, install_paused: true, busy: true, message: "Checking for updates…" };
+  await login({ ...dry, updates });
+  assert.equal(ui.available.hidden, false);
+  assert.match(ui.available.textContent, /paused/);
+  assert.match(ui.updateMessage.textContent, /history cleanup paused/);
+  const latest = { ...updates, busy: false, latest: "0.2.4", message: "Version 0.2.4 available" };
+  replies.push({ ...dry, updates: latest });
+  await poll();
+  assert.equal(ui.checkUpdates.disabled, false);
+  assert.equal(ui.installUpdate.hidden, true);
+  assert.match(ui.updateMessage.textContent, /0.2.4/);
+  replies.push({ ...dry, updates: { ...latest, install_paused: false } });
+  await poll();
+  assert.equal(ui.installUpdate.hidden, false);
+  assert.doesNotMatch(ui.available.textContent, /paused/);
+});
+
 test("a delayed update cannot restore dry run after a live save", async () => {
   const app = dashboard();
   await app.login();

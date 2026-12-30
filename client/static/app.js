@@ -597,12 +597,16 @@ $("autoUpdate").onchange = () => {
 };
 function showUpdates(info) {
   setText("version", "Version " + info.current);
-  setText("updateMessage", info.rollback && info.rollback !== info.current
+  const paused = info.install_paused;
+  setText("updateMessage", paused
+    ? "Installs and history cleanup paused. Follow the recovery steps in OPERATIONS.md. " + info.message
+    : info.rollback && info.rollback !== info.current
     ? "Version " + info.rollback + " rolled back. " + info.message : info.message);
   $("checkUpdates").disabled = info.busy || !info.supported;
-  $("installUpdate").hidden = !info.latest || info.busy;
-  $("available").hidden = !info.latest || page === "prefs";
-  setText("available", "Version " + info.latest + " available · View updates");
+  $("installUpdate").hidden = paused || !info.latest || info.busy;
+  $("available").hidden = (!paused && !info.latest) || page === "prefs";
+  setText("available", paused ? "Installs and history cleanup paused · View updates"
+    : "Version " + info.latest + " available · View updates");
 }
 async function update(install) {
   if (install && (dirty || !await confirmAction("Restart monitoring to install the latest version? You’ll need to sign in again.", "Install now"))) {

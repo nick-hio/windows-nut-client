@@ -41,25 +41,18 @@ pub struct State {
     #[serde(skip)]
     restart: watch::Sender<bool>,
 }
-impl State {
-    #[cfg(any(windows, test))]
-    pub fn helper_lost(&mut self, path: &Path) {
-        self.busy = false;
-        self.install_paused = true;
-        self.rollback = None;
-        // v0.2.222 only recorded a rejection after the candidate exited.
-        // Keep its backup protected even if this process restarts.
-        let marker = path.with_added_extension("rollback");
-        if !std::fs::read_to_string(&marker).is_ok_and(|version| version == CURRENT)
-            && crate::config::write(&marker, CURRENT).is_err()
-        {
-            crate::log::update(
-                path.parent().unwrap(),
-                "Cannot save recovery state. Back up wnc.previous.exe before restarting WNC.",
-            );
-        }
+// v0.2.222 only records a rejection after the candidate exits. Protect
+// its backup even if startup is interrupted before the dashboard binds.
+#[cfg(any(windows, test))]
+pub fn protect_legacy_candidate(path: &Path) -> Result<()> {
+    let marker = path.with_added_extension("rollback");
+    if !std::fs::read_to_string(&marker).is_ok_and(|version| version == CURRENT) {
+        crate::config::write(&marker, CURRENT)?;
     }
+    Ok(())
+}
 
+impl State {
     pub fn new(restart: watch::Sender<bool>, path: &Path, updating: bool) -> Self {
         // New helpers mark the candidate before handoff. v0.2.222 marks
         // it on rejection. Either way, treat that version as unconfirmed.
@@ -158,9 +151,9 @@ fn lost_legacy_helper_keeps_installs_paused_after_restart() {
         if let Some(version) = prior {
             std::fs::write(&marker, version).unwrap();
         }
-        let mut candidate = State::new(watch::channel(false).0, &path, true);
-        candidate.helper_lost(&path);
-        assert!(!candidate.busy && candidate.install_paused);
+        protect_legacy_candidate(&path).unwrap();
+        let candidate = State::new(watch::channel(false).0, &path, true);
+        assert!(candidate.busy && candidate.install_paused);
         assert!(State::new(watch::channel(false).0, &path, false).install_paused);
     }
 }
@@ -556,14 +549,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
             crate::log::record(server.path.parent().unwrap(), format_args!("Update: {e}"));
             format!("Update incomplete · {e}")
         });
-        server.updates.message = if server.updates.install_paused {
-            server.updates.latest = None;
-            format!(
-                "Installs paused for recovery. Check monitor.log and verify the running version. {message}"
-            )
-        } else {
-            message
-        };
+        server.updates.message = message;
         server.updates.busy = server.updates.restarting;
     });
 }
@@ -686,6 +672,10 @@ fn stage(
     // Copy the recovery executable while polling is still independent of installation.
     let backup = tempfile::NamedTempFile::new_in(exe.parent().unwrap())?.into_temp_path();
     std::fs::copy(&exe, &backup)?;
+    std::fs::File::options()
+        .write(true)
+        .open(&backup)?
+        .sync_all()?;
     backup.persist(exe.with_file_name("wnc.previous.exe"))?;
     Ok((version, Some(staged)))
 }

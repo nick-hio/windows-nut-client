@@ -11,7 +11,7 @@ use windows_sys::Win32::{
 
 // v0.2.222 uses a bare Global\WNC-Ready-<nonce> and needs Windows service
 // recovery as a fallback. New helpers can restart after blocked rollback.
-const CANDIDATE_EVENT: &str = r"Global\WNC-Ready-Candidate-";
+pub const CANDIDATE_EVENT: &str = r"Global\WNC-Ready-Candidate-";
 pub const RESTORE_EVENT: &str = r"Global\WNC-Ready-Restore-";
 pub const BLOCKED_EVENT: &str = r"Global\WNC-Ready-Restore-Blocked-";
 

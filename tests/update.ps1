@@ -1,7 +1,7 @@
 # Exercise the real restart helper with two isolated dry-run executables.
 param([Parameter(Mandatory)][string]$Binary, [string]$Previous = $Binary)
 $ErrorActionPreference = 'Stop'
-$scenarios = 'no-lock','cancel','normal','exit','hung','write-failure','lost-helper','locked-marker','locked-exe'
+$scenarios = 'no-lock','cancel','normal','exit','hung','write-failure','lost-helper','busy-port','locked-marker','locked-exe'
 if ($Previous -ne $Binary) { $scenarios = 'normal','write-failure' }
 foreach ($scenario in $scenarios) {
     $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
@@ -39,6 +39,39 @@ with sqlite3.connect(sys.argv[1]) as db:
         }
         if ($scenario -ne 'no-lock') { New-Item "$root/config.yaml.lock" -ItemType File | Out-Null }
         $eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
+        if ($scenario -eq 'busy-port') {
+            $busy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $ack = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
+            try {
+                $busy.Start()
+                $port = $busy.LocalEndpoint.Port
+                $launch = "--no-window --port $port --ready-event $eventName"
+                $client = Start-Process $exe -ArgumentList $launch -PassThru
+                for ($i=0; $i -lt 100; $i++) {
+                    $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
+                    if ($log -match 'Dashboard unavailable on port') { break }
+                    Start-Sleep -Milliseconds 100
+                }
+                if ($i -eq 100 -or !(Test-Path "$root/config.yaml.rollback")) { throw 'Backup exposed before bind' }
+                $client.Kill()
+                $client.WaitForExit()
+                $client = Start-Process $exe -ArgumentList '--no-window --port 0' -PassThru
+                for ($i=0; $i -lt 100; $i++) {
+                    $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
+                    if ($log -match 'Installs and history cleanup paused') { break }
+                    Start-Sleep -Milliseconds 100
+                }
+                if ($i -eq 100) { throw 'Recovery state lost after interrupted startup' }
+                $client.Kill()
+                $client.WaitForExit()
+                $client = Start-Process $exe -ArgumentList $launch -PassThru
+                if (!$client.WaitForExit(15000) -or !$client.ExitCode -or $ack.WaitOne(0)) { throw 'Busy dashboard did not reject startup' }
+                if (!(Select-String -Path "$root/monitor.log" -SimpleMatch 'Update startup rejected: Cannot bind dashboard port')) {
+                    throw 'Missing busy port diagnostic'
+                }
+            } finally { $busy.Stop() }
+            continue
+        }
         if ($scenario -eq 'lost-helper') {
             'invalid: [' | Set-Content "$root/hooks.yaml" -Encoding ascii
             # No process owns the event any more. A healthy candidate is the

@@ -1022,8 +1022,9 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             .read(true)
             .write(true)
             .open(path.with_added_extension("lock"))?;
-        file.try_lock()
-            .context("Cannot lock configuration. Is another monitor running?")?;
+        file.try_lock().context(Preflight(
+            "Cannot lock configuration. Is another monitor running?",
+        ))?;
         Some(file)
     };
     #[cfg(windows)]
@@ -1033,19 +1034,32 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             .as_deref()
             .is_some_and(|s| s.starts_with(service::INSTALL_EVENT));
     #[cfg(windows)]
-    let updating = args
+    let candidate = args
         .ready_event
         .as_deref()
-        .is_some_and(ready::Ready::is_candidate);
+        .filter(|name| ready::Ready::is_candidate(name));
+    #[cfg(windows)]
+    let updating = candidate.is_some();
     #[cfg(not(windows))]
     let updating = false;
     // Only reject recoverable errors when a helper can restore monitoring.
     #[cfg(windows)]
-    let strict = || {
-        args.check || (updating && !ready::Ready::helper_gone(args.ready_event.as_deref().unwrap()))
-    };
+    let strict = || args.check || candidate.is_some_and(|name| !ready::Ready::helper_gone(name));
     #[cfg(not(windows))]
     let strict = || args.check;
+    #[cfg(windows)]
+    if !args.check
+        && candidate.is_some_and(|name| !name.starts_with(ready::CANDIDATE_EVENT))
+        && let Err(error) = updates::protect_legacy_candidate(path)
+    {
+        if strict() {
+            return Err(error.context(Preflight("Cannot save rollback marker")));
+        }
+        log::update(
+            dir,
+            "Cannot save recovery state. Back up wnc.previous.exe before restarting WNC.",
+        );
+    }
     if !args.check && !updating {
         ensure_config(path)?;
     }
@@ -1229,10 +1243,12 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let app = router(server.clone(), host);
     let listening = async {
         tokio::select! {
-            result=listen(host,port,dir,app, async {
+            result=listen(host,port,dir,app,
                 #[cfg(windows)]
-                if updating {
-                    let name = args.ready_event.as_deref().unwrap();
+                candidate.map(|name| (name, deadline)),
+                async {
+                #[cfg(windows)]
+                if let Some(name) = candidate {
                     if let Err(error) = updates::confirm_startup(&server, name, deadline).await {
                         if !ready::Ready::helper_gone(name) {
                             return Err(error);
@@ -1241,7 +1257,8 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
                         // but leave retention suspended until manual verification.
                         log::record(dir, "Update helper disappeared. Monitoring continues. Verify the installation and follow the rollback marker steps in OPERATIONS.md.");
                         let mut state = server.lock().await;
-                        state.updates.helper_lost(path);
+                        state.updates.busy = false;
+                        state.updates.install_paused = true;
                         // Never reseed or downgrade credentials after binding the listener.
                         if state.auth.publish_pending(path).is_err() {
                             log::record(dir, "Dashboard locked. Restart WNC to retry credential storage.");
@@ -1323,6 +1340,7 @@ async fn listen(
     requested: DashboardPort,
     dir: &std::path::Path,
     app: Router,
+    #[cfg(windows)] candidate: Option<(&str, std::time::Instant)>,
     on_bound: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     let mut port = requested.initial();
@@ -1352,7 +1370,20 @@ async fn listen(
                     );
                     reported = true;
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let retry = std::time::Duration::from_secs(3);
+                #[cfg(windows)]
+                if let Some((name, deadline)) = candidate
+                    && !ready::Ready::helper_gone(name)
+                {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    anyhow::ensure!(
+                        !remaining.is_zero(),
+                        Preflight("Cannot bind dashboard port")
+                    );
+                    tokio::time::sleep(retry.min(remaining)).await;
+                    continue;
+                }
+                tokio::time::sleep(retry).await;
             }
         }
     };
