@@ -249,11 +249,12 @@ def simulation(state="online", record=False):
         config = directory / "config.yaml"
         main, *additional = DEVICES
         monitors = "".join(f"  - host: {HOST}\n    port: {port}\n    ups: {name}\n" for name in additional)
+        if monitors:
+            monitors = "additional:\n" + monitors
         config.write_text(f"""nut:
   host: {HOST}
   port: {port}
   ups: {main}
-additional:
 {monitors}poll_seconds: 1
 history_days: 90
 shutdown:

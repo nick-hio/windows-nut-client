@@ -445,11 +445,7 @@ impl Edit {
         }
         let raw = match (&self.yaml, &self.config) {
             (Some(raw), _) => config::normalize(raw),
-            (_, Some(config)) => {
-                let options = serde_saphyr::ser_options! { compact_list_indent: false };
-                serde_saphyr::to_string_with_options(config, options)
-                    .map_err(|e| invalid(e.to_string()))?
-            }
+            (_, Some(config)) => config::block_yaml(config).map_err(|e| invalid(e.to_string()))?,
             _ => return Err(invalid("Provide a configuration".into())),
         };
         let mut config =
@@ -949,7 +945,7 @@ fn ensure_config(path: &std::path::Path) -> Result<()> {
         {
             let mut config: Config = serde_saphyr::from_str(&raw)?;
             config.history_days = 0;
-            raw = serde_saphyr::to_string(&config)?;
+            raw = config::block_yaml(&config)?;
         }
         std::io::Write::write_all(&mut fs::File::create_new(path)?, raw.as_bytes())?;
         log::record(path.parent().unwrap(), "Created dry-run configuration");

@@ -136,6 +136,55 @@ fn read(path: &Path) -> Result<String> {
     crate::config::read(path)
 }
 
+// The editor JSON needs args even when the YAML can omit them.
+fn hook_yaml(entries: Vec<Hook>) -> Result<String> {
+    #[derive(Serialize)]
+    struct YamlHook {
+        event: Event,
+        program: PathBuf,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        after_seconds: u64,
+    }
+    let hooks: Vec<_> = entries
+        .into_iter()
+        .map(
+            |Hook {
+                 event,
+                 program,
+                 args,
+                 after_seconds,
+             }| YamlHook {
+                event,
+                program,
+                args,
+                after_seconds,
+            },
+        )
+        .collect();
+    crate::config::block_yaml(&hooks)
+}
+
+#[test]
+fn form_yaml_preserves_hook_arguments() {
+    let hook = Hook {
+        event: Event::Online,
+        program: std::env::current_exe().unwrap(),
+        args: vec![],
+        after_seconds: 2,
+    };
+    let mut with_args = hook.clone();
+    with_args.args = vec!["first".into(), "".into(), "a: b".into()];
+    let raw = hook_yaml(vec![hook, with_args.clone()]).unwrap();
+    assert!(raw.contains("  args:\n    - first"));
+    assert_eq!(raw.matches("  args:").count(), 1);
+    let parsed = parse(&raw).unwrap();
+    assert!(parsed[0].args.is_empty());
+    assert_eq!(parsed[1].args, with_args.args);
+    assert_eq!(parsed[1].after_seconds, 2);
+    assert!(parse(&hook_yaml(vec![]).unwrap()).unwrap().is_empty());
+}
+
 fn parse(raw: &str) -> Result<Vec<Hook>> {
     let entries: Vec<Hook> = serde_saphyr::from_str(raw)?;
     ensure!(entries.len() <= MAX_JOBS, "Use at most 64 hooks");
@@ -274,28 +323,7 @@ pub async fn edit(
     }
     let raw = match (edit.yaml, edit.entries) {
         (Some(raw), None) => crate::config::normalize(&raw),
-        (None, Some(entries)) => {
-            // The editor JSON needs args even when the YAML can omit them.
-            #[derive(Serialize)]
-            struct YamlHook<'a> {
-                event: Event,
-                program: &'a Path,
-                #[serde(skip_serializing_if = "<[String]>::is_empty")]
-                args: &'a [String],
-                after_seconds: u64,
-            }
-            let hooks: Vec<_> = entries
-                .iter()
-                .map(|h| YamlHook {
-                    event: h.event,
-                    program: &h.program,
-                    args: &h.args,
-                    after_seconds: h.after_seconds,
-                })
-                .collect();
-            let options = serde_saphyr::ser_options! { compact_list_indent: false };
-            serde_saphyr::to_string_with_options(&hooks, options).map_err(|e| invalid(e.into()))?
-        }
+        (None, Some(entries)) => hook_yaml(entries).map_err(invalid)?,
         (None, None) if !edit.save => current,
         _ => return Err(invalid(anyhow::anyhow!("Supply either entries or YAML"))),
     };

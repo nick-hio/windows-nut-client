@@ -229,6 +229,11 @@ impl Nut {
     }
 }
 
+pub fn block_yaml(value: &impl Serialize) -> Result<String> {
+    let options = serde_saphyr::ser_options! { compact_list_indent: false };
+    Ok(serde_saphyr::to_string_with_options(value, options)?)
+}
+
 pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     ensure!(raw.len() <= 65536, "Configuration exceeds 64 KiB");
     let options = serde_saphyr::options! {
