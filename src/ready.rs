@@ -108,6 +108,28 @@ impl Ready {
             OpenEventW(EVENT_MODIFY_STATE, 0, wide(name).as_ptr())
         })?)
     }
+    // Only suppress service failure actions while an update helper is
+    // actually waiting. A missing or signalled event leaves recovery to SCM.
+    pub fn awaiting_candidate(name: &str) -> bool {
+        use windows_sys::Win32::{
+            Foundation::WAIT_TIMEOUT, System::Threading::SYNCHRONIZATION_SYNCHRONIZE,
+        };
+        if !name.starts_with(r"Global\WNC-Ready-")
+            || name.starts_with(crate::service::INSTALL_EVENT)
+            || name.starts_with(RESTORE_EVENT)
+        {
+            return false;
+        }
+        // SAFETY: the name is NUL terminated and the handle outlives the wait.
+        unsafe {
+            owned(OpenEventW(
+                SYNCHRONIZATION_SYNCHRONIZE,
+                0,
+                wide(name).as_ptr(),
+            ))
+            .is_ok_and(|h| WaitForSingleObject(h.as_raw_handle(), 0) == WAIT_TIMEOUT)
+        }
+    }
     pub fn helper_gone(name: &str) -> bool {
         Self::open(name).is_err_and(|e| {
             e.downcast_ref::<std::io::Error>()
@@ -130,12 +152,18 @@ fn readiness_is_specific_to_one_launch() {
     let first = Ready::create().unwrap();
     let other = Ready::create().unwrap();
     assert!(!first.signalled());
+    assert!(Ready::awaiting_candidate(&first.name));
+    assert!(!Ready::awaiting_candidate(
+        &Ready::for_restart(false).unwrap().name
+    ));
     Ready::signal(&first.name).unwrap();
+    assert!(!Ready::awaiting_candidate(&first.name));
     assert!(first.signalled() && !other.signalled());
     assert!(!Ready::helper_gone(&first.name));
     let name = first.name.clone();
     drop(first);
     assert!(Ready::helper_gone(&name));
+    assert!(!Ready::awaiting_candidate(&name));
     assert!(!Ready::helper_gone("invalid"));
 }
 

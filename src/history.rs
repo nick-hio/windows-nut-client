@@ -513,6 +513,7 @@ pub struct Archive {
     prior: Prior,
     source: String,
     days: Arc<AtomicU32>,
+    retention_deferred: bool,
     healthy: Arc<AtomicBool>,
     dropped: bool,
     recovered: Arc<OnceLock<(String, Point)>>,
@@ -769,6 +770,7 @@ impl Archive {
             writer,
             source: config.nut.source(),
             days,
+            retention_deferred: false,
             healthy,
             dropped: false,
             prior: Arc::default(),
@@ -802,8 +804,20 @@ impl Archive {
     }
     // Called before starting any poller. A rejected candidate must not
     // prune old readings under a new version's retention policy.
-    pub fn defer_retention(&self) {
+    pub fn defer_retention(&mut self) {
+        self.retention_deferred = true;
         self.days.store(0, Ordering::Relaxed);
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn update_recorded(&self) -> bool {
+        self.recovered.get().is_some()
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn resume_retention(&mut self, config: &Config) {
+        self.retention_deferred = false;
+        self.configure(config);
     }
 
     pub fn configure(&mut self, config: &Config) {
@@ -811,7 +825,9 @@ impl Archive {
             self.source = config.nut.source();
             self.prior = Arc::default();
         }
-        if self.days.swap(config.history_days, Ordering::Relaxed) != config.history_days {
+        if !self.retention_deferred
+            && self.days.swap(config.history_days, Ordering::Relaxed) != config.history_days
+        {
             let _ = self.writer.try_send(Job::Prune);
         }
     }
@@ -1064,7 +1080,11 @@ fn update_defers_retention_until_accepted() {
             .unwrap()
     };
     assert_eq!(count(), 1);
+    assert!(!archive.update_recorded());
+    // After helper loss a dashboard save must not restart pruning.
     archive.configure(&config);
+    assert!(checkpoint(&history));
+    archive.resume_retention(&config);
     history.record(now, &Sample::default(), 1);
     assert!(checkpoint(&history));
     assert_eq!(
@@ -1338,6 +1358,7 @@ fn retry_locked_marker_across_sources_and_replay_only_once() {
     // No second sample is due before the old desktop helper times out.
     assert!(checkpoint(&history));
     assert!(!marker.exists());
+    assert!(archive.update_recorded());
     assert_eq!(history.snapshot()[0].update, Some(start));
     drop(history);
     drop(archive);

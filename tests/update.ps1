@@ -42,6 +42,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         if ($scenario -eq 'lost-helper') {
             # No process owns the event any more. A healthy candidate is the
             # only monitor left and must keep serving the dashboard.
+            [IO.File]::WriteAllText("$root/config.yaml.update", [string]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 5000))
             $client = Start-Process $exe -ArgumentList "--no-window --port 0 --ready-event $eventName" -PassThru
             for ($i=0; $i -lt 150; $i++) {
                 if ($client.HasExited) { throw 'Monitor exited with the helper' }

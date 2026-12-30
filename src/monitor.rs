@@ -589,7 +589,7 @@ impl Live {
         self.observed.is_some()
     }
     // A configured polling interval can exceed the old helper's entire
-    // startup deadline. Give a failed first read one prompt retry.
+    // startup deadline. Allow the candidate to retry a failed read early.
     #[cfg(any(test, windows))]
     pub fn retry_update_poll(&self, config: &Config) -> bool {
         if !config.shutdown.dry_run

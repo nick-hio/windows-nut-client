@@ -933,7 +933,8 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
         // Parser diagnostics can contain configuration text. Keep them off disk.
         log::startup_failure(dir);
         #[cfg(all(windows, not(feature = "test-recorder")))]
-        if !args.no_window && !args.service && desktop::interactive() {
+        if args.ready_event.is_none() && !args.no_window && !args.service && desktop::interactive()
+        {
             desktop::startup_failure();
         }
     }
@@ -1143,10 +1144,10 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     }
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::set_keep_running(config.keep_running_on_close);
-    let archive = history::Archive::open(path, &config)
+    let mut archive = history::Archive::open(path, &config)
         .map_err(|e| log::record(dir, format_args!("History unavailable: {e}")))
         .ok();
-    if updating && let Some(archive) = &archive {
+    if updating && let Some(archive) = &mut archive {
         archive.defer_retention();
     }
     let history = archive

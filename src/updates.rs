@@ -182,14 +182,14 @@ pub fn start(app: Shared) {
 #[cfg(windows)]
 pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Result<()> {
     let mut ack = None;
-    let mut retried = false;
+    let mut next_retry = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         {
             let mut server = app.lock().await;
             let ready = {
                 let live = server.live.lock().unwrap();
-                if !retried {
-                    retried = live.retry_update_poll(&server.config);
+                if Instant::now() >= next_retry && live.retry_update_poll(&server.config) {
+                    next_retry = Instant::now() + Duration::from_secs(3);
                 }
                 startup_ready(&live, &server.config, &mut ack)
             };
@@ -201,13 +201,13 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                     archive,
                     ..
                 } = &mut *server;
+                let archive = archive.as_mut().context("History writer unavailable")?;
+                ensure!(archive.update_recorded(), "Missing update gap");
                 auth.confirm_update(path, || {
                     ensure!(Instant::now() < deadline, "Update startup timed out");
                     crate::ready::Ready::signal(name)
                 })?;
-                if let Some(archive) = archive {
-                    archive.configure(config);
-                }
+                archive.resume_retention(config);
                 server.updates.busy = false;
                 return Ok(());
             }
@@ -381,7 +381,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
     tokio::spawn(async move {
         let result = tokio::task::spawn_blocking(move || stage(install, rejected.as_deref())).await;
         if automatic && matches!(&result, Ok(Ok((Some(_), Some(_))))) {
-            // Keep the verified candidate while mains power is unavailable.
+            // Keep the verified candidate while power or registration recovers.
             // Bound retries so a weekly maintenance window cannot drift indefinitely.
             let mut delay = 15;
             let deadline = Instant::now() + Duration::from_secs(3600);
@@ -392,11 +392,11 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
                     if server.config.updates != schedule || server.revision() != revision {
                         break;
                     }
-                    if safe_to_restart(&server.live.lock().unwrap(), &server.config) {
+                    if check_restart_power(&server.live.lock().unwrap(), &server.config).is_ok() {
                         break;
                     }
                     server.updates.message =
-                        "Waiting for mains power to install the scheduled update".into();
+                        "Waiting for mains power, idle shutdown rules and UPS registration".into();
                 }
                 if Instant::now() >= deadline {
                     break;

@@ -190,7 +190,7 @@ public class Unresponsive : ServiceBase {
     public static void Main() { ServiceBase.Run(new Unresponsive()); }
 }
 '@ -ReferencedAssemblies 'System.ServiceProcess.dll','System.dll' -OutputAssembly $hung -OutputType ConsoleApplication
-    foreach ($scenario in 'normal','exit','hung','pending','stopping') {
+    foreach ($scenario in 'normal','missing-marker','exit','hung','pending','stopping') {
         Stop-Service WindowsNUTMonitor
         $previous = Join-Path $dir 'wnc.previous.exe'
         $exe = Join-Path $dir 'wnc.exe'
@@ -206,7 +206,9 @@ public class Unresponsive : ServiceBase {
         else { Copy-Item -LiteralPath $exe -Destination $staged }
         $marker = Join-Path $dir 'config.yaml.update'
         $gapStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-        [IO.File]::WriteAllText($marker, [string]$gapStart)
+        # A real WNC service that cannot account for the gap must reject
+        # startup. The helper supplies a fresh marker when it restores WNC.
+        if ($scenario -ne 'missing-marker') { [IO.File]::WriteAllText($marker, [string]$gapStart) }
         $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --service' -f $staged) -PassThru
         if (!$helper.WaitForExit(120000) -or $helper.ExitCode) { throw "Service update helper failed ($scenario)" }
         if ((Test-Path "$dir/config.yaml.rollback") -ne ($scenario -ne 'normal')) { throw "Wrong service rollback decision ($scenario)" }
@@ -215,7 +217,9 @@ public class Unresponsive : ServiceBase {
         $admin = New-Session
         $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
         if (!$status.dry_run) { throw 'Update changed shutdown policy' }
-        if ($status.history.update -notcontains $gapStart) { throw 'Update gap timestamp lost' }
+        if ($scenario -eq 'missing-marker') {
+            if (!($status.history.update -ge $gapStart)) { throw 'Missing rollback gap' }
+        } elseif ($status.history.update -notcontains $gapStart) { throw 'Update gap timestamp lost' }
     }
 } finally {
     Stop-Service WindowsNUTMonitor
