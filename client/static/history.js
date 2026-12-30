@@ -167,13 +167,19 @@ async function renderHistory(data) {
     if (!active()) return;
     const snapshot = { history:response.history, start:response.start, generated_at_ms:response.end, state:device.state };
     drawHistory(snapshot);
-    plotPage = { ...request, data:snapshot, layout, refreshAt:performance.now() + 30000 };
-    $("plotStale").hidden = true;
+    // The archive writer can trail a power change. Retry on the next poll
+    // once, then resume normal refreshes even if storage is still behind.
+    const behind = (response.history.at(-1)?.at ?? -Infinity) < Date.parse(device.state.sampled_at);
+    const retry = behind && cached?.data?.state.power !== device.state.power;
+    plotPage = { ...request, data:snapshot, layout, refreshAt:retry ? 0 : performance.now() + 30000 };
+    if (behind) setText("plotStale", "History is behind the latest UPS reading.");
+    $("plotStale").hidden = !behind;
     $("allEvents").disabled = false;
   } catch {
     if (!active()) return;
     plotPage = { ...request, ...cached, failed:true, refreshAt:performance.now() + 30000 };
     if (cached?.data) {
+      setText("plotStale", "History refresh failed. Showing the last available readings.");
       $("plotStale").hidden = false;
       // A stale snapshot cannot confirm that an outage is still active.
       plotPage.data = { ...cached.data, state:{} };
@@ -187,7 +193,10 @@ async function renderHistory(data) {
 function drawHistory(data) {
   const end = data.generated_at_ms,
     start = end - minutes * 60000;
-  const daily = historyWindow(data.history, data.start ?? end - 86400000, end, data.state.power, data.state.sampled_at);
+  // Only archived devices need a timestamp check. The main UPS can report
+  // a live reading before its history is committed while backups reply.
+  const sampledAt = data.start == null ? undefined : data.state.sampled_at;
+  const daily = historyWindow(data.history, data.start ?? end - 86400000, end, data.state.power, sampledAt);
   const points = daily.points.filter((p) => p.at >= start);
   const events = daily.events.filter((e) => e.at >= start);
   const intervals = daily.intervals.filter((i) => i.end >= start);

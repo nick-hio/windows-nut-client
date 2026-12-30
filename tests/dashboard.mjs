@@ -2389,6 +2389,46 @@ test("Edit rules replays the last choice on one row without undoing changes on o
   assert.equal(ui.editorsave.disabled, false);
 });
 
+test("a staged main reading keeps the outage active while a backup times out", async () => {
+  const app = dashboard();
+  const state = {power:"on_battery", sampled_at:"1970-01-01T00:00:10Z"};
+  const history = [{at:0, power:"online"}, {at:5000, power:"on_battery"}];
+  await app.login({...dry, generated_at_ms:12000, history, state});
+  assert.match(app.ui.intervals.innerHTML, /– now · 7 sec/);
+});
+
+test("Overview retries a lagging archive once per transition and marks stale readings", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const status = power => ({...dry, additional:[{...dry, ups:"rack",
+    state:{power, sampled_at:"1970-01-01T00:00:10Z"}}]});
+  const old = {start:0, end:12000, history:[{at:5000, power:"on_battery"}]};
+  const current = {...old, history:[...old.history, {at:10000, power:"online"}]};
+  await app.login(status("on_battery"));
+  ui.plotSource.value = "rack @ office:3493";
+  replies.push(old);
+  await ui.plotSource.onchange();
+  assert.doesNotMatch(ui.intervals.innerHTML, /now/);
+  assert.equal(ui.plotStale.hidden, false);
+  const count = () => reads.filter(path => path.startsWith("/api/history?")).length;
+  async function poll(power, response) {
+    app.advance(3000);
+    replies.push(status(power));
+    if (response) replies.push(response);
+    await app.poll();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await poll("on_battery", old);
+  await poll("on_battery");
+  assert.equal(count(), 2);
+  await poll("online", old);
+  assert.equal(ui.plotStale.hidden, false);
+  await poll("online", current);
+  assert.equal(count(), 4);
+  assert.equal(ui.plotStale.hidden, true);
+  assert.match(ui.events.innerHTML, /Power restored/);
+});
+
 test("stale history cannot join an old battery outage to a live reading", () => {
   const window = runInNewContext(read("history.js") + "\nhistoryWindow");
   const end = 26 * 3600000, start = end - 3600000;
