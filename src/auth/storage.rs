@@ -367,6 +367,23 @@ mod tests {
     }
 
     #[test]
+    fn losing_the_helper_does_not_reseed_a_bound_dashboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut auth = Auth::load(&path, "first password", true);
+        let hash = auth.hash.clone().unwrap();
+        assert!(
+            auth.confirm_update(&path, || anyhow::bail!("helper gone"))
+                .is_err()
+        );
+        let file = path.with_added_extension("auth.sqlite3");
+        fs::remove_file(&file).unwrap();
+        assert!(!auth.publish_pending(&path).unwrap());
+        assert!(!auth.passwordless() && !auth.locked && !file.exists());
+        assert_eq!(auth.hash, Some(hash));
+    }
+
+    #[test]
     fn failed_publication_never_opens_the_dashboard() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");

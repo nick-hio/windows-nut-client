@@ -77,9 +77,10 @@ jobs:
             throw 'Unexpected v0.2.222 executable'
           }
           ./tests/update.ps1 ./target/release/wnc.exe -Previous $previous
+          "WNC_PUBLISHED_HELPER=$previous" >> $env:GITHUB_ENV
       - name: Check Windows service installation and restart
         shell: powershell
-        run: .\tests\install.ps1
+        run: .\tests\install.ps1 -Published $env:WNC_PUBLISHED_HELPER
       - uses: actions/upload-artifact@v4
         if: github.event.action == 'closed' && github.event.pull_request.merged && github.base_ref == 'main'
         with:

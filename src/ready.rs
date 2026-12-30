@@ -12,6 +12,14 @@ use windows_sys::Win32::{
 // Keep the bare Global\WNC-Ready-<nonce> form for candidates. Released
 // helpers already use it. Only installs and restores have named prefixes.
 pub const RESTORE_EVENT: &str = r"Global\WNC-Ready-Restore-";
+pub const BLOCKED_EVENT: &str = r"Global\WNC-Ready-Restore-Blocked-";
+
+#[derive(Clone, Copy)]
+pub enum Restart {
+    Candidate,
+    Restore,
+    Blocked,
+}
 
 pub struct Ready {
     pub name: String,
@@ -32,15 +40,15 @@ fn owned(handle: HANDLE) -> std::io::Result<OwnedHandle> {
 
 impl Ready {
     pub fn create() -> Result<Self> {
-        Self::for_restart(true)
+        Self::for_restart(Restart::Candidate)
     }
-    pub fn for_restart(candidate: bool) -> Result<Self> {
+    pub fn for_restart(mode: Restart) -> Result<Self> {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce)?;
-        let prefix = if candidate {
-            r"Global\WNC-Ready-"
-        } else {
-            RESTORE_EVENT
+        let prefix = match mode {
+            Restart::Candidate => r"Global\WNC-Ready-",
+            Restart::Restore => RESTORE_EVENT,
+            Restart::Blocked => BLOCKED_EVENT,
         };
         let name = format!("{prefix}{:032x}", u128::from_le_bytes(nonce));
         // SAFETY: null selects the default ACL. The UTF-16 name is NUL terminated.
@@ -154,7 +162,10 @@ fn readiness_is_specific_to_one_launch() {
     assert!(!first.signalled());
     assert!(Ready::awaiting_candidate(&first.name));
     assert!(!Ready::awaiting_candidate(
-        &Ready::for_restart(false).unwrap().name
+        &Ready::for_restart(Restart::Restore).unwrap().name
+    ));
+    assert!(!Ready::awaiting_candidate(
+        &Ready::for_restart(Restart::Blocked).unwrap().name
     ));
     Ready::signal(&first.name).unwrap();
     assert!(!Ready::awaiting_candidate(&first.name));

@@ -1031,6 +1031,13 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let updating = !installing && !restoring && args.ready_event.is_some();
     #[cfg(not(windows))]
     let updating = false;
+    // Only reject recoverable errors when a helper can restore monitoring.
+    #[cfg(windows)]
+    let strict = || {
+        args.check || (updating && !ready::Ready::helper_gone(args.ready_event.as_deref().unwrap()))
+    };
+    #[cfg(not(windows))]
+    let strict = || args.check;
     if !args.check && !updating {
         ensure_config(path)?;
     }
@@ -1038,7 +1045,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let secrets = Arc::new(Secrets::load(dir)?);
     let mut config = config::parse(&raw, &secrets)?;
     if let Err(error) = credentials::load(path, &mut config) {
-        if args.check || updating {
+        if strict() {
             return Err(error.context(Preflight(
                 "Cannot read saved UPS passwords. Re-enter them in Devices.",
             )));
@@ -1080,7 +1087,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         .context(Preflight("Invalid WNC_PORT"))?;
     let hooks = match hooks::Hooks::load(dir) {
         Ok(hooks) => hooks,
-        Err(err) if args.check || updating => return Err(err),
+        Err(err) if strict() => return Err(err),
         Err(_) => {
             log::record(
                 dir,
@@ -1147,7 +1154,18 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let mut archive = history::Archive::open(path, &config)
         .map_err(|e| log::record(dir, format_args!("History unavailable: {e}")))
         .ok();
-    if updating && let Some(archive) = &mut archive {
+    // A blocked rollback may leave the rejected binary in place. Let it
+    // monitor without deleting history until the operator restarts WNC.
+    #[cfg(windows)]
+    let blocked = args
+        .ready_event
+        .as_deref()
+        .is_some_and(|s| s.starts_with(ready::BLOCKED_EVENT));
+    #[cfg(not(windows))]
+    let blocked = false;
+    if (updating || blocked)
+        && let Some(archive) = &mut archive
+    {
         archive.defer_retention();
     }
     let history = archive
@@ -1205,13 +1223,19 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
                     let name = args.ready_event.as_deref().unwrap();
                     if let Err(error) = updates::confirm_startup(&server, name, deadline).await {
                         if !ready::Ready::helper_gone(name) {
+                            let reason = error.downcast_ref::<Preflight>()
+                                .map_or("Cannot verify dashboard credentials", |e| e.0);
+                            log::update(dir, &format!("Update startup rejected: {reason}"));
                             return Err(error);
                         }
                         // Nobody is left to restore the old process. Keep polling,
                         // but leave retention suspended until a normal restart.
                         log::record(dir, "Update helper disappeared. Monitoring continues. Restart WNC to verify the installation.");
                         let mut state = server.lock().await;
-                        state.auth = auth::Auth::load(path, state.secrets.get("WNC_ADMIN_TOKEN"), false);
+                        // Never reseed or downgrade credentials after binding the listener.
+                        if state.auth.publish_pending(path).is_err() {
+                            log::record(dir, "Dashboard locked. Restart WNC to retry credential storage.");
+                        }
                         state.updates.busy = false;
                     }
                     updates::start(server.clone());

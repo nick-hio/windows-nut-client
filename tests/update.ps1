@@ -40,6 +40,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         if ($scenario -ne 'no-lock') { New-Item "$root/config.yaml.lock" -ItemType File | Out-Null }
         $eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
         if ($scenario -eq 'lost-helper') {
+            'invalid: [' | Set-Content "$root/hooks.yaml" -Encoding ascii
             # No process owns the event any more. A healthy candidate is the
             # only monitor left and must keep serving the dashboard.
             [IO.File]::WriteAllText("$root/config.yaml.update", [string]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 5000))

@@ -96,6 +96,15 @@ impl Auth {
         path: &Path,
         accept: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        let published = self.publish_pending(path)?;
+        accept()?;
+        if published {
+            storage::remove_legacy(path);
+        }
+        Ok(())
+    }
+    #[cfg(any(windows, test))]
+    pub fn publish_pending(&mut self, path: &Path) -> Result<bool> {
         anyhow::ensure!(!self.locked, "Dashboard credentials unavailable");
         if let Some(temp) = self.pending.take() {
             // Keep the old verifier until the helper accepts this monitor.
@@ -106,12 +115,10 @@ impl Auth {
                 storage::check(path)?.hash == self.hash,
                 "Cannot verify dashboard credentials"
             );
-            accept()?;
             self.locked = false;
-            storage::remove_legacy(path);
-            return Ok(());
+            return Ok(true);
         }
-        accept()
+        Ok(false)
     }
     #[cfg(windows)]
     pub fn locked(&self) -> bool {

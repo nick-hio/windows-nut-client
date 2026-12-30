@@ -181,6 +181,7 @@ pub fn start(app: Shared) {
 // until the helper knows this process can monitor and save a main UPS poll.
 #[cfg(windows)]
 pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Result<()> {
+    use crate::Preflight;
     let mut ack = None;
     let mut next_retry = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
@@ -201,11 +202,17 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                     archive,
                     ..
                 } = &mut *server;
-                let archive = archive.as_mut().context("History writer unavailable")?;
-                ensure!(archive.update_recorded(), "Missing update gap");
+                let archive = archive
+                    .as_mut()
+                    .context(Preflight("History writer unavailable"))?;
+                ensure!(archive.update_recorded(), Preflight("Missing update gap"));
                 auth.confirm_update(path, || {
-                    ensure!(Instant::now() < deadline, "Update startup timed out");
+                    ensure!(
+                        Instant::now() < deadline,
+                        Preflight("Update startup timed out")
+                    );
                     crate::ready::Ready::signal(name)
+                        .context(Preflight("Cannot signal update helper"))
                 })?;
                 archive.resume_retention(config);
                 server.updates.busy = false;
@@ -214,7 +221,11 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    anyhow::bail!("Update startup timed out")
+    anyhow::bail!(Preflight(if ack.is_some() {
+        "Timed out saving the UPS poll or update gap"
+    } else {
+        "Timed out waiting for UPS monitoring or history"
+    }))
 }
 
 #[cfg(any(windows, test))]
@@ -867,6 +878,7 @@ fn await_commit(ready: &str) -> Result<String> {
 
 #[cfg(windows)]
 pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
+    use crate::ready::Restart;
     use std::{fs, process::Command, thread::sleep};
     let previous = std::env::current_exe()?;
     ensure!(
@@ -908,8 +920,9 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             "Cannot replace executable. Restarting original monitor.",
         );
     }
-    let launch = |candidate: bool| -> Result<bool> {
-        let event = crate::ready::Ready::for_restart(candidate)?;
+    let launch = |mode: Restart| -> Result<bool> {
+        let candidate = matches!(mode, Restart::Candidate);
+        let event = crate::ready::Ready::for_restart(mode)?;
         if args.service {
             return restart_service(&event, &exe, candidate);
         }
@@ -948,11 +961,11 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         child.wait()?;
         Ok(false)
     };
-    let restore = || -> Result<()> {
+    let restore = |mode| -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         // Only retry a confirmed failure to start. A slow original binary
         // must keep running, even if its readiness event never arrives.
-        while !launch(false)? {
+        while !launch(mode)? {
             ensure!(
                 Instant::now() < deadline,
                 "Original monitor failed to start"
@@ -962,9 +975,9 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         Ok(())
     };
     if !replaced {
-        return restore();
+        return restore(Restart::Restore);
     }
-    let ready = match launch(true) {
+    let ready = match launch(Restart::Candidate) {
         Ok(ready) => ready,
         // A transient SCM error can occur before the candidate even starts.
         // Retry the status check before touching the installed image.
@@ -990,12 +1003,20 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(15);
         while let Err(e) = fs::rename(&previous, &exe) {
             if Instant::now() >= deadline {
+                // A controlled rejection suppresses SCM failure actions. If
+                // Windows blocks rollback, try to resume the installed image.
+                crate::log::update(
+                    dir,
+                    "Rollback blocked. Trying the installed monitor. Check the running version and restore the backup manually.",
+                );
+                let _ = crate::config::write(&marker, &started);
+                restore(Restart::Blocked).context("Cannot restart after blocked rollback")?;
                 return Err(e.into());
             }
             sleep(Duration::from_millis(100));
         }
         let _ = crate::config::write(&marker, &started);
-        restore().context("Rollback failed")?;
+        restore(Restart::Restore).context("Rollback failed")?;
     } else {
         let _ = fs::remove_file(rollback);
     }

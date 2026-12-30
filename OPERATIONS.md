@@ -194,6 +194,8 @@ Polling continues while WNC downloads the release, checks the GitHub asset SHA-2
 
 The new monitor must bind the dashboard port, load credentials and save a main UPS poll and the update gap. Outside dry run it also needs a fresh power reading and any required secondary registration. While startup is pending, WNC retries failed live polls early. History cleanup waits for acceptance. If startup fails, the helper tries to restore the previous binary. The restored monitor can resume polling while history storage is unavailable. If the log reports that the helper disappeared, restart WNC to verify the installation and resume normal history cleanup.
 
+Check `monitor.log` for the reason if startup fails. If Windows blocks rollback, the new helper tries to restart the installed monitor with history cleanup suspended. Check the running version and restore the backup manually if needed. When upgrading from v0.2.222, its older helper can leave the service stopped if Windows blocks the file replacement. Check the service and start it if needed.
+
 Use a private, writable directory with one monitor per executable. Rollback replaces the executable only. It does not undo database changes. If WNC reports an incompatible database, keep the files together and use a compatible version. Before manual recovery, stop WNC and back up its private directory, including SQLite sidecar files.
 
 Automatic installation skips that release after rollback. You can retry manually after WNC has saved the previous update gap in SQLite. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.

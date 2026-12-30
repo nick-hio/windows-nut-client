@@ -503,7 +503,13 @@ fn persisted(db: &Connection, source: &str, expected: &Point) -> bool {
     )
     .ok()
     .and_then(|raw| serde_json::from_str::<Point>(&raw).ok())
-    .is_some_and(|saved| saved.at == expected.at && saved.power == expected.power)
+    .is_some_and(|saved| {
+        saved.at == expected.at
+            && saved.power == expected.power
+            && expected
+                .update
+                .is_none_or(|start| saved.gap && saved.update == Some(start))
+    })
 }
 
 #[derive(Clone)]
@@ -552,12 +558,15 @@ fn recover_update(
         );
         point.gap = true;
         point.update = Some(start);
-        let changed = db.execute(
+        db.execute(
             "UPDATE samples SET point=?1 WHERE source=?2 AND at=?3",
             params![serde_json::to_string(&point)?, source, point.at],
         )?;
-        anyhow::ensure!(changed == 1, "Missing update reading");
     }
+    anyhow::ensure!(
+        point.gap && persisted(db, &source, &point),
+        "Missing update gap"
+    );
     let _ = recovered.set((source, point));
     if std::fs::read_to_string(marker)? == raw {
         std::fs::remove_file(marker)?;
@@ -570,7 +579,10 @@ fn recover_update(
 // before changing journal mode, creating indexes or running retention.
 fn check_schema(db: &Connection) -> anyhow::Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    anyhow::ensure!(version == 0, "Unsupported history database version");
+    anyhow::ensure!(
+        version == 0,
+        crate::Preflight("Unsupported history database version")
+    );
     // v0.2.222 still inserts by position. Extra unique constraints can
     // make its INSERT OR REPLACE delete an unrelated earlier sample.
     let compatible: bool = db.query_row(
@@ -585,7 +597,10 @@ fn check_schema(db: &Connection) -> anyhow::Result<()> {
         [],
         |r| r.get(0),
     )?;
-    anyhow::ensure!(compatible, "Unsupported history database layout");
+    anyhow::ensure!(
+        compatible,
+        crate::Preflight("Unsupported history database layout")
+    );
     Ok(())
 }
 
@@ -648,20 +663,24 @@ impl Archive {
                         }
                     }
                     if connection.is_none() {
-                        connection = open().ok();
+                        connection = open()
+                            .inspect_err(|e| {
+                                if !reported_failure {
+                                    let reason = e.downcast_ref::<crate::Preflight>().map_or(
+                                        "History unavailable. Retrying on the next poll.",
+                                        |e| e.0,
+                                    );
+                                    crate::log::record(&dir, reason);
+                                    reported_failure = true;
+                                }
+                            })
+                            .ok();
                     }
                     let Some(db) = connection.as_ref() else {
                         trim_backlog(&mut pending, &mut missing);
                         health.store(false, Ordering::Relaxed);
                         if let Some((_, _, tx)) = ack {
                             let _ = tx.send(false);
-                        }
-                        if !reported_failure {
-                            crate::log::record(
-                                &dir,
-                                "History unavailable. Retrying on the next poll.",
-                            );
-                            reported_failure = true;
                         }
                         continue;
                     };
@@ -1053,6 +1072,25 @@ fn incompatible_archives_are_rejected_before_retention_or_writes() {
         assert_eq!(std::fs::read(&file).unwrap(), original);
         std::fs::remove_file(&file).unwrap();
     }
+}
+
+#[test]
+fn update_gap_must_survive_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("test.update");
+    std::fs::write(&marker, "1").unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(r#"CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
+        INSERT INTO samples VALUES ('pc',2,'{"at":2,"power":"online","gap":false}');
+        CREATE TRIGGER revert AFTER UPDATE ON samples WHEN old.point != new.point BEGIN
+            UPDATE samples SET point=old.point WHERE at=old.at AND source=old.source;
+        END;"#).unwrap();
+    let recovered = OnceLock::new();
+    assert!(recover_update(&db, &marker, &recovered).is_err());
+    assert!(marker.exists() && recovered.get().is_none());
+    db.execute_batch("DROP TRIGGER revert").unwrap();
+    recover_update(&db, &marker, &recovered).unwrap();
+    assert!(!marker.exists() && recovered.get().unwrap().1.gap);
 }
 
 #[test]
