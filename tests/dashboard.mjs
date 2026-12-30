@@ -967,12 +967,14 @@ test("monitor drafts keep secondary registration and the PC connection separate"
   assert.equal(writes[0].monitor_only, true);
   ui.devicePicker.children[0].onclick();
   assert.equal(ui.secondary.checked, true);
-  replies.push({...doc, config: {...doc.config, additional: [rack]}}, dry);
+  const both = {...dry, ...nut, additional:[{...dry, ...rack}]};
+  replies.push({...doc, config: {...doc.config, additional: [rack]}}, both);
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes[1].config, {...doc.config, additional: [rack]});
-  ui.devicePicker.children[1].onclick();
-  ui.removeUps.onclick();
-  replies.push(doc, dry);
+  replies.push(both, both);
+  await ui.devicePicker.children[1].onclick();
+  await ui.removeUps.onclick();
+  replies.push(doc, {...dry, ...nut});
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes[2].config, doc.config);
 });
@@ -1606,7 +1608,8 @@ test("unchanged, restored and switched device fields do not prompt or write", as
   ui.ups.value = "";
   ui.connectionForm.oninput({target:ui.ups});
   assert.equal(ui.connectionsave.disabled, true);
-  ui.removeUps.onclick();
+  replies.push(status);
+  await ui.removeUps.onclick();
   assert.equal(ui.connectionsave.disabled, true);
   await ui.home.onclick();
   assert.equal(ui.device.hidden, true);
@@ -1963,4 +1966,49 @@ test("clicking a range as a typed date loses focus preserves both changes", asyn
   assert.match(reads.at(-1), new RegExp("end=" + cutoff + "&source=.*&minutes=360"));
   assert.equal(ui.jump.value, "2026-12-29");
   assert.equal(ui.timeline360["aria-pressed"], true);
+});
+
+test("recreating an identical removed UPS restores its readings without a save", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const rack = {...main, ups:"rack"};
+  const status = {...dry, additional:[{...dry, ...rack}]};
+  await app.login(status);
+  replies.push({...config, config:{nut:main, additional:[rack]}}, status);
+  await ui.editPrimary.onclick();
+  await ui.devicePicker.children[1].onclick();
+  replies.push({...status, variables:{"ups.serial":"office-42"}});
+  await ui.removeUps.onclick();
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "office-42");
+  ui.addUps.onclick();
+  ui.ups.value = "rack";
+  ui.connectionForm.oninput({target:ui.ups});
+  assert.equal(ui.connectionsave.disabled, true);
+  assert.equal(ui.deviceHistory.disabled, false);
+  assert.equal(ui.deviceMetrics.hidden, false);
+});
+
+test("History extends date and time limits past midnight without moving the selected window", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-29T22:00:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  assert.equal(ui.jump.max, "2026-12-29");
+  const period = ui.period.textContent;
+  const next = Date.parse("2026-12-30T01:30:00Z");
+  replies.push({...dry, generated_at_ms:next});
+  await app.poll();
+  assert.equal(ui.jump.max, "2026-12-30");
+  assert.equal(ui.jump.value, "2026-12-29");
+  assert.equal(ui.period.textContent, period);
+  assert.equal(ui.scrub.max, 1440);
+  ui.jump.value = "2026-12-30";
+  replies.push({...data, start:next-3600000, end:next});
+  await ui.jump.onchange();
+  assert.match(reads.at(-1), new RegExp("end=" + Date.parse("2026-12-30T23:59:59.999Z")));
+  assert.equal(ui.scrub.max, 90);
 });

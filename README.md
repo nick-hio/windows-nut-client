@@ -46,7 +46,7 @@ The **Protection** panel shows the main UPS and any active backup. The main UPS 
 
 **Only select backups that actually power this machine.** Any [online backup](CONFIGURATION.md#multiple-ups-devices) cancels a countdown and prevents WNC from starting a power action, even on low battery or forced shutdown. Test with **Dry run** enabled first.
 
-In **Devices**, select a UPS row to edit its connection or remove a monitor. **Save changes** applies all edits, including those in other rows. Removing a monitor keeps its history. The [poll interval and history retention](CONFIGURATION.md#multiple-ups-devices) apply to every device.
+Open **Devices** to edit a connection or remove a monitor. If you have multiple UPS devices, select one from the list. **Save changes** applies edits to all devices. Removing a monitor keeps its history. The [poll interval and history retention](CONFIGURATION.md#multiple-ups-devices) apply to every device.
 
 ## Set shutdown rules
 

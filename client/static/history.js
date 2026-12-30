@@ -220,6 +220,7 @@ function timelineBar(data, time) {
 
 function refreshTimelineStatus(data) {
   if ($("timeline").hidden) return;
+  $("jump").updateBounds?.(data.generated_at_ms);
   const devices = [data, ...(data.additional ?? [])];
   for (const row of $("lanes").children) {
     const device = devices.find(nut => sourceName(nut) === row.source);
@@ -300,10 +301,21 @@ function timeNavigator(data, range, navigate) {
   const jump = $("jump"), scrub = $("scrub");
   const day = calendarDate(date, data.end);
   const start = endOfDay(new Date(Date.parse(day) - 86400000).toISOString().slice(0, 10), date) + 1;
-  const finish = Math.min(endOfDay(day, date), Math.max(data.end, lastStatus.generated_at_ms));
+  const dayEnd = endOfDay(day, date);
+  let finish;
   jump.value = day;
   jump.min = "1970-01-01";
-  jump.max = calendarDate(date, Math.max(data.end, lastStatus.generated_at_ms));
+  scrub.min = 0;
+  // Polls extend the selectable time without moving the displayed window.
+  jump.updateBounds = now => {
+    const latest = Math.max(data.end, now);
+    const max = calendarDate(date, latest);
+    if (jump.max !== max) jump.max = max;
+    finish = Math.min(dayEnd, latest);
+    const minutes = Math.ceil((finish - start) / 60000);
+    if (Number(scrub.max) !== minutes || !scrub.max) scrub.max = minutes;
+  };
+  jump.updateBounds(lastStatus.generated_at_ms);
   // Native date fields can fire change after each digit of a segment.
   // Apply typed dates together and keep calendar selections immediate.
   let typing = false;
@@ -326,8 +338,6 @@ function timeNavigator(data, range, navigate) {
     if (jump.value !== day) return applyDate();
   };
   jump.onchange = () => { if (!typing) return applyDate(); };
-  scrub.min = 0;
-  scrub.max = Math.ceil((finish - start) / 60000);
   const position = data.end === finish ? scrub.max : Math.floor((data.end - start) / 60000);
   const preview = at => {
     $("scrubTime").textContent = clock.format(at);

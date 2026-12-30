@@ -1009,6 +1009,7 @@ $("removeUps").onclick = () => {
   editTarget(0);
   updateDirty("connection");
   ($("connectionsave").disabled ? $("addUps") : $("connectionsave")).focus();
+  if (!$("deviceHistory").disabled && !lastStatus.variables) return refresh();
 };
 
 // Probe only the visible draft. An incomplete or duplicate name in another
@@ -1363,6 +1364,13 @@ async function refreshDevices(request) {
 function showDevice(primary) {
   const drafts = connections.with(targetIndex, readTarget());
   const live = [primary, ...(primary.additional ?? [])];
+  // Removing and re-adding a UPS can restore the exact saved list. Rebind
+  // all rows together so a duplicate name alone never borrows a reading.
+  const saved = [edit.config.nut, ...(edit.config.additional ?? [])];
+  if (drafts.length === saved.length && drafts.some((nut, i) => nut.original !== saved[i]) &&
+      JSON.stringify(drafts.map(deviceValues)) === JSON.stringify(saved.map(deviceValues))) {
+    drafts.forEach((nut, i) => { connections[i].original = nut.original = saved[i]; });
+  }
   // Never pair a draft with a reading from another endpoint or login.
   const readings = drafts.map((nut, i) => {
     const original = nut.original;
