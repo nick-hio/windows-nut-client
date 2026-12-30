@@ -194,13 +194,13 @@ Polling continues while WNC downloads the release, checks its GitHub SHA-256 dig
 
 Installation requires fresh mains power, idle shutdown rules, any required secondary registration and confirmation that queued readings were saved. If history storage stays unavailable, WNC keeps monitoring and defers installation. A scheduled install waits up to an hour for power, idle rules and registration. Editing settings or restarting cancels that wait. If the final checks fail, use **Install now** on mains power or wait for the next scheduled install.
 
-The service or desktop process restarts with its existing settings. The new monitor must bind the dashboard port, load credentials and save a main UPS poll and the update gap. Outside dry run it also needs a fresh power reading and any required secondary registration. WNC retries failed live polls early and delays history cleanup until acceptance. Sign in again and check **History** for the highlighted monitoring gap.
+The service or desktop process restarts with its existing settings. The new monitor must bind the dashboard port, load credentials and save a main UPS poll and the update gap. Outside dry run it also needs a fresh power reading and any required secondary registration. WNC retries failed live polls early and delays history cleanup until acceptance. Refresh any open dashboard tabs to load the new controls. Sign in again and check **History** for the highlighted monitoring gap.
 
 **If startup fails**
 
 Check `monitor.log`. The helper tries to restore the previous binary. The restored monitor can resume polling while history storage is unavailable. If Windows blocks rollback, the new helper tries to restart the installed monitor with cleanup suspended. Check the running version and verify that monitoring resumed.
 
-When upgrading from v0.2.222, the new monitor records its version as soon as it locks the configuration. If rollback is blocked, the old helper relies on Windows service recovery. Desktop installs have no such fallback. Start WNC manually if needed.
+When upgrading from v0.2.222, the new monitor records its version as soon as it locks the configuration. If Windows blocks rollback, service recovery can restart a monitor that reported a startup error. A service stopped by the old helper after a timeout can stay stopped. Desktop installs have no automatic fallback. Check the service or desktop process and start WNC manually if needed.
 
 Later updates record the incoming version in `config.yaml.rollback` before handoff. WNC keeps the original monitor running if it cannot save this marker or if the saved dashboard credentials are missing or differ from the running monitor. The v0.2.222 monitor cannot make these checks. Cancellation or a blocked swap restores the previous marker. The helper clears it on acceptance. If the marker stays, the monitor keeps polling with installs and cleanup paused.
 

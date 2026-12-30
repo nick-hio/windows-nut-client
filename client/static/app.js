@@ -598,9 +598,7 @@ $("autoUpdate").onchange = () => {
 function showUpdates(info) {
   setText("version", "Version " + info.current);
   const paused = info.install_paused;
-  setText("updateMessage", paused
-    ? "Installs and history cleanup paused. " + (info.can_resume ? "" : "Manual recovery required. ") + info.message
-    : info.rollback && info.rollback !== info.current
+  setText("updateMessage", info.rollback && info.rollback !== info.current
     ? "Version " + info.rollback + " rolled back. " + info.message : info.message);
   $("checkUpdates").disabled = info.busy || !info.supported;
   $("recoveryGuide").hidden = !paused;

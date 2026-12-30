@@ -54,6 +54,26 @@ pub fn protect_legacy_candidate(path: &Path) -> Result<()> {
 }
 
 impl State {
+    // An open v0.2.222 tab signs in again without fetching the new scripts.
+    // It only understands message and shows Install whenever latest is set.
+    pub fn status(&self) -> serde_json::Value {
+        let mut status = serde_json::json!(self);
+        if self.install_paused {
+            status["latest"] = serde_json::Value::Null;
+            let advice = if self.can_resume {
+                "Reload older tabs for recovery controls."
+            } else {
+                "Manual recovery required."
+            };
+            status["message"] = format!(
+                "Installs and history cleanup paused. {advice} {}",
+                self.message
+            )
+            .into();
+        }
+        status
+    }
+
     pub fn new(restart: watch::Sender<bool>, path: &Path, updating: bool) -> Self {
         // New helpers mark the candidate before handoff. On a legacy
         // upgrade the candidate protects itself before loading settings.
@@ -101,8 +121,8 @@ pub async fn request(
     if server.updates.busy {
         return Err((StatusCode::CONFLICT, "Update already in progress".into()));
     }
-    launch(app.clone(), &mut server, request.install, false);
-    Ok(Json(serde_json::json!(server.updates)))
+    launch(app.clone(), &mut server, request.install, None);
+    Ok(Json(server.updates.status()))
 }
 
 fn names_current(tag: &str) -> bool {
@@ -122,29 +142,47 @@ pub async fn resume(
     headers: HeaderMap,
     Json(request): Json<Resume>,
 ) -> Reply {
-    let conflict = |reason: &str| (StatusCode::CONFLICT, reason.to_owned());
-    let mut server = app.lock_owned().await;
-    server.authorize(&headers)?;
-    if !server.updates.install_paused
-        || !server.updates.can_resume
-        || server.updates.busy
-        || request.version != CURRENT
-        || request.revision != server.revision()
+    fn conflict(reason: &str) -> crate::ApiError {
+        (StatusCode::CONFLICT, reason.to_owned())
+    }
+    let verify = |server: &crate::Server| {
+        server.authorize(&headers)?;
+        if !server.updates.install_paused
+            || !server.updates.can_resume
+            || server.updates.busy
+            || request.version != CURRENT
+            || request.revision != server.revision()
+        {
+            return Err(conflict("Update or settings changed. Reopen Preferences."));
+        }
+        Ok(())
+    };
+    let storage = || conflict("Cannot confirm saved history. Check storage and retry.");
+    let power =
+        || conflict("Wait for fresh mains power, UPS registration and idle shutdown rules.");
+    let (config, ack) = {
+        let server = app.lock().await;
+        verify(&server)?;
+        let live = server.live.lock().unwrap();
+        check_restart_power(&live, &server.config).map_err(|_| power())?;
+        (
+            server.config.clone(),
+            live.history.checkpoint().map_err(|_| storage())?.1,
+        )
+    };
+    // Let status, logout and edits proceed while the writer catches up.
+    if !tokio::task::spawn_blocking(move || ack.recv_timeout(Duration::from_secs(3)))
+        .await
+        .is_ok_and(|saved| saved == Ok(true))
     {
-        return Err(conflict("Update or settings changed. Reopen Preferences."));
+        return Err(storage());
+    }
+    let mut server = app.lock_owned().await;
+    verify(&server)?;
+    if !std::sync::Arc::ptr_eq(&server.config, &config) {
+        return Err(conflict("Settings changed. Reopen Preferences."));
     }
     tokio::task::spawn_blocking(move || {
-        let storage = || conflict("Cannot confirm saved history. Check storage and retry.");
-        let power =
-            || conflict("Wait for fresh mains power, UPS registration and idle shutdown rules.");
-        let ack = {
-            let live = server.live.lock().unwrap();
-            check_restart_power(&live, &server.config).map_err(|_| power())?;
-            live.history.checkpoint().map_err(|_| storage())?.1
-        };
-        if !ack.recv_timeout(Duration::from_secs(3)).unwrap_or(false) {
-            return Err(storage());
-        }
         server
             .auth
             .identity()
@@ -168,7 +206,6 @@ pub async fn resume(
         {
             return Err(storage());
         }
-        let config = server.config.clone();
         check_restart_power(&server.live.lock().unwrap(), &config).map_err(|_| power())?;
         let archive = server.archive.as_mut().ok_or_else(storage)?;
         std::fs::remove_file(marker)
@@ -182,7 +219,7 @@ pub async fn resume(
             server.path.parent().unwrap(),
             "Operator confirmed update recovery",
         );
-        Ok(Json(serde_json::json!(server.updates)))
+        Ok(Json(server.updates.status()))
     })
     .await
     .map_err(|_| conflict("Could not confirm update recovery."))?
@@ -198,7 +235,7 @@ impl Pending {
         now: chrono::DateTime<Local>,
         last: Option<&str>,
         busy: bool,
-    ) -> Option<String> {
+    ) -> Option<(String, Instant)> {
         let window = now.format("%Y-%m-%d %H:%M").to_string();
         if self
             .0
@@ -222,7 +259,9 @@ impl Pending {
         if busy {
             return None;
         }
-        self.0.take().map(|(_, window, _)| window)
+        self.0
+            .take()
+            .map(|(_, window, deadline)| (window, deadline))
     }
 }
 
@@ -263,6 +302,22 @@ fn rejected_binary_cannot_overwrite_its_backup_after_restart() {
 }
 
 #[test]
+fn old_dashboard_tabs_see_why_install_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(path.with_added_extension("rollback"), CURRENT).unwrap();
+    let mut state = State::new(watch::channel(false).0, &path, false);
+    state.latest = Some("0.9999.1".into());
+    state.message = "Version 0.9999.1 available".into();
+    let status = state.status();
+    assert!(status["latest"].is_null());
+    let message = status["message"].as_str().unwrap();
+    assert!(
+        message.contains("paused") && message.contains("Reload") && message.contains("0.9999.1")
+    );
+}
+
+#[test]
 fn schedule_survives_busy_check_and_suppresses_retry_after_rollback() {
     let now = Local::now();
     let schedule = crate::config::Schedule {
@@ -272,9 +327,14 @@ fn schedule_survives_busy_check_and_suppresses_retry_after_rollback() {
     };
     let mut pending = Pending::default();
     assert!(pending.take_due(&schedule, now, None, true).is_none());
-    let key = pending
+    let deadline = pending.0.as_ref().unwrap().2;
+    let (key, due) = pending
         .take_due(&schedule, now + chrono::Duration::minutes(2), None, false)
         .unwrap();
+    assert_eq!(due, deadline);
+    assert!(check_window(Some(Instant::now())).is_err());
+    assert!(check_window(Some(due)).is_ok());
+    assert!(check_window(None).is_ok());
     assert!(
         Pending::default()
             .take_due(&schedule, now, Some(&key), false)
@@ -307,9 +367,9 @@ pub fn start(app: Shared) {
                     last.as_deref(),
                     server.updates.busy,
                 );
-                let due = window.is_some();
-                if !server.updates.busy && (due || next <= Instant::now()) {
-                    if let Some(window) = window {
+                let deadline = window.as_ref().map(|(_, end)| *end);
+                if !server.updates.busy && (deadline.is_some() || next <= Instant::now()) {
+                    if let Some((window, _)) = window {
                         last = Some(window.clone());
                         if crate::config::write(&attempts, &window).is_err() {
                             server.updates.message =
@@ -318,7 +378,7 @@ pub fn start(app: Shared) {
                         }
                     }
                     next = Instant::now() + Duration::from_secs(21600);
-                    launch(app.clone(), &mut server, due, due);
+                    launch(app.clone(), &mut server, deadline.is_some(), deadline);
                 }
             }
             tokio::time::sleep(Duration::from_secs(15)).await;
@@ -347,7 +407,6 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                 let crate::Server {
                     path,
                     auth,
-                    config,
                     archive,
                     ..
                 } = &mut *server;
@@ -367,20 +426,26 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                 // knows whether it accepted this binary. Both generations
                 // remove the marker on acceptance. Keep polling if it stays.
                 let rollback = path.with_added_extension("rollback");
+                drop(server);
                 for _ in 0..20 {
                     if !rollback.try_exists().unwrap_or(true) {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
+                let mut server = app.lock().await;
                 if rollback.try_exists().unwrap_or(true) {
                     crate::log::record(
-                        path.parent().unwrap(),
+                        server.path.parent().unwrap(),
                         "Update acceptance not confirmed. Installs and history cleanup paused.",
                     );
                     server.updates.install_paused = true;
                 } else {
-                    archive.resume_retention(config);
+                    let crate::Server {
+                        archive, config, ..
+                    } = &mut *server;
+                    // The listener has not started serving edits yet.
+                    archive.as_mut().unwrap().resume_retention(config);
                     server.updates.install_paused = false;
                     server.updates.can_resume = false;
                 }
@@ -546,7 +611,16 @@ async fn wait_for_poll(app: &Shared) {
     .await;
 }
 
-fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: bool) {
+fn check_window(deadline: Option<Instant>) -> Result<()> {
+    ensure!(
+        deadline.is_none_or(|end| Instant::now() < end),
+        "Scheduled update window expired"
+    );
+    Ok(())
+}
+
+fn launch(app: Shared, server: &mut crate::Server, install: bool, deadline: Option<Instant>) {
+    let automatic = deadline.is_some();
     // Staging replaces wnc.previous.exe. Preserve the last known good
     // binary until the operator has verified recovery and restarted WNC.
     let install = install && !server.updates.install_paused;
@@ -563,12 +637,13 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
     let revision = server.revision();
     tokio::spawn(async move {
         let result = tokio::task::spawn_blocking(move || stage(install, rejected.as_deref())).await;
-        if automatic && matches!(&result, Ok(Ok((Some(_), Some(_))))) {
+        if let Some(end) = deadline
+            && matches!(&result, Ok(Ok((Some(_), Some(_)))))
+        {
             // Keep the verified candidate while power or registration recovers.
             // Bound retries so a weekly maintenance window cannot drift indefinitely.
             let mut delay = 15;
-            let deadline = Instant::now() + Duration::from_secs(3600);
-            loop {
+            while Instant::now() < end {
                 wait_for_poll(&app).await;
                 {
                     let mut server = app.lock().await;
@@ -581,10 +656,10 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
                     server.updates.message =
                         "Waiting for mains power, idle shutdown rules and UPS registration".into();
                 }
-                if Instant::now() >= deadline {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(delay)).await;
+                tokio::time::sleep(
+                    Duration::from_secs(delay).min(end.saturating_duration_since(Instant::now())),
+                )
+                .await;
                 delay = (delay * 2).min(120);
             }
         }
@@ -594,10 +669,13 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
         let prepared = async {
             let (version, staged) = result??;
             let helper = if let Some(staged) = staged {
+                check_window(deadline)?;
                 let candidate = version.clone().context("Missing version")?;
                 Some(
-                    tokio::task::spawn_blocking(move || prepare_helper(&path, staged, &candidate))
-                        .await??,
+                    tokio::task::spawn_blocking(move || {
+                        prepare_helper(&path, staged, &candidate, deadline)
+                    })
+                    .await??,
                 )
             } else {
                 None
@@ -922,6 +1000,7 @@ fn interrupted_install_blocks_desktop_updates_only() {
 }
 
 struct Prepared {
+    deadline: Option<Instant>,
     #[cfg(all(windows, not(feature = "test-recorder")))]
     service: bool,
     child: std::process::Child,
@@ -967,6 +1046,7 @@ impl Prepared {
                 state.history.unchanged_since(sequence) && !state.history.recorded_after(start),
                 "A newer reading arrived during handoff. Retry the update."
             );
+            check_window(self.deadline)?;
             pipe.write_all(&start.to_le_bytes())?;
             state.history.stop_recording();
             Ok(())
@@ -981,12 +1061,22 @@ impl Prepared {
 }
 
 #[cfg(not(windows))]
-fn prepare_helper(_: &Path, _: tempfile::TempPath, _: &str) -> Result<Prepared> {
+fn prepare_helper(
+    _: &Path,
+    _: tempfile::TempPath,
+    _: &str,
+    _: Option<Instant>,
+) -> Result<Prepared> {
     anyhow::bail!("Updates require Windows")
 }
 
 #[cfg(windows)]
-fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<Prepared> {
+fn prepare_helper(
+    path: &Path,
+    staged: tempfile::TempPath,
+    version: &str,
+    deadline: Option<Instant>,
+) -> Result<Prepared> {
     use std::{
         os::windows::process::CommandExt,
         process::{Command, Stdio},
@@ -1022,6 +1112,7 @@ fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Res
         if ready.signalled() {
             validate_candidate(&staged, path, args.port)?;
             return Ok(Prepared {
+                deadline,
                 #[cfg(not(feature = "test-recorder"))]
                 service: args.service,
                 child,

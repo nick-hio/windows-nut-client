@@ -109,7 +109,7 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
 
 test("recovery stays visible through update checks and prevents installs", async () => {
   const { ui, login, replies, poll } = dashboard();
-  const updates = { current: "0.2.3", supported: true, install_paused: true, busy: true, message: "Checking for updates…" };
+  const updates = { current: "0.2.3", supported: true, install_paused: true, busy: true, message: "Installs and history cleanup paused. Manual recovery required." };
   await login({ ...dry, updates });
   assert.equal(ui.available.hidden, false);
   assert.match(ui.available.textContent, /paused/);

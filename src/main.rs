@@ -275,7 +275,7 @@ impl Server {
             "controls":controls, "registration":registration, "secondary":nut.secondary,
             "variables":(include_variables && source.is_none()).then_some(sample.variables.as_ref()),
             "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,
-            "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),
+            "updates":self.updates.status(),"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),
             "state":sample, "nut_error":error, "rules":self.config.shutdown, "host":nut.host,"port":nut.port, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),

@@ -8,8 +8,29 @@ if ($LiveHandoff) {
     if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run the live handoff on a disposable CI runner' }
     $scenarios += 'live'
 }
+function Get-RestartStatus($root, $loginBody, $live) {
+    for ($i=0; $i -lt 60; $i++) {
+        $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
+        if ($log -match 'Dashboard listening on (http://127\.0\.0\.1:\d+)/') { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($i -eq 60) { throw 'No listener' }
+    $base = $Matches[1]
+    $token = (Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body $loginBody).token
+    if (!$token) { throw 'Lost dashboard access after restart' }
+    for ($i=0; $i -lt 60; $i++) {
+        $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $token"}
+        if ($status.history.Count -and $status.history[0].update -and (!$live -or $status.state.power -eq 'online')) {
+            return $status
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'Missing history or live power after restart'
+}
+
 foreach ($scenario in $scenarios) {
     $live = $scenario -eq 'live'
+    $loginBody = '{}'
     $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     New-Item -ItemType Directory -Path $root | Out-Null
     $exe = Join-Path $root 'wnc.exe'
@@ -42,7 +63,10 @@ foreach ($scenario in $scenarios) {
             if (!$ready.Wait(10000) -or ![uint16]$ready.Result) { throw 'No loopback NUT fixture' }
             @("nut: {host: 127.0.0.1, port: $($ready.Result), ups: test, authenticate: true, secondary: true}",
               'poll_seconds: 60', 'shutdown: {dry_run: false}') | Set-Content "$root/config.yaml" -Encoding ascii
-            @('NUT_USERNAME=monitor','NUT_PASSWORD=fixture') | Set-Content "$root/.env" -Encoding ascii
+            $credentials = @('WNC_HOST=127.0.0.1','NUT_USERNAME=monitor','NUT_PASSWORD=fixture')
+            $password = [guid]::NewGuid().ToString('N')
+            $loginBody = @{password=$password} | ConvertTo-Json
+            $credentials + "WNC_ADMIN_TOKEN=$password" | Set-Content "$root/.env" -Encoding ascii
         }
         $archive = "$root/config.yaml.sqlite3"
         if ($scenario -eq 'write-failure') {
@@ -201,24 +225,29 @@ with sqlite3.connect(sys.argv[1]) as db:
         if (Test-Path "$root/config.yaml.update") { throw 'Update gap was not persisted' }
         $expected = if ($scenario -in 'normal','live') { $Binary } else { $Previous }
         if ((Get-FileHash $exe).Hash -ne (Get-FileHash $expected).Hash) { throw 'Wrong binary after restart' }
-        for ($i=0; $i -lt 60; $i++) {
-            $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
-            if ($log -match 'Dashboard listening on (http://127\.0\.0\.1:\d+)/') { break }
-            Start-Sleep -Milliseconds 100
-        }
-        if ($i -eq 60) { throw 'No listener' }
-        $base = $Matches[1]
-        $token = (Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}').token
-        for ($i=0; $i -lt 60; $i++) {
-            $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $token"}
-            if ($status.history.Count -and $status.history[0].update) { break }
-            Start-Sleep -Milliseconds 100
-        }
+        $status = Get-RestartStatus $root $loginBody $live
         if ($status.dry_run -eq $live -or $status.history[0].update -ne $gapStart) { throw "Wrong mode or missing gap ($scenario)" }
         if ($live -and ($status.history[0].power -ne 'unknown' -or $status.state.power -ne 'online' -or
             $status.registration -ne 'Registered' -or $status.updates.install_paused -or
-            $log -notmatch '(?s)Secondary: Registered.*Dashboard listening on')) {
+            (Get-Content "$root/monitor.log" -Raw) -notmatch '(?s)Secondary: Registered.*Dashboard listening on')) {
             throw 'Live upgrade did not recover telemetry and register before acceptance'
+        }
+        if ($live -and $Previous -ne $Binary) {
+            # Reopen the candidate's files with the published binary, without the seed password.
+            Get-Process -Name wnc | Where-Object { $_.Path -eq $exe } |
+                ForEach-Object { $_.Kill(); $_.WaitForExit() }
+            Remove-Item "$root/monitor.log"
+            $credentials | Set-Content "$root/.env" -Encoding ascii
+            $client = Start-Process $helperPath -ArgumentList '--no-window --port 0' -PassThru
+            try {
+                $restored = Get-RestartStatus $root $loginBody $live
+                if ($restored.updates.current -ne '0.2.222' -or $restored.history[0].update -ne $gapStart -or
+                    !$restored.archive_available -or $restored.dry_run) {
+                    throw 'Published monitor could not reopen the upgraded data'
+                }
+            } finally {
+                if (!$client.HasExited) { $client.Kill(); $client.WaitForExit() }
+            }
         }
     } finally {
         if ($markerLock) { $markerLock.Dispose() }
