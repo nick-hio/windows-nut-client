@@ -43,14 +43,16 @@ pub struct State {
 }
 impl State {
     pub fn new(restart: watch::Sender<bool>, path: &Path, updating: bool) -> Self {
+        let rollback = std::fs::read_to_string(path.with_added_extension("rollback")).ok();
+        // Even the v0.2.222 helper writes the rejected version before
+        // attempting rollback. Running that version means it wasn't restored.
+        let install_paused = rollback.as_deref() == Some(CURRENT);
         Self {
             current: CURRENT,
             latest: None,
-            rollback: std::fs::read_to_string(path.with_added_extension("rollback"))
-                .ok()
-                .filter(|tag| newer(tag).ok().flatten().is_some()),
+            rollback: rollback.filter(|tag| newer(tag).ok().flatten().is_some()),
             supported: SUPPORTED,
-            install_paused: false,
+            install_paused,
             busy: updating,
             restarting: false,
             message: String::new(),
@@ -113,6 +115,22 @@ impl Pending {
         }
         self.0.take().map(|(_, window, _)| window)
     }
+}
+
+#[test]
+fn rejected_binary_cannot_overwrite_its_backup_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let marker = path.with_added_extension("rollback");
+    let restart = || State::new(watch::channel(false).0, &path, false);
+    std::fs::write(&marker, CURRENT).unwrap();
+    assert!(restart().install_paused);
+    std::fs::write(&marker, "0.9999.1").unwrap();
+    let restored = restart();
+    assert!(!restored.install_paused);
+    assert_eq!(restored.rollback.as_deref(), Some("0.9999.1"));
+    std::fs::remove_file(marker).unwrap();
+    assert!(!restart().install_paused);
 }
 
 #[test]
@@ -217,6 +235,8 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                         .context(Preflight("Cannot signal update helper"))
                 })?;
                 archive.resume_retention(config);
+                // A successful manual retry supersedes the old rejection.
+                server.updates.install_paused = false;
                 server.updates.busy = false;
                 return Ok(());
             }
@@ -448,10 +468,6 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
                 server.updates.latest = None;
                 return Ok("Up to date".into());
             };
-            if server.updates.install_paused {
-                server.updates.latest = None;
-                return Ok(format!("Version {version} available. Verify the running version and restart WNC before installing updates."));
-            }
             server.updates.latest = Some(version.clone());
             let Some(helper) = helper else {
                 return Ok(format!("Version {version} available"));
@@ -482,7 +498,14 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
             crate::log::record(server.path.parent().unwrap(), format_args!("Update: {e}"));
             format!("Update incomplete · {e}")
         });
-        server.updates.message = message;
+        server.updates.message = if server.updates.install_paused {
+            server.updates.latest = None;
+            format!(
+                "Installs paused for recovery. Check monitor.log and verify the running version. {message}"
+            )
+        } else {
+            message
+        };
         server.updates.busy = server.updates.restarting;
     });
 }
@@ -980,6 +1003,18 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         child.wait()?;
         Ok(false)
     };
+    // Report only after handoff. Log before the blocking desktop dialog,
+    // and never start a second monitor when process status is uncertain.
+    let report_failure = |error: &anyhow::Error| {
+        crate::log::update(
+            dir,
+            &format!("Cannot confirm monitoring after update: {error}"),
+        );
+        #[cfg(not(feature = "test-recorder"))]
+        if !args.service && !args.no_window && crate::desktop::interactive() {
+            crate::desktop::recovery_failure();
+        }
+    };
     let retry_restore = |mode| -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         // Only retry a confirmed failure to start. A slow original binary
@@ -993,14 +1028,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         }
         Ok(())
     };
-    let restore = |mode| {
-        let result = retry_restore(mode);
-        #[cfg(not(feature = "test-recorder"))]
-        if result.is_err() && !args.service && !args.no_window && crate::desktop::interactive() {
-            crate::desktop::recovery_failure();
-        }
-        result
-    };
+    let restore = |mode| retry_restore(mode).inspect_err(report_failure);
     if !replaced {
         return restore(Restart::Restore);
     }
@@ -1021,7 +1049,10 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             crate::log::update(dir, &format!("Service launch failed: {e}"));
             false
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            report_failure(&e);
+            return Err(e);
+        }
     };
     if !ready {
         crate::log::update(dir, "Candidate did not start. Restoring previous monitor.");

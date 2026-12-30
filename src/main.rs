@@ -1154,8 +1154,10 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let mut archive = history::Archive::open(path, &config)
         .map_err(|e| log::record(dir, format_args!("History unavailable: {e}")))
         .ok();
-    // A blocked rollback may leave the rejected binary in place. Let it
-    // monitor without deleting history until the operator restarts WNC.
+    // A blocked rollback may leave the rejected binary in place, even
+    // across restarts. Keep monitoring without deleting history.
+    let (restart, mut restarting) = tokio::sync::watch::channel(false);
+    let mut updates = updates::State::new(restart, path, updating);
     #[cfg(windows)]
     let blocked = args
         .ready_event
@@ -1163,7 +1165,8 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         .is_some_and(|s| s.starts_with(ready::BLOCKED_EVENT));
     #[cfg(not(windows))]
     let blocked = false;
-    if (updating || blocked)
+    updates.install_paused |= blocked;
+    if (updating || updates.install_paused)
         && let Some(archive) = &mut archive
     {
         archive.defer_retention();
@@ -1175,9 +1178,6 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let mut observers = Vec::new();
     Server::sync_observers(&mut observers, &config, archive.as_ref(), &secrets).await;
     let (live, worker) = Server::worker(path, &secrets, &config, history, &hooks, &observers);
-    let (restart, mut restarting) = tokio::sync::watch::channel(false);
-    let mut updates = updates::State::new(restart, path, updating);
-    updates.install_paused = blocked;
     let server = Server {
         path: path.to_owned(),
         raw,
