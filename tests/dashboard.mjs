@@ -2547,3 +2547,23 @@ test("Add UPS keeps fetching the selected device's details until the dialog is d
   ui.connectioncancel.onclick();
   assert.equal(ui.identity.children[1].lastElementChild.textContent, "Rack 2200");
 });
+
+test("dense chart paths preserve peaks and gaps without drawing every sample", () => {
+  const draw = runInNewContext(read("history.js") + "\nchart");
+  const points = Array.from({length: 86400}, (_, at) => ({
+    at, battery: 50 + at % 2, load: 20 + at % 3,
+  }));
+  points[101].battery = 100;
+  points[102].battery = 0;
+  points[103].gap = true;
+  points[104].load = null;
+  const svg = draw(points, [], 0, points.length, 904, String);
+  const paths = [...svg.matchAll(/<path d="([^"]+)" stroke="var\(--(line|load)\)"/g)];
+  const lines = color => paths.filter(m => m[2] === color).map(m => m[1]);
+  assert.equal(lines("line").length, 2);
+  assert.match(lines("line")[0], /,20\.00L[\d.]+,202\.00/);
+  assert.equal(lines("load").length, 3);
+  for (const path of [...lines("line"), ...lines("load")]) {
+    assert.ok(path.split("L").length <= 4 * 801);
+  }
+});
