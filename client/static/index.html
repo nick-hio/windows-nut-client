@@ -8,6 +8,7 @@
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
 
+    <script defer src="/controls.js"></script>
     <script defer src="/history.js"></script>
     <script defer src="/app.js"></script>
   </head>
@@ -59,10 +60,6 @@
           <button class="pointer" type="button" id="diagnosticsNav">
             <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>
             Diagnostics
-          </button>
-          <button class="pointer" type="button" id="settings">
-            <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>
-            Configuration
           </button>
           <button class="pointer" type="button" id="preferences">
             <svg aria-hidden="true"><use href="/icons.svg#settings" /></svg>
@@ -243,8 +240,36 @@
         <section id="device" hidden>
           <div class="row heading">
             <h1>Devices</h1>
-            <button class="pointer primary" type="button" id="addDevice">Add UPS</button>
+            <div class="row configTools">
+              <button type="button" class="pointer" id="openHooks">Power hooks</button>
+              <button class="pointer" type="button" id="showConfig" aria-expanded="false" aria-controls="savedConfig">
+                <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>Saved configuration
+              </button>
+              <button class="pointer primary" type="button" id="addUps">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
+                Add UPS
+              </button>
+            </div>
           </div>
+          <section class="sheet code" id="savedConfig" hidden>
+            <div class="row">
+              <h2>
+                <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>
+                config.yaml
+              </h2>
+              <button class="pointer copy" type="button" id="copy">
+                <svg aria-hidden="true"><use href="/icons.svg#copy" /></svg>
+                Copy YAML
+              </button>
+            </div>
+            <pre id="preview" tabindex="0" aria-label="Saved YAML"></pre>
+            <div class="row">
+              <button class="pointer" type="button" id="editYaml">
+                <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg>
+                Edit YAML
+              </button>
+            </div>
+          </section>
           <div class="deviceLayout">
             <section class="sheet directory" id="directory" aria-label="UPS devices">
               <input type="search" id="deviceSearch" aria-label="Find a UPS" placeholder="Find a UPS" />
@@ -259,9 +284,6 @@
                     <button type="button" class="pointer" id="deviceHistory">
                       <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg> History
                     </button>
-                    <button type="button" class="pointer" id="editDevice">
-                      <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg> Edit
-                    </button>
                   </div>
                 </div>
                 <div class="row deviceStatus">
@@ -271,17 +293,105 @@
                 </div>
                 <dl class="facts" id="deviceMetrics"></dl>
               </section>
-              <section class="sheet events">
-                <h2>UPS information</h2>
+              <form id="connectionForm" class="sheet">
+                <details id="connectionPanel" open>
+                  <summary class="pointer">Connection</summary>
+                  <div class="fields" id="connectionFields">
+                    <div class="formrow" id="powerRole">
+                      <label for="backupPriority">Power source</label>
+                      <button class="pointer info" type="button" aria-label="Only choose UPS devices that power this machine. Only a current online reading blocks shutdown. A missed reading can allow shutdown. Priority 1 is preferred. Monitor-only devices never block a shutdown.">i</button>
+                      <wnc-picker><select class="pointer" id="backupPriority"></select></wnc-picker>
+                      <button class="pointer" type="button" id="makeMain">Make main UPS</button>
+                    </div>
+                    <div class="connectionGrid">
+                      <div>
+                        <label class="formrow">
+                          <span class="row">
+                            <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
+                            NUT server
+                          </span>
+                          <input id="host" type="text" maxlength="253" spellcheck="false" required />
+                        </label>
+                        <label class="formrow">
+                          <span class="row">
+                            <svg aria-hidden="true"><use href="/icons.svg#ethernet-port" /></svg>
+                            Port
+                          </span>
+                          <input id="port" type="number" min="1" max="65535" placeholder="3493" />
+                        </label>
+                      </div>
+                      <div>
+                        <div class="formrow">
+                          <label for="ups" class="row">
+                            <svg aria-hidden="true"><use href="/icons.svg#plug" /></svg>
+                            UPS name
+                          </label>
+                          <input id="ups" type="text" maxlength="100" spellcheck="false" required />
+                          <button type="button" class="pointer" id="discover">Discover</button>
+                        </div>
+                        <wnc-picker><select class="pointer" id="devices" aria-label="Discovered UPS devices" hidden></select></wnc-picker>
+                        <label class="formrow pointer" id="authenticateRow">
+                          <span class="square">
+                            <svg aria-hidden="true"><use href="/icons.svg#lock-keyhole" /></svg>
+                          </span>
+                          <b>Authentication</b>
+                          <input type="checkbox" role="switch" class="switch pointer" id="authenticate" aria-label="Authentication" />
+                        </label>
+                      </div>
+                    </div>
+                    <div id="nutLogin" hidden>
+                      <div class="connectionGrid">
+                        <label class="formrow">Username
+                          <input id="nutUsername" autocomplete="off" spellcheck="false" maxlength="256" />
+                        </label>
+                        <div class="formrow">
+                          <label for="nutPassword">Password</label>
+                          <button type="button" class="pointer info" aria-label="Windows encrypts saved passwords. Enter a new password to replace the saved one. Use a trusted network or tunnel because NUT sends credentials in plain text.">i</button>
+                          <input id="nutPassword" type="password" maxlength="1024" autocomplete="new-password" />
+                        </div>
+                      </div>
+                      <p class="hint" id="authLimit"></p>
+                    </div>
+                    <div class="formrow" id="secondaryRow">
+                      <label class="pointer" for="secondary"><b>Register as secondary</b></label>
+                      <button type="button" class="pointer info" id="secondaryInfo" aria-label="Register this machine with the NUT server for coordinated shutdown. Requires authentication and live mode.">i</button>
+                      <input type="checkbox" role="switch" class="switch pointer" id="secondary" aria-describedby="secondaryInfo" />
+                    </div>
+                    <div class="probeRow">
+                      <button class="pointer test" type="button" id="test">
+                        <svg aria-hidden="true"><use href="/icons.svg#plug-zap" /></svg>
+                        Test connection
+                      </button>
+                      <div role="status" id="result"></div>
+                      <span id="connectionStats"></span>
+                    </div>
+                    <div id="sharedFields">
+                      <h2>Shared settings</h2>
+                      <div class="formrow">
+                        <label class="row" for="poll_seconds">Poll interval (seconds)</label>
+                        <button type="button" class="pointer info" id="pollInfo" aria-label="How often WNC checks each UPS. The “Lost contact on battery” timeout must be at least twice this interval.">i</button>
+                        <input id="poll_seconds" aria-describedby="pollInfo" type="number" min="1" max="60" required />
+                      </div>
+                    </div>
+                    <footer class="actions">
+                      <button class="pointer" type="button" id="removeUps" hidden>Remove UPS</button>
+                      <button class="pointer" type="button" id="connectioncancel">Cancel</button>
+                      <button class="pointer primary" type="submit" id="connectionsave">Save changes</button>
+                    </footer>
+                  </div>
+                </details>
+              </form>
+              <details class="sheet events" id="infoPanel" open>
+                <summary class="pointer">UPS information</summary>
                 <dl class="facts" id="identity"></dl>
-              </section>
-              <section class="sheet events">
-                <h2>Electrical readings</h2>
+              </details>
+              <details class="sheet events" id="electricalPanel">
+                <summary class="pointer">Electrical readings</summary>
                 <dl class="facts" id="electrical"></dl>
-              </section>
-              <section class="sheet events">
+              </details>
+              <details class="sheet events" id="variablePanel">
+                <summary class="pointer">Variables <span id="variableCount"></span></summary>
                 <div class="row">
-                  <h2>Variables <span id="variableCount"></span></h2>
                   <input id="variableFilter" type="search" aria-label="Filter variables" placeholder="Filter names or values" />
                 </div>
                 <div id="variableDescription" role="status"></div>
@@ -291,7 +401,7 @@
                     <tbody id="variables"></tbody>
                   </table>
                 </div>
-              </section>
+              </details>
             </div>
           </div>
         </section>
@@ -299,7 +409,6 @@
           <div class="row heading">
             <h1>History</h1>
             <div class="row">
-              <select class="pointer" id="sourceFilter" aria-label="UPS"></select>
               <button class="pointer" id="manageDevices">
                 <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>Manage devices
               </button>
@@ -307,8 +416,8 @@
           </div>
           <section class="sheet history">
             <div class="row">
-              <h2 id="archiveTitle">Power history</h2>
-              <div class="tabs" id="timelineRanges" role="group" aria-label="Timeline range" hidden>
+              <h2>Outage timeline</h2>
+              <div class="tabs" id="timelineRanges" role="group" aria-label="Timeline range">
                 <button class="pointer" id="timeline15">15 min</button>
                 <button class="pointer" id="timeline60">1 hour</button>
                 <button class="pointer" id="timeline360">6 hours</button>
@@ -316,31 +425,28 @@
                 <button class="pointer" id="timeline1440">24 hours</button>
               </div>
             </div>
-            <div class="row browse">
-              <button class="pointer" id="older">Earlier</button>
-              <input class="pointer" type="date" aria-label="Jump to date in the selected time zone" id="jump" />
-              <button class="pointer" id="newer">Later</button>
-              <button class="pointer" id="latest">Latest</button>
-              <span id="period"></span>
+            <div class="row browse" id="navigator">
+              <button class="pointer" id="older" aria-label="Previous window with readings" title="Previous window with readings">‹</button>
+              <input class="pointer" type="date" aria-label="Window end date" id="jump" />
+              <input class="pointer" type="range" id="scrub" aria-label="Window end time" />
+              <output id="scrubTime" for="scrub"></output>
+              <button class="pointer" id="newer" aria-label="Next window with readings" title="Next window with readings">›</button>
+              <button class="pointer" id="now">Now</button>
             </div>
+            <div id="period"></div>
             <div id="timeline" hidden>
               <div class="timelineRow timelineKey">
                 <span>UPS name</span><div id="ticks"></div><span>Current status</span>
               </div>
               <div id="lanes"></div>
             </div>
-            <div id="archivePlot"></div>
           </section>
-          <section class="sheet events" id="eventSection" tabindex="-1">
+          <section class="sheet history">
             <div class="row">
-              <h2>Power events <span class="dates" id="eventCount"></span></h2>
-              <div class="row">
-                <select class="pointer" id="eventDevice" aria-label="Filter events by UPS" hidden></select>
-                <select class="pointer" id="eventType" aria-label="Filter by event"></select>
-              </div>
+              <h2>Power history</h2>
+              <wnc-picker><select class="pointer" id="sourceFilter" aria-label="Power history UPS"></select></wnc-picker>
             </div>
-            <div id="archiveEvents"></div>
-            <button class="pointer" id="moreEvents" hidden>Show more</button>
+            <div id="archivePlot"></div>
           </section>
           <details class="sheet events" id="readingSection">
             <summary class="pointer">Readings</summary>
@@ -352,13 +458,24 @@
             </div>
             <div class="row browse"><button class="pointer" id="previousRows">Previous</button><span id="rowCount"></span><button class="pointer" id="nextRows">Next</button></div>
           </details>
+          <section class="sheet events" id="eventSection" tabindex="-1">
+            <div class="row">
+              <h2>Power events <span class="dates" id="eventCount"></span></h2>
+              <div class="row">
+                <wnc-picker><select class="pointer" id="eventDevice" aria-label="Filter events by UPS" hidden></select></wnc-picker>
+                <wnc-picker><select class="pointer" id="eventType" aria-label="Filter by event"></select></wnc-picker>
+              </div>
+            </div>
+            <div id="archiveEvents"></div>
+            <button class="pointer" id="moreEvents" hidden>Show more</button>
+          </section>
           <form class="sheet events" id="retentionForm">
             <h2>Retention</h2>
             <div class="row browse">
               <label for="history_days">Delete readings older than</label>
               <input id="history_days" type="number" min="1" max="36500" placeholder="Forever" />
               <span>days</span>
-              <button class="pointer primary">Save retention</button>
+              <button class="pointer primary" id="retentionsave">Save retention</button>
             </div>
             <div id="retentionMessage" role="status"></div>
           </form>
@@ -385,127 +502,6 @@
             </div>
             <pre id="logLines" tabindex="0" aria-label="Latest log entries"></pre>
           </section>
-        </section>
-        <section id="configuration" hidden>
-          <form id="connectionForm">
-            <div class="row heading">
-              <h1>Configuration</h1>
-              <div class="row configTools">
-                <button type="button" class="pointer" id="openHooks">Power hooks</button>
-                <button class="pointer" type="button" id="showConfig" aria-expanded="false" aria-controls="savedConfig">
-                  <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>Saved configuration
-                </button>
-                <button class="pointer primary" type="button" id="addUps">
-                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
-                  Add UPS
-                </button>
-              </div>
-            </div>
-            <section class="sheet code" id="savedConfig" hidden>
-              <div class="row">
-                <h2>
-                  <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>
-                  config.yaml
-                </h2>
-                <button class="pointer copy" type="button" id="copy">
-                  <svg aria-hidden="true"><use href="/icons.svg#copy" /></svg>
-                  Copy YAML
-                </button>
-              </div>
-              <pre id="preview" tabindex="0" aria-label="Saved YAML"></pre>
-              <div class="row">
-                <button class="pointer" type="button" id="editYaml">
-                  <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg>
-                  Edit YAML
-                </button>
-              </div>
-            </section>
-            <div class="sheet" id="sharedFields">
-              <h2>Shared settings</h2>
-              <div class="formrow">
-                <label class="row" for="poll_seconds">Poll interval (seconds)</label>
-                <button type="button" class="pointer info" id="pollInfo" aria-label="How often WNC checks each UPS. The “Lost contact on battery” timeout must be at least twice this interval.">i</button>
-                <input id="poll_seconds" aria-describedby="pollInfo" type="number" min="1" max="60" required />
-              </div>
-            </div>
-            <h2 class="connectionHeading">UPS connections</h2>
-            <div id="targets"></div>
-            <div class="fields" id="connectionFields">
-              <div class="formrow" id="powerRole">
-                <label for="backupPriority">Power source</label>
-                <button class="pointer info" type="button" aria-label="Only choose UPS devices that power this machine. Only a current online reading blocks shutdown. A missed reading can allow shutdown. Priority 1 is preferred. Monitor-only devices never block a shutdown.">i</button>
-                <select class="pointer" id="backupPriority"></select>
-                <button class="pointer" type="button" id="makeMain">Make main UPS</button>
-              </div>
-              <div class="connectionGrid">
-                <div>
-                  <label class="formrow">
-                    <span class="row">
-                      <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
-                      NUT server
-                    </span>
-                    <input id="host" type="text" maxlength="253" spellcheck="false" required />
-                  </label>
-                  <label class="formrow">
-                    <span class="row">
-                      <svg aria-hidden="true"><use href="/icons.svg#ethernet-port" /></svg>
-                      Port
-                    </span>
-                    <input id="port" type="number" min="1" max="65535" placeholder="3493" />
-                  </label>
-                </div>
-                <div>
-                  <div class="formrow">
-                    <label for="ups" class="row">
-                      <svg aria-hidden="true"><use href="/icons.svg#plug" /></svg>
-                      UPS name
-                    </label>
-                    <input id="ups" type="text" maxlength="100" spellcheck="false" required />
-                    <button type="button" class="pointer" id="discover">Discover</button>
-                  </div>
-                  <select class="pointer" id="devices" aria-label="Discovered UPS devices" hidden></select>
-                  <label class="formrow pointer" id="authenticateRow">
-                    <span class="square">
-                      <svg aria-hidden="true"><use href="/icons.svg#lock-keyhole" /></svg>
-                    </span>
-                    <b>Authentication</b>
-                    <input type="checkbox" role="switch" class="switch pointer" id="authenticate" aria-label="Authentication" />
-                  </label>
-                </div>
-              </div>
-              <div id="nutLogin" hidden>
-                <div class="connectionGrid">
-                  <label class="formrow">Username
-                    <input id="nutUsername" autocomplete="off" spellcheck="false" maxlength="256" />
-                  </label>
-                  <div class="formrow">
-                    <label for="nutPassword">Password</label>
-                    <button type="button" class="pointer info" aria-label="Windows encrypts saved passwords. Enter a new password to replace the saved one. Use a trusted network or tunnel because NUT sends credentials in plain text.">i</button>
-                    <input id="nutPassword" type="password" maxlength="1024" autocomplete="new-password" />
-                  </div>
-                </div>
-                <p class="hint" id="authLimit"></p>
-              </div>
-              <div class="formrow" id="secondaryRow">
-                <label class="pointer" for="secondary"><b>Register as secondary</b></label>
-                <button type="button" class="pointer info" id="secondaryInfo" aria-label="Register this machine with the NUT server for coordinated shutdown. Requires authentication and live mode.">i</button>
-                <input type="checkbox" role="switch" class="switch pointer" id="secondary" aria-describedby="secondaryInfo" />
-              </div>
-              <div class="probeRow">
-                <button class="pointer test" type="button" id="test">
-                  <svg aria-hidden="true"><use href="/icons.svg#plug-zap" /></svg>
-                  Test connection
-                </button>
-                <div role="status" id="result"></div>
-                <span id="connectionStats"></span>
-              </div>
-              <footer class="actions">
-                <button class="pointer" type="button" id="removeUps" hidden>Remove UPS</button>
-                <button class="pointer" type="button" id="connectioncancel">Cancel</button>
-                <button class="pointer primary" type="submit" id="connectionsave">Save changes</button>
-              </footer>
-            </div>
-          </form>
         </section>
         <section id="prefs" hidden>
           <div class="row heading"><h1>Preferences</h1></div>
@@ -601,6 +597,13 @@
           <button type="submit" class="pointer primary" id="passwordSave">Set password</button>
         </footer>
       </form>
+    </dialog>
+    <dialog id="warningDialog" aria-labelledby="warningText">
+      <h2 id="warningText"></h2>
+      <footer class="actions">
+        <button class="pointer" id="warningCancel" autofocus>Cancel</button>
+        <button class="pointer primary" id="warningAccept"></button>
+      </footer>
     </dialog>
     <dialog id="editor" aria-labelledby="editorTitle">
       <form id="editorForm">

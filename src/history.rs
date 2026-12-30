@@ -794,7 +794,13 @@ impl Archive {
         let name = request.source.unwrap_or_else(|| self.source.clone());
         let now = chrono::Utc::now().timestamp_millis();
         let end = request.end.unwrap_or(now).clamp(0, now);
-        let span = i64::from(request.timeline.unwrap_or(360).clamp(1, 1440)) * 60_000;
+        let span = i64::from(
+            request
+                .timeline
+                .or(request.minutes)
+                .unwrap_or(360)
+                .clamp(1, 1440),
+        ) * 60_000;
         let start = end - span;
         let older: Option<i64> = db.query_row(
             "SELECT max(at) FROM samples WHERE source=?1 AND at<?2",
@@ -918,6 +924,8 @@ pub struct Page {
     pub source: Option<String>,
     // A timeline needs power transitions only, for the requested number of minutes.
     pub timeline: Option<u16>,
+    // The selected UPS needs all readings, including steady power.
+    pub minutes: Option<u16>,
 }
 
 // Wait for the FIFO writer to process earlier jobs, including pruning and
@@ -979,6 +987,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
         .page(Page {
             end: None,
             timeline: None,
+            minutes: None,
             source: None,
         })
         .unwrap();
@@ -988,6 +997,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
         .page(Page {
             end: None,
             timeline: None,
+            minutes: None,
             source: Some(rack.source()),
         })
         .unwrap();
@@ -1040,6 +1050,7 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
         let request = Page {
             end: Some(10),
             timeline: None,
+            minutes: None,
             source: Some(source.into()),
         };
         serde_json::from_str(&archive.page(request).unwrap()).unwrap()
@@ -1059,12 +1070,24 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
     let request = Page {
         end: Some(10),
         timeline: Some(15),
+        minutes: None,
         source: None,
     };
     let timeline: serde_json::Value =
         serde_json::from_str(&archive.page(request).unwrap()).unwrap();
     assert_eq!(timeline["start"], 10 - 15 * 60_000);
     assert_eq!(timeline["history"][1]["gap"], true);
+    let raw = archive
+        .page(Page {
+            end: Some(10),
+            minutes: Some(15),
+            timeline: None,
+            source: None,
+        })
+        .unwrap();
+    let readings: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(readings["start"], timeline["start"]);
+    assert_eq!(readings["history"], page(&config.nut.source())["history"]);
 }
 
 #[test]

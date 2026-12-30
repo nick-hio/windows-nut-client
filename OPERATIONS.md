@@ -63,7 +63,7 @@ Upgrades import an existing `.password` file before considering any old setup to
 
 ### Inspect the UPS
 
-Open **Devices** and select a UPS to see its identification, electrical readings and status flags. Search by name, host or port. Selecting a monitor does not change which UPS protects this PC. Missing readings show a dash. When measured watts are unavailable, the client can display an estimate using nominal watts and load. Estimates never trigger a power action.
+Open **Devices** and select a UPS. Expand **UPS information**, **Electrical readings** or **Variables** to see its identification, electrical readings and status flags. Search by name, host or port. Selecting a monitor does not change which UPS protects this PC. Missing readings show a dash. When measured watts are unavailable, the client can display an estimate using nominal watts and load. Estimates never trigger a power action.
 
 Filter **Variables** by name or value. Select a name to request its description. The list follows the latest valid poll. Driver parameters and common credential fields are omitted. A partial list means the 256 KiB display limit was reached.
 
@@ -78,11 +78,11 @@ On **Overview**, choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **2
 - **Power history** plots battery charge and UPS load. Amber shows battery operation. Violet marks gaps during updates.
 - **Power events** lists the latest status changes, including when power returned. Numbers count events within the last 24 hours.
 
-With multiple UPS devices, **History** opens the **Outage timeline**. Each row shows one device over the same time range. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power events** by UPS or event type.
+**History** shows the **Outage timeline** and **Power history** together, even with one UPS. Each row shows one device over the same time range. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power events** by UPS or event type.
 
 ![Outage timeline and power events for four simulated UPS devices](docs/history.png)
 
-Select a UPS name on the timeline or choose a saved source to browse its readings in six-hour windows. Choose **Earlier**, **Later**, **Latest** or jump to the end of a date in your selected time zone. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
+Select a UPS name on the timeline or choose a saved source above the chart. Choose a range from 15 minutes to 24 hours. The date and slider set the end of that range in your selected time zone. Use the arrows to skip to adjacent windows with readings. **Now** returns to the most recent readings. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
 
 WNC stores readings in `config.yaml.sqlite3` beside the configuration. New setups keep **90 days** of readings. Upgrades preserve your settings, including unlimited history. If WNC recreates a missing configuration beside an existing history database, it keeps all readings.
 
@@ -94,9 +94,9 @@ Change the time zone on **Overview**, or preview it in **Preferences** and selec
 
 ## Manage settings
 
-In **Configuration**, select **Power hooks** to register programs for power events or edit `hooks.yaml`. For remote editing, use an encrypted tunnel. Run `.\wnc.exe --edit-hooks` on the monitor PC for a temporary code. See [power event commands](CONFIGURATION.md#power-event-commands) before enabling hooks. Service hooks run as SYSTEM.
+In **Devices**, select **Power hooks** to register programs for power events or edit `hooks.yaml`. For remote editing, use an encrypted tunnel. Run `.\wnc.exe --edit-hooks` on the monitor PC for a temporary code. See [power event commands](CONFIGURATION.md#power-event-commands) before enabling hooks. Service hooks run as SYSTEM.
 
-In **Configuration**, select **Saved configuration** next to **Add UPS** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
+In **Devices**, select **Saved configuration** next to **Add UPS** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
 
 The monitor validates each configuration save and backs up the previous file as `config.yaml.bak`. Saving connection settings, rules or app preferences through the forms removes YAML comments. Use **Edit YAML** to keep comments.
 
@@ -206,6 +206,7 @@ For the full checks, install Node.js for the dashboard tests and Python 3.10 or 
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+node --check client/static/controls.js
 node --check client/static/app.js
 node --check client/static/history.js
 node --test tests/dashboard.mjs

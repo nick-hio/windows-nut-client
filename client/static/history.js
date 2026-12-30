@@ -233,7 +233,7 @@ function refreshTimelineStatus(data) {
   }
 }
 
-function renderTimeline(pages, names, end) {
+function renderTimeline(pages, names, end, select, current) {
   const {start} = pages[0];
   const time = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).format;
   $("ticks").innerHTML = Array.from({length: 7}, (_, i) =>
@@ -246,7 +246,8 @@ function renderTimeline(pages, names, end) {
     button.className = "pointer";
     button.textContent = names[index];
     button.title = data.source;
-    button.onclick = () => loadArchive(end, data.source);
+    button.setAttribute("aria-pressed", data.source === current);
+    button.onclick = () => select(data.source);
     row.pcLabel = document.createElement("span");
     row.pcLabel.textContent = "Main UPS";
     button.append(row.pcLabel);
@@ -290,92 +291,119 @@ function archiveEvents(events, names) {
   filter();
 }
 
-let archiveRequest = 0;
+// Use elapsed minutes within the selected calendar day. The two occurrences
+// of an hour during a fall-back transition have distinct positions and labels.
+function timeNavigator(data, pages, range, navigate) {
+  const date = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
+  const clock = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short"});
+  const jump = $("jump"), scrub = $("scrub");
+  const day = calendarDate(date, data.end);
+  const start = endOfDay(new Date(Date.parse(day) - 86400000).toISOString().slice(0, 10), date) + 1;
+  const finish = Math.min(endOfDay(day, date), Math.max(data.end, lastStatus.generated_at_ms));
+  jump.value = day;
+  jump.min = "1970-01-01";
+  jump.max = calendarDate(date, Math.max(data.end, lastStatus.generated_at_ms));
+  jump.onchange = () => {
+    const value = jump.value;
+    jump.value = day;
+    if (value >= jump.min && value <= jump.max) return navigate(endOfDay(value, date));
+  };
+  scrub.min = 0;
+  scrub.max = Math.ceil((finish - start) / 60000);
+  const position = data.end === finish ? scrub.max : Math.floor((data.end - start) / 60000);
+  const preview = at => {
+    $("scrubTime").textContent = clock.format(at);
+    scrub.setAttribute("aria-valuetext", clock.format(at));
+  };
+  const timestamp = () => Math.min(start + Number(scrub.value) * 60000, finish);
+  scrub.oninput = () => preview(timestamp());
+  function reset() {
+    scrub.value = position;
+    preview(data.end);
+  }
+  reset();
+  scrub.onchange = () => {
+    const until = timestamp();
+    reset();
+    return navigate(until);
+  };
+  const older = pages.map(p => p.older).filter(at => at != null);
+  const newer = pages.map(p => p.newer).filter(at => at != null);
+  $("older").disabled = !older.length;
+  $("newer").disabled = !newer.length;
+  $("older").onclick = () => navigate(Math.max(...older));
+  $("newer").onclick = () => navigate(Math.min(...newer));
+  $("now").onclick = () => navigate(null);
+  $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
+  for (const m of [15, 60, 360, 720, 1440]) {
+    $("timeline" + m).setAttribute("aria-pressed", m === range);
+    $("timeline" + m).onclick = () => navigate(data.end, m);
+  }
+}
+
+let archiveRequest = 0, redrawArchive, reloadArchive;
 async function loadArchive(end, source, range = 60) {
   const current = session, request = ++archiveRequest;
   const active = () => current === session && request === archiveRequest && page === "archive";
   const devices = [lastStatus, ...(lastStatus.additional ?? [])];
-  const all = !source && devices.length > 1;
-  $("manageDevices").onclick = () => openView("configuration");
+  $("manageDevices").onclick = () => openView("device");
   $("archive").setAttribute("aria-busy", "true");
   try {
-    const fetchPage = (until, name) => {
+    const fetchPage = (until, name, detail) => {
       const query = [];
       if (until != null) query.push("end=" + until);
       if (name) query.push("source=" + encodeURIComponent(name));
-      if (all) query.push("timeline=" + range);
-      return api("history" + (query.length ? "?" + query.join("&") : ""));
+      query.push((detail ? "minutes=" : "timeline=") + range);
+      return api("history?" + query.join("&"));
     };
-    // Anchor each UPS to the exact same server timestamp. Limit concurrent
-    // archive readers even when all sixteen devices are configured.
-    const data = await fetchPage(end, all ? sourceName(devices[0]) : source);
+    // Read the selected series once, then request only power transitions
+    // for the other devices, anchored to the same server timestamp.
+    const data = await fetchPage(end, source, true);
     if (!active()) return;
-    const pages = [data];
-    if (all) {
-      for (let i = 1; i < devices.length; i += 2) {
-        pages.push(...await Promise.all(devices.slice(i, i + 2).map(nut => fetchPage(data.end, sourceName(nut)))));
-        if (!active()) return;
-      }
+    const sources = [...new Set([...devices.map(sourceName), data.source])];
+    const pages = [];
+    for (let i = 0; i < sources.length; i += 2) {
+      pages.push(...await Promise.all(sources.slice(i, i + 2).map(name =>
+        name === data.source ? data : fetchPage(data.end, name, false))));
+      if (!active()) return;
     }
     $("notice").textContent = "";
     const filter = $("sourceFilter");
     filter.replaceChildren();
-    if (devices.length > 1) filter.add(new Option("All devices", ""));
-    for (const name of new Set([data.source, ...devices.map(sourceName), ...data.sources])) {
-      filter.add(new Option(name, name));
-    }
-    const value = all ? "" : data.source;
-    filter.value = value;
+    for (const name of new Set([...sources, ...data.sources])) filter.add(new Option(name, name));
+    filter.value = data.source;
+    reloadArchive = () => loadArchive(end, data.source, range);
+    const select = name => loadArchive(data.end, name, range);
     filter.onchange = () => {
-      // Keep the label paired with the displayed readings until the
-      // replacement data arrives, including during failed requests.
       const selected = filter.value;
-      filter.value = value;
-      return loadArchive(end == null ? null : data.end, selected, range);
+      filter.value = data.source;
+      return select(selected);
     };
-    const older = pages.map(p => p.older).filter(at => at != null);
-    const newer = pages.map(p => p.newer).filter(at => at != null);
-    $("older").disabled = !older.length;
-    $("newer").disabled = !newer.length;
-    $("older").onclick = () => loadArchive(Math.max(...older), value, range);
-    $("newer").onclick = () => loadArchive(Math.min(...newer), value, range);
-    $("latest").onclick = () => loadArchive(null, value, range);
-    const dateFormat = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
-    const jump = $("jump");
-    jump.value = calendarDate(dateFormat, data.end);
-    jump.onchange = () => {
-      const date = jump.value;
-      jump.value = calendarDate(dateFormat, data.end);
-      if (date) return loadArchive(endOfDay(date, dateFormat), value, range);
-    };
-    $("archiveTitle").textContent = all ? "Outage timeline" : "Power history";
-    $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
-    $("timelineRanges").hidden = $("timeline").hidden = !all;
-    $("archivePlot").hidden = $("readingSection").hidden = all;
-    if (all) {
-      for (const m of [15, 60, 360, 720, 1440]) {
-        $("timeline" + m).setAttribute("aria-pressed", m === range);
-        $("timeline" + m).onclick = () => loadArchive(end == null ? null : data.end, "", m);
-      }
-      const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
-        ? sourceName(nut) : nut.ups);
-      renderTimeline(pages, names, data.end);
-      const events = pages.flatMap((p, device) =>
-        historyWindow(p.history, p.start, p.end).events.map(e => ({ ...e, device })));
-      archiveEvents(events.sort((a, b) => b.at - a.at), names);
-      return;
-    }
-    const { points, events, intervals } = historyWindow(data.history, data.start, data.end);
+    timeNavigator(data, pages, range, (until, minutes = range) => loadArchive(until, data.source, minutes));
+    const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
+      ? sourceName(nut) : nut.ups);
+    if (sources.length > names.length) names.push(data.source);
+    $("timeline").hidden = false;
+    renderTimeline(pages, names, data.end, select, data.source);
+    const selected = historyWindow(data.history, data.start, data.end);
+    const events = pages.flatMap((p, device) => {
+      const window = p === data ? selected : historyWindow(p.history, p.start, p.end);
+      return window.events.map(e => ({ ...e, device }));
+    });
+    archiveEvents(events.sort((a, b) => b.at - a.at), names);
+    const { points, intervals } = selected;
     const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
-    $("archivePlot").innerHTML = points.length
-      ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
-      : '<p class="empty">No readings in this range</p>';
-    archiveEvents(events, []);
-    points.reverse();
+    redrawArchive = () => {
+      $("archivePlot").innerHTML = points.length
+        ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
+        : '<p class="empty">No readings in this range</p>';
+    };
+    redrawArchive();
+
     const date = formatter({dateStyle:"medium",timeStyle:"medium"}).format;
     const percent = (value) => value == null ? "—" : value + "%";
     function rows(offset) {
-      $("readings").innerHTML = points.slice(offset, offset+100).map((p) =>
+      $("readings").innerHTML = points.slice(Math.max(0, points.length-offset-100), points.length-offset).reverse().map((p) =>
         `<tr><td>${date(p.at)}</td><td>${labels[p.power]}</td><td>${percent(p.battery)}</td><td>${percent(p.load)}</td></tr>`
       ).join("");
       $("rowCount").textContent = (points.length ? offset + 1 : 0) + "–" + Math.min(offset+100,points.length) + " of " + points.length;
