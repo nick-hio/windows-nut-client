@@ -309,7 +309,7 @@ def dashboard_status(port, token):
     return status, token
 
 
-def screenshots(url, output, sync_playwright):
+def screenshots(url, output, sync_playwright, show_backup):
     output.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -327,6 +327,13 @@ def screenshots(url, output, sync_playwright):
                 target.screenshot(path=path, animations="disabled")
             print(path, flush=True)
 
+        if show_backup:
+            page.locator("#rules").click()
+            page.get_by_label("Power source for network", exact=False).select_option("1")
+            page.locator("#editorsave").click()
+            page.locator("#monitorList").get_by_text("Backup 1").wait_for()
+            page.reload()
+
         page.locator("#intervals .event").first.wait_for()
         page.locator("#monitorList .monitorStats:visible").nth(len(DEVICES) - 2).wait_for()
         capture("overview")
@@ -336,10 +343,14 @@ def screenshots(url, output, sync_playwright):
         page.locator("#deviceNav").click()
         page.locator("#devicePicker button").filter(has_text="rack").click()
         page.locator("#identity").get_by_text("DEMO-RACK").wait_for()
+        page.locator("#deviceConnection").click()
         page.locator("#test").click()
         page.locator("#result.success").wait_for()
-        capture("connection")
-        page.locator("#connectionPanel summary").click()
+        capture("connection", page.locator("#connection"))
+        page.locator("#connectionClose").click()
+        page.locator("#addUps").click()
+        capture("add-ups", page.locator("#connection"))
+        page.locator("#connectioncancel").click()
         page.locator("#electricalPanel summary").click()
         page.locator("#variablePanel summary").click()
         capture("devices")
@@ -369,7 +380,7 @@ def main():
             token = api(port, "login", body={})["token"]
         print(f"Dashboard: {url}\nNUT: {HOST}:{nut.server_address[1]}\nTemporary files: {directory}", flush=True)
         if args.screenshots:
-            screenshots(url, args.screenshots, sync_playwright)
+            screenshots(url, args.screenshots, sync_playwright, show_backup=args.state == "online")
             return
         print(HELP, flush=True)
         received_command = False

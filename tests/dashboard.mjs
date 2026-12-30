@@ -58,12 +58,12 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
     location: {hostname}, window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
     document: Object.assign(document, {
       querySelectorAll(selector) {
-        if (selector === "#connectionForm input") return [ui.host, ui.ups];
         return [info];
       },
       querySelector() { return this.hovered; },
       getElementById: (id) => ui[id],
       createElement: () => ({
+        add(option) { (this.options ??= []).push(option); }, replaceChildren() { this.options = []; },
         setAttribute(key, value) { this[key] = value; }, focus() {},
         get children() { return this.cells; },
         append(...nodes) { this.input = nodes[0]; this.lastElementChild = nodes.at(-1); this.cells = nodes; },
@@ -92,6 +92,7 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
     ui, replies, writes, reads, document, history, info,
     async openYaml() {
       await ui.editPrimary.onclick();
+      ui.connectioncancel.onclick();
       await ui.editYaml.onclick();
       ui.yaml.value += "\n# change";
       ui.rawForm.oninput();
@@ -190,7 +191,7 @@ test("a save completed during disconnect retires the saved draft", async () => {
 test("rule editing keeps disabled limits null and enforces the contact-loss minimum", async () => {
   const app = dashboard();
   await app.login();
-  const settings = { ...config, config: { poll_seconds: 5, shutdown: {
+  const settings = { ...config, config: { nut: main, poll_seconds: 5, shutdown: {
     dry_run: true, force: false, battery_below: 20, delay_seconds: 30,
   } } };
   app.replies.push(settings, config, dry);
@@ -397,7 +398,7 @@ test("rule units preserve exact seconds and convert whole minutes", async () => 
   const app = dashboard();
   await app.login();
   const shutdown = { runtime_below_seconds: 301, on_battery_seconds: 120, delay_seconds: 7 };
-  app.replies.push({ ...config, config: { poll_seconds: 5, shutdown } }, config, dry);
+  app.replies.push({ ...config, config: { nut: main, poll_seconds: 5, shutdown } }, config, dry);
   await app.ui.rules.onclick();
   assert.equal(app.ui.runtime_below_secondsUnit.value, "sec");
   assert.equal(app.ui.on_battery_seconds.value, 2);
@@ -941,16 +942,19 @@ test("complete replies and late refreshes do not break the history", async () =>
   assert.deepEqual(times(), [1, 2, 3, 5, 6]);
 });
 
-test("monitor drafts keep secondary registration and the PC connection separate", async () => {
-  const app = dashboard();
+test("Add UPS keeps secondary registration and the PC connection separate", async () => {
+  const app = dashboard(false, () => true);
   const { ui, replies, writes } = app;
-  await app.login();
   const nut = {host: "office", port: 3493, ups: "desktop", authenticate: true, secondary: true};
   const doc = { ...config, config: {nut, poll_seconds: 5, additional: []} };
-  replies.push(doc);
-  await ui.editPrimary.onclick();
-  ui.ups.focus = () => {};
+  await app.login({...dry, ...nut});
+  replies.push(doc, {...dry, ...nut});
+  await ui.deviceNav.onclick();
+  assert.equal(ui.connection.open, false);
   ui.addUps.onclick();
+  assert.equal(ui.connection.open, true);
+  assert.equal(ui.connectionTitle.textContent, "Add UPS");
+  assert.equal(ui.removeUps.hidden, true);
   assert.equal(ui.secondaryRow.hidden, true);
   ui.host.value = "remote";
   ui.connectionForm.oninput({target: ui.host});
@@ -967,18 +971,17 @@ test("monitor drafts keep secondary registration and the PC connection separate"
   const rack = {...nut, ups: "rack", secondary: false};
   assert.deepEqual(writes[0].config.nut, rack);
   assert.equal(writes[0].monitor_only, true);
-  ui.devicePicker.children[0].onclick();
-  assert.equal(ui.secondary.checked, true);
   const both = {...dry, ...nut, additional:[{...dry, ...rack}]};
   replies.push({...doc, config: {...doc.config, additional: [rack]}}, both);
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes[1].config, {...doc.config, additional: [rack]});
-  replies.push(both, both);
-  await ui.devicePicker.children[1].onclick();
-  await ui.removeUps.onclick();
+  assert.equal(ui.connection.open, false);
+  ui.deviceConnection.onclick();
+  assert.equal(ui.connectionTitle.textContent, "Connection · rack");
   replies.push(doc, {...dry, ...nut});
-  await ui.connectionForm.onsubmit(submit);
+  await ui.removeUps.onclick();
   assert.deepEqual(writes[2].config, doc.config);
+  assert.equal(ui.connection.open, false);
 });
 
 test("monitor details follow the source through reordering and clear on removal", async () => {
@@ -1132,15 +1135,16 @@ test("battery hue follows the charge and clamps at red and green", async () => {
   }
 });
 
-test("shared polling stays visible when opening saved YAML", async () => {
+test("saved configuration stays visible after closing the YAML editor", async () => {
   const app = dashboard();
   await app.login();
   app.replies.push(config);
   await app.ui.editPrimary.onclick();
+  app.ui.connectioncancel.onclick();
   assert.equal(app.ui.savedConfig.hidden, true);
   app.ui.showConfig.onclick();
   assert.equal(app.ui.savedConfig.hidden, false);
-  assert.equal(app.ui.sharedFields.hidden, false);
+  assert.equal(app.ui.connection.open, false);
   await app.ui.editYaml.onclick();
   assert.equal(app.ui.savedConfig.hidden, false);
   app.ui.rawcancel.onclick();
@@ -1185,8 +1189,8 @@ test("remote hook YAML keeps its revision and pending writes cannot be dismissed
   const app = dashboard(false, undefined, "192.0.2.1");
   await app.login();
   const {ui, replies, writes} = app;
-  replies.push(config);
-  await ui.editPrimary.onclick();
+  replies.push(config, dry);
+  await ui.deviceNav.onclick();
   ui.openHooks.onclick();
   ui.hookCode.value = "local";
   const doc = {revision:"r1", yaml:"# preserved\n[]", entries:[]};
@@ -1213,8 +1217,8 @@ test("reopening a dismissed hook editor always starts a new read", async () => {
   const app = dashboard();
   await app.login();
   const {ui, replies, writes} = app;
-  replies.push(config);
-  await ui.editPrimary.onclick();
+  replies.push(config, dry);
+  await ui.deviceNav.onclick();
   const doc = {revision:"r1", yaml:"[]", entries:[]};
   for (const code of ["first", "next"]) {
     ui.openHooks.onclick();
@@ -1231,8 +1235,8 @@ test("hook argument fields preserve literal paths, spaces and empty arguments", 
   const app = dashboard();
   await app.login();
   const {ui, replies, writes} = app;
-  replies.push(config);
-  await ui.editPrimary.onclick();
+  replies.push(config, dry);
+  await ui.deviceNav.onclick();
   ui.openHooks.onclick();
   ui.hookCode.value = "local";
   const doc = {revision:"r1", yaml:"[]", entries:[]};
@@ -1525,6 +1529,44 @@ test("choose a main UPS and prioritize backup power without moving credentials",
   assert.deepEqual(writes.at(-1).config, expected);
 });
 
+test("Edit rules saves power sources with thresholds and keeps logins on the right device", async () => {
+  let accept = false;
+  const app = dashboard(false, () => accept);
+  const {ui, replies, writes} = app;
+  const nut = {...main, authenticate:true, secondary:true};
+  const rack = {...main, ups:"rack", authenticate:true, credential:"saved", username:"device"};
+  const other = {...main, ups:"other", backup_priority:1};
+  const settings = {...config, config:{nut, additional:[rack, other], shutdown:{battery_below:25}}};
+  await app.login({...dry, additional:[{...dry, ...rack}, {...dry, ...other}]});
+  assert.equal(ui.monitorList.children[0].children[0].children[1].textContent, "Monitor Only");
+  assert.equal(ui.monitorList.children[1].children[0].children[1].textContent, "Backup 1");
+  replies.push(settings);
+  await ui.rules.onclick();
+  const [primary, monitor, backup] = ui.ruleDevices.children.map(row => row.lastElementChild);
+  assert.equal(primary.disabled, true);
+  assert.equal(monitor.value, "");
+  monitor.value = "main";
+  await monitor.onchange();
+  assert.equal(monitor.value, "");
+  assert.equal(ui.editorsave.disabled, true);
+  monitor.value = "1";
+  await monitor.onchange();
+  assert.equal(backup.value, 2);
+  assert.equal(ui.editorsave.disabled, false);
+  accept = true;
+  monitor.value = "main";
+  await monitor.onchange();
+  assert.equal(primary.value, "");
+  assert.equal(monitor.disabled, true);
+  assert.equal(writes.length, 0);
+  ui.battery_below.value = 30;
+  replies.push(settings, dry);
+  await ui.editorForm.onsubmit(submit);
+  assert.deepEqual(writes[0].config.nut, rack);
+  assert.deepEqual(writes[0].config.additional, [{...nut, secondary:false}, {...other, backup_priority:2}]);
+  assert.equal(writes[0].config.shutdown.battery_below, 30);
+});
+
 test("inserting a backup into an occupied slot preserves the existing order", async () => {
   for (const [rank, existing, shifted] of [[1, [1,2], [2,3]], [15, [14,15], [13,14]]]) {
     const app = dashboard();
@@ -1615,8 +1657,7 @@ test("unchanged, restored and switched device fields do not prompt or write", as
   ui.ups.value = "";
   ui.connectionForm.oninput({target:ui.ups});
   assert.equal(ui.connectionsave.disabled, true);
-  replies.push(status);
-  await ui.removeUps.onclick();
+  ui.connectioncancel.onclick();
   assert.equal(ui.connectionsave.disabled, true);
   await ui.home.onclick();
   assert.equal(ui.device.hidden, true);
@@ -1648,6 +1689,7 @@ test("save follows effective rule, YAML and preference values", async () => {
   ui.editorcancel.onclick();
   replies.push(config);
   await ui.editPrimary.onclick();
+  ui.connectioncancel.onclick();
   await ui.editYaml.onclick();
   assert.equal(ui.rawsave.disabled, true);
   ui.yaml.value += "# edit";
@@ -1678,11 +1720,11 @@ test("backup positions reflect configured feeds, including sparse YAML ranks", a
   replies.push({...config, config:{nut:main, additional:[{...main, ups:"rack"}, {...main, ups:"aux", backup_priority:15}]}});
   await ui.editPrimary.onclick();
   ui.devicePicker.children[1].onclick();
-  assert.deepEqual(options, ["Monitor only", "Backup 1", "Backup 15 · aux"]);
+  assert.deepEqual(options, ["Monitor Only", "Backup 1", "Backup 15 · aux"]);
   ui.backupPriority.value = "1";
   ui.backupPriority.onchange();
   ui.devicePicker.children[2].onclick();
-  assert.deepEqual(options, ["Monitor only", "Backup 1 · rack", "Backup 2", "Backup 15"]);
+  assert.deepEqual(options, ["Monitor Only", "Backup 1 · rack", "Backup 2", "Backup 15"]);
   ui.backupPriority.value = "";
   ui.backupPriority.onchange();
   assert.ok(options.includes("Backup 15"));
@@ -1740,14 +1782,17 @@ test("a delayed navigation cannot replace a main UPS confirmation", async () => 
   const app = dashboard();
   const {ui, replies} = app;
   await app.login();
-  replies.push({...config, config:{nut:main, additional:[{...main, ups:"rack"}]}});
-  await ui.editPrimary.onclick();
-  ui.devicePicker.children[1].onclick();
-  ui.poll_seconds.value = "7";
-  ui.connectionForm.oninput({target:ui.poll_seconds});
+  const rack = {...main, ups:"rack"};
+  const status = {...dry, additional:[{...dry, ...rack}]};
+  replies.push({...config, config:{nut:main, additional:[rack]}}, status, status);
+  await ui.deviceNav.onclick();
+  await ui.devicePicker.children[1].onclick();
   let release;
   replies.push(new Promise(resolve => { release = resolve; }));
   const navigation = ui.preferences.onclick();
+  ui.deviceConnection.onclick();
+  ui.poll_seconds.value = "7";
+  ui.connectionForm.oninput({target:ui.poll_seconds});
   const promotion = ui.makeMain.onclick();
   release(config);
   await navigation;
@@ -1766,11 +1811,13 @@ test("discard and rule saves retain the saved UPS without warning about a delete
   const settings = {...config, config:{...config.config, additional:[rack], poll_seconds:5}};
   const status = {...dry, additional:[{...dry, ...rack}]};
   await app.login(status);
-  replies.push(settings, status);
-  await ui.editPrimary.onclick();
+  replies.push(settings, status, status);
+  await ui.deviceNav.onclick();
   await ui.devicePicker.children[1].onclick();
+  ui.deviceConnection.onclick();
   ui.ups.value = "renamed";
   ui.connectionForm.oninput({target:ui.ups});
+  ui.connectionClose.onclick();
   replies.push(settings);
   await ui.rules.onclick();
   assert.equal(ui.ups.value, "rack");
@@ -1782,9 +1829,10 @@ test("discard and rule saves retain the saved UPS without warning about a delete
   ui.addUps.onclick();
   ui.ups.value = "draft";
   ui.connectionForm.oninput({target:ui.ups});
+  ui.connection.oncancel(submit);
   await ui.editYaml.onclick();
   assert.equal(ui.notice.textContent, "");
-  assert.equal(ui.ups.value, "A");
+  assert.equal(ui.ups.value, "rack");
 });
 
 test("live ranges stay live and rapid slider changes accumulate until a response arrives", async () => {
@@ -1815,23 +1863,21 @@ test("live ranges stay live and rapid slider changes accumulate until a response
   assert.equal(ui.scrub.value, 598);
 });
 
-test("failed device validation reveals the collapsed Connection panel", async () => {
+test("Overview opens Add UPS and Escape discards only the unsaved device", async () => {
   const app = dashboard();
   const {ui, replies} = app;
   await app.login();
   replies.push(config);
   await ui.addMonitor.onclick();
+  assert.equal(ui.connection.open, true);
   assert.equal(ui.connectionsave.disabled, true);
   ui.host.value = "new-host";
   ui.connectionForm.oninput({target:ui.host});
-  ui.connectionPanel.open = false;
-  ui.connectionForm.reportValidity = () => {
-    ui.ups.oninvalid();
-    return false;
-  };
-  ui.devicePicker.children[0].onclick();
-  assert.equal(ui.connectionPanel.open, true);
-  assert.equal(ui.ups.value, "");
+  ui.connection.oncancel(submit);
+  assert.equal(ui.connection.open, false);
+  assert.equal(ui.ups.value, main.ups);
+  assert.equal(ui.devicePicker.children.length, 1);
+  assert.equal(app.writes.length, 0);
 });
 
 test("a saved source can jump over long gaps while other UPS devices keep reporting", async () => {
@@ -1982,24 +2028,20 @@ test("clicking a range as a typed date loses focus preserves both changes", asyn
   assert.equal(ui.timeline360["aria-pressed"], true);
 });
 
-test("recreating an identical removed UPS restores its readings without a save", async () => {
-  const app = dashboard();
+test("canceling UPS removal keeps the selected connection open and unchanged", async () => {
+  const app = dashboard(false, () => false);
   const {ui, replies} = app;
   const rack = {...main, ups:"rack"};
   const status = {...dry, additional:[{...dry, ...rack}]};
   await app.login(status);
-  replies.push({...config, config:{nut:main, additional:[rack]}}, status);
-  await ui.editPrimary.onclick();
-  await ui.devicePicker.children[1].onclick();
-  replies.push({...status, variables:{"ups.serial":"office-42"}});
+  replies.push({...config, config:{nut:main, additional:[rack]}});
+  await ui.monitorList.children[0].children[4].children[1].onclick();
   await ui.removeUps.onclick();
-  assert.equal(ui.identity.children[2].lastElementChild.textContent, "office-42");
-  ui.addUps.onclick();
-  ui.ups.value = "rack";
-  ui.connectionForm.oninput({target:ui.ups});
+  assert.match(ui.warningText.textContent, /Remove rack/);
+  assert.equal(ui.connection.open, true);
+  assert.equal(ui.ups.value, "rack");
   assert.equal(ui.connectionsave.disabled, true);
-  assert.equal(ui.deviceHistory.disabled, false);
-  assert.equal(ui.deviceMetrics.hidden, false);
+  assert.equal(app.writes.length, 0);
 });
 
 test("History extends date and time limits past midnight without moving the selected window", async () => {

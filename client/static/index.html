@@ -165,7 +165,7 @@
           <section class="sheet protectedUps">
             <div class="row">
               <button class="pointer upsLink" type="button" id="primaryDevice">
-                <span id="primaryName"></span><span class="source" id="source"></span>
+                <span id="primaryName"></span><span class="upsRole">Main UPS</span><span class="source" id="source"></span>
               </button>
               <button type="button" class="pointer" id="editPrimary">
                 <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg> Edit
@@ -209,7 +209,7 @@
           </section>
           <section class="sheet events" id="monitors" hidden>
             <div class="row">
-              <h2 id="otherDevices">Monitor only</h2>
+              <h2>Other UPS devices</h2>
               <button type="button" class="pointer" id="addMonitor">Add UPS</button>
             </div>
             <div id="monitorList"></div>
@@ -241,13 +241,11 @@
           <div class="row heading">
             <h1>Devices</h1>
             <div class="row configTools">
-              <button type="button" class="pointer" id="openHooks">Power hooks</button>
+              <button type="button" class="pointer" id="openHooks">
+                <svg aria-hidden="true"><use href="/icons.svg#cable" /></svg>Power Hooks
+              </button>
               <button class="pointer" type="button" id="showConfig" aria-expanded="false" aria-controls="savedConfig">
                 <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>Saved configuration
-              </button>
-              <button class="pointer primary" type="button" id="addUps">
-                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
-                Add UPS
               </button>
             </div>
           </div>
@@ -272,7 +270,13 @@
           </section>
           <div class="deviceLayout">
             <section class="sheet directory" id="directory" aria-label="UPS devices">
-              <input type="search" id="deviceSearch" aria-label="Find a UPS" placeholder="Find a UPS" />
+              <div class="row directoryTools">
+                <input type="search" id="deviceSearch" aria-label="Find a UPS" placeholder="Find a UPS" />
+                <button class="pointer primary" type="button" id="addUps">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
+                  Add UPS
+                </button>
+              </div>
               <div id="devicePicker"></div>
               <p class="empty" id="noDevice" hidden>No matching devices</p>
             </section>
@@ -284,6 +288,9 @@
                     <button type="button" class="pointer" id="deviceHistory">
                       <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg> History
                     </button>
+                    <button type="button" class="pointer" id="deviceConnection" aria-haspopup="dialog">
+                      <svg aria-hidden="true"><use href="/icons.svg#plug" /></svg> Connection
+                    </button>
                   </div>
                 </div>
                 <div class="row deviceStatus">
@@ -293,94 +300,6 @@
                 </div>
                 <dl class="facts" id="deviceMetrics"></dl>
               </section>
-              <form id="connectionForm" class="sheet">
-                <details id="connectionPanel" open>
-                  <summary class="pointer">Connection</summary>
-                  <div class="fields" id="connectionFields">
-                    <div class="formrow" id="powerRole">
-                      <label for="backupPriority">Power source</label>
-                      <button class="pointer info" type="button" aria-label="Only choose UPS devices that power this machine. Only a current online reading blocks shutdown. A missed reading can allow shutdown. Priority 1 is preferred. Monitor-only devices never block a shutdown.">i</button>
-                      <wnc-picker><select class="pointer" id="backupPriority"></select></wnc-picker>
-                      <button class="pointer" type="button" id="makeMain">Make main UPS</button>
-                    </div>
-                    <div class="connectionGrid">
-                      <div>
-                        <label class="formrow">
-                          <span class="row">
-                            <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
-                            NUT server
-                          </span>
-                          <input id="host" type="text" maxlength="253" spellcheck="false" required />
-                        </label>
-                        <label class="formrow">
-                          <span class="row">
-                            <svg aria-hidden="true"><use href="/icons.svg#ethernet-port" /></svg>
-                            Port
-                          </span>
-                          <input id="port" type="number" min="1" max="65535" placeholder="3493" />
-                        </label>
-                      </div>
-                      <div>
-                        <div class="formrow">
-                          <label for="ups" class="row">
-                            <svg aria-hidden="true"><use href="/icons.svg#plug" /></svg>
-                            UPS name
-                          </label>
-                          <input id="ups" type="text" maxlength="100" spellcheck="false" required />
-                          <button type="button" class="pointer" id="discover">Discover</button>
-                        </div>
-                        <wnc-picker><select class="pointer" id="devices" aria-label="Discovered UPS devices" hidden></select></wnc-picker>
-                        <label class="formrow pointer" id="authenticateRow">
-                          <span class="square">
-                            <svg aria-hidden="true"><use href="/icons.svg#lock-keyhole" /></svg>
-                          </span>
-                          <b>Authentication</b>
-                          <input type="checkbox" role="switch" class="switch pointer" id="authenticate" aria-label="Authentication" />
-                        </label>
-                      </div>
-                    </div>
-                    <div id="nutLogin" hidden>
-                      <div class="connectionGrid">
-                        <label class="formrow">Username
-                          <input id="nutUsername" autocomplete="off" spellcheck="false" maxlength="256" />
-                        </label>
-                        <div class="formrow">
-                          <label for="nutPassword">Password</label>
-                          <button type="button" class="pointer info" aria-label="Windows encrypts saved passwords. Enter a new password to replace the saved one. Use a trusted network or tunnel because NUT sends credentials in plain text.">i</button>
-                          <input id="nutPassword" type="password" maxlength="1024" autocomplete="new-password" />
-                        </div>
-                      </div>
-                      <p class="hint" id="authLimit"></p>
-                    </div>
-                    <div class="formrow" id="secondaryRow">
-                      <label class="pointer" for="secondary"><b>Register as secondary</b></label>
-                      <button type="button" class="pointer info" id="secondaryInfo" aria-label="Register this machine with the NUT server for coordinated shutdown. Requires authentication and live mode.">i</button>
-                      <input type="checkbox" role="switch" class="switch pointer" id="secondary" aria-describedby="secondaryInfo" />
-                    </div>
-                    <div class="probeRow">
-                      <button class="pointer test" type="button" id="test">
-                        <svg aria-hidden="true"><use href="/icons.svg#plug-zap" /></svg>
-                        Test connection
-                      </button>
-                      <div role="status" id="result"></div>
-                      <span id="connectionStats"></span>
-                    </div>
-                    <div id="sharedFields">
-                      <h2>Shared settings</h2>
-                      <div class="formrow">
-                        <label class="row" for="poll_seconds">Poll interval (seconds)</label>
-                        <button type="button" class="pointer info" id="pollInfo" aria-label="How often WNC checks each UPS. The “Lost contact on battery” timeout must be at least twice this interval.">i</button>
-                        <input id="poll_seconds" aria-describedby="pollInfo" type="number" min="1" max="60" required />
-                      </div>
-                    </div>
-                    <footer class="actions">
-                      <button class="pointer" type="button" id="removeUps" hidden>Remove UPS</button>
-                      <button class="pointer" type="button" id="connectioncancel">Cancel</button>
-                      <button class="pointer primary" type="submit" id="connectionsave">Save changes</button>
-                    </footer>
-                  </div>
-                </details>
-              </form>
               <details class="sheet events" id="infoPanel" open>
                 <summary class="pointer">UPS information</summary>
                 <dl class="facts" id="identity"></dl>
@@ -605,6 +524,100 @@
         <button class="pointer primary" id="warningAccept"></button>
       </footer>
     </dialog>
+    <dialog id="connection" aria-labelledby="connectionTitle">
+      <form id="connectionForm">
+        <div class="row dialoghead">
+          <h2 id="connectionTitle">Connection</h2>
+          <button type="button" class="close pointer" id="connectionClose" aria-label="Close">
+            <svg aria-hidden="true"><use href="/icons.svg#x" /></svg>
+          </button>
+        </div>
+        <div class="fields" id="connectionFields">
+          <div class="formrow" id="powerRole">
+            <label for="backupPriority">Power source</label>
+            <button class="pointer info" type="button" aria-label="Only choose UPS devices that power this machine. Only a current online reading blocks shutdown. A missed reading can allow shutdown. Priority 1 is preferred. Monitor-only devices never block a shutdown.">i</button>
+            <wnc-picker><select class="pointer" id="backupPriority"></select></wnc-picker>
+            <button class="pointer" type="button" id="makeMain">Assign as Main UPS</button>
+          </div>
+          <div class="connectionGrid">
+            <div>
+              <label class="formrow">
+                <span class="row">
+                  <svg aria-hidden="true"><use href="/icons.svg#server" /></svg>
+                  NUT server
+                </span>
+                <input id="host" type="text" maxlength="253" spellcheck="false" required />
+              </label>
+              <label class="formrow">
+                <span class="row">
+                  <svg aria-hidden="true"><use href="/icons.svg#ethernet-port" /></svg>
+                  Port
+                </span>
+                <input id="port" type="number" min="1" max="65535" placeholder="3493" />
+              </label>
+            </div>
+            <div>
+              <div class="formrow">
+                <label for="ups" class="row">
+                  <svg aria-hidden="true"><use href="/icons.svg#plug" /></svg>
+                  UPS name
+                </label>
+                <input id="ups" type="text" maxlength="100" spellcheck="false" required />
+                <button type="button" class="pointer" id="discover">Discover</button>
+              </div>
+              <wnc-picker><select class="pointer" id="devices" aria-label="Discovered UPS devices" hidden></select></wnc-picker>
+              <label class="formrow pointer" id="authenticateRow">
+                <span class="square">
+                  <svg aria-hidden="true"><use href="/icons.svg#lock-keyhole" /></svg>
+                </span>
+                <b>Authentication</b>
+                <input type="checkbox" role="switch" class="switch pointer" id="authenticate" aria-label="Authentication" />
+              </label>
+            </div>
+          </div>
+          <div id="nutLogin" hidden>
+            <div class="connectionGrid">
+              <label class="formrow">Username
+                <input id="nutUsername" autocomplete="off" spellcheck="false" maxlength="256" />
+              </label>
+              <div class="formrow">
+                <label for="nutPassword">Password</label>
+                <button type="button" class="pointer info" aria-label="Windows encrypts saved passwords. Enter a new password to replace the saved one. Use a trusted network or tunnel because NUT sends credentials in plain text.">i</button>
+                <input id="nutPassword" type="password" maxlength="1024" autocomplete="new-password" />
+              </div>
+            </div>
+            <p class="hint" id="authLimit"></p>
+          </div>
+          <div class="formrow" id="secondaryRow">
+            <label class="pointer" for="secondary"><b>Register as secondary</b></label>
+            <button type="button" class="pointer info" id="secondaryInfo" aria-label="Register this machine with the NUT server for coordinated shutdown. Requires authentication and live mode.">i</button>
+            <input type="checkbox" role="switch" class="switch pointer" id="secondary" aria-describedby="secondaryInfo" />
+          </div>
+          <div class="probeRow">
+            <button class="pointer test" type="button" id="test">
+              <svg aria-hidden="true"><use href="/icons.svg#plug-zap" /></svg>
+              Test connection
+            </button>
+            <div role="status" id="result"></div>
+            <span id="connectionStats"></span>
+          </div>
+          <div id="sharedFields">
+            <h2>Shared settings</h2>
+            <div class="formrow">
+              <label class="row" for="poll_seconds">Poll interval (seconds)</label>
+              <button type="button" class="pointer info" id="pollInfo" aria-label="How often WNC checks each UPS. The “Lost contact on battery” timeout must be at least twice this interval.">i</button>
+              <input id="poll_seconds" aria-describedby="pollInfo" type="number" min="1" max="60" required />
+            </div>
+          </div>
+          <div role="alert" id="connectionProblem"></div>
+          <footer class="actions">
+            <button class="pointer" type="button" id="removeUps" hidden>Remove UPS</button>
+            <button class="pointer" type="button" id="connectioncancel">Cancel</button>
+            <button class="pointer primary" type="submit" id="connectionsave">Save changes</button>
+          </footer>
+        </div>
+      </form>
+    </dialog>
     <dialog id="editor" aria-labelledby="editorTitle">
       <form id="editorForm">
         <div class="row dialoghead">
@@ -619,173 +632,183 @@
             <svg aria-hidden="true"><use href="/icons.svg#x" /></svg>
           </button>
         </div>
-        <div class="dry">
-          <label class="formrow pointer" id="dry_runRow">
-            <span class="square">
-              <svg aria-hidden="true"><use href="/icons.svg#flask-conical" /></svg>
-            </span>
-            <span>
-              <b>Dry run</b>
-              <span class="hint">Report the action without running it.</span>
-            </span>
-            <input type="checkbox" role="switch" class="switch pointer" id="dry_run" aria-label="Dry run" />
-          </label>
-        </div>
-        <label class="formrow reason">
-          On battery
-          <select class="pointer drop" id="powerAction">
-            <option value="shutdown">Shut down</option>
-            <option value="hibernate">Hibernate</option>
-            <option value="sleep">Sleep</option>
-          </select>
-        </label>
-        <p class="hint" id="suspendWarning" hidden>Monitoring pauses during sleep or hibernation. Sleep still uses power. Failed actions retry without switching to shutdown. Low battery, FSD and configured contact loss request shutdown unless a backup is online.</p>
-        <label class="formrow reason" id="reasonRow" hidden>
-          Shutdown reason
-          <select class="pointer drop" id="reason"></select>
-        </label>
-        <h3>On battery, start the delay when any enabled rule applies</h3>
-        <div class="list">
-          <div class="criterion charge">
-            <label class="fieldname" for="battery_below">
-              <svg aria-hidden="true"><use href="/icons.svg#battery-low" /></svg>
-              <span>Battery at or below</span>
-            </label>
-            <div class="numfield">
-              <input
-                id="battery_below"
-                type="number"
-                inputmode="numeric"
-                required
-                min="0"
-                aria-describedby="battery_belowUnit"
-              />
-              <span id="battery_belowUnit"></span>
+        <div class="rulesLayout">
+          <div>
+            <div class="dry">
+              <label class="formrow pointer" id="dry_runRow">
+                <span class="square">
+                  <svg aria-hidden="true"><use href="/icons.svg#flask-conical" /></svg>
+                </span>
+                <span>
+                  <b>Dry run</b>
+                  <span class="hint">Report the action without running it.</span>
+                </span>
+                <input type="checkbox" role="switch" class="switch pointer" id="dry_run" aria-label="Dry run" />
+              </label>
             </div>
-            <input
-              type="checkbox"
-              class="switch pointer"
-              role="switch"
-              id="battery_belowEnabled"
-              aria-label="Enable battery at or below"
-            />
-          </div>
-          <div class="criterion runtime">
-            <label class="fieldname" for="runtime_below_seconds">
-              <svg aria-hidden="true"><use href="/icons.svg#timer" /></svg>
-              <span>Runtime at or below</span>
-            </label>
-            <div class="numfield">
-              <input
-                id="runtime_below_seconds"
-                type="number"
-                inputmode="numeric"
-                required
-                min="0"
-                aria-describedby="runtime_below_secondsUnit"
-              />
-              <select id="runtime_below_secondsUnit" class="pointer" aria-label="Runtime unit">
-                <option value="min">min</option>
-                <option value="sec">sec</option>
+            <label class="formrow reason">
+              On battery
+              <select class="pointer drop" id="powerAction">
+                <option value="shutdown">Shut down</option>
+                <option value="hibernate">Hibernate</option>
+                <option value="sleep">Sleep</option>
               </select>
-            </div>
-            <input
-              type="checkbox"
-              class="switch pointer"
-              role="switch"
-              id="runtime_below_secondsEnabled"
-              aria-label="Enable runtime at or below"
-            />
-          </div>
-          <div class="criterion elapsed">
-            <label class="fieldname" for="on_battery_seconds">
-              <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>
-              <span>Time on battery</span>
             </label>
-            <div class="numfield">
-              <input
-                id="on_battery_seconds"
-                type="number"
-                inputmode="numeric"
-                required
-                min="0"
-                aria-describedby="on_battery_secondsUnit"
-              />
-              <select id="on_battery_secondsUnit" class="pointer" aria-label="Time on battery unit">
-                <option value="min">min</option>
-                <option value="sec">sec</option>
-              </select>
-            </div>
-            <input
-              type="checkbox"
-              class="switch pointer"
-              role="switch"
-              id="on_battery_secondsEnabled"
-              aria-label="Enable time on battery"
-            />
-          </div>
-        </div>
-        <div class="criterion delay">
-          <label class="fieldname" for="delay_seconds">
-            <svg aria-hidden="true"><use href="/icons.svg#hourglass" /></svg>
-            <span>Action delay</span>
-          </label>
-          <div class="numfield">
-            <input
-              id="delay_seconds"
-              type="number"
-              inputmode="numeric"
-              required
-              min="0"
-              aria-describedby="delay_secondsUnit"
-            />
-            <span id="delay_secondsUnit"></span>
-          </div>
-        </div>
-        <div class="safety">
-          <div class="criterion loss">
-            <label class="fieldname" for="contact_loss_seconds">
-              <svg aria-hidden="true"><use href="/icons.svg#unplug" /></svg>
-              <span>
-                Lost contact on battery
-                <span class="hint">Bypasses the action delay.</span>
-              </span>
+            <p class="hint" id="suspendWarning" hidden>Monitoring pauses during sleep or hibernation. Sleep still uses power. Failed actions retry without switching to shutdown. Low battery, FSD and configured contact loss request shutdown unless a backup is online.</p>
+            <label class="formrow reason" id="reasonRow" hidden>
+              Shutdown reason
+              <select class="pointer drop" id="reason"></select>
             </label>
-            <div class="numfield">
-              <input
-                id="contact_loss_seconds"
-                type="number"
-                inputmode="numeric"
-                required
-                min="0"
-                aria-describedby="contact_loss_secondsUnit"
-              />
-              <span id="contact_loss_secondsUnit"></span>
+            <h3>On battery, start the delay when any enabled rule applies</h3>
+            <div class="list">
+              <div class="criterion charge">
+                <label class="fieldname" for="battery_below">
+                  <svg aria-hidden="true"><use href="/icons.svg#battery-low" /></svg>
+                  <span>Battery at or below</span>
+                </label>
+                <div class="numfield">
+                  <input
+                    id="battery_below"
+                    type="number"
+                    inputmode="numeric"
+                    required
+                    min="0"
+                    aria-describedby="battery_belowUnit"
+                  />
+                  <span id="battery_belowUnit"></span>
+                </div>
+                <input
+                  type="checkbox"
+                  class="switch pointer"
+                  role="switch"
+                  id="battery_belowEnabled"
+                  aria-label="Enable battery at or below"
+                />
+              </div>
+              <div class="criterion runtime">
+                <label class="fieldname" for="runtime_below_seconds">
+                  <svg aria-hidden="true"><use href="/icons.svg#timer" /></svg>
+                  <span>Runtime at or below</span>
+                </label>
+                <div class="numfield">
+                  <input
+                    id="runtime_below_seconds"
+                    type="number"
+                    inputmode="numeric"
+                    required
+                    min="0"
+                    aria-describedby="runtime_below_secondsUnit"
+                  />
+                  <select id="runtime_below_secondsUnit" class="pointer" aria-label="Runtime unit">
+                    <option value="min">min</option>
+                    <option value="sec">sec</option>
+                  </select>
+                </div>
+                <input
+                  type="checkbox"
+                  class="switch pointer"
+                  role="switch"
+                  id="runtime_below_secondsEnabled"
+                  aria-label="Enable runtime at or below"
+                />
+              </div>
+              <div class="criterion elapsed">
+                <label class="fieldname" for="on_battery_seconds">
+                  <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>
+                  <span>Time on battery</span>
+                </label>
+                <div class="numfield">
+                  <input
+                    id="on_battery_seconds"
+                    type="number"
+                    inputmode="numeric"
+                    required
+                    min="0"
+                    aria-describedby="on_battery_secondsUnit"
+                  />
+                  <select id="on_battery_secondsUnit" class="pointer" aria-label="Time on battery unit">
+                    <option value="min">min</option>
+                    <option value="sec">sec</option>
+                  </select>
+                </div>
+                <input
+                  type="checkbox"
+                  class="switch pointer"
+                  role="switch"
+                  id="on_battery_secondsEnabled"
+                  aria-label="Enable time on battery"
+                />
+              </div>
             </div>
-            <input
-              type="checkbox"
-              class="switch pointer"
-              role="switch"
-              id="contact_loss_secondsEnabled"
-              aria-label="Enable lost contact on battery"
-            />
+            <div class="criterion delay">
+              <label class="fieldname" for="delay_seconds">
+                <svg aria-hidden="true"><use href="/icons.svg#hourglass" /></svg>
+                <span>Action delay</span>
+              </label>
+              <div class="numfield">
+                <input
+                  id="delay_seconds"
+                  type="number"
+                  inputmode="numeric"
+                  required
+                  min="0"
+                  aria-describedby="delay_secondsUnit"
+                />
+                <span id="delay_secondsUnit"></span>
+              </div>
+            </div>
+            <div class="safety">
+              <div class="criterion loss">
+                <label class="fieldname" for="contact_loss_seconds">
+                  <svg aria-hidden="true"><use href="/icons.svg#unplug" /></svg>
+                  <span>
+                    Lost contact on battery
+                    <span class="hint">Bypasses the action delay.</span>
+                  </span>
+                </label>
+                <div class="numfield">
+                  <input
+                    id="contact_loss_seconds"
+                    type="number"
+                    inputmode="numeric"
+                    required
+                    min="0"
+                    aria-describedby="contact_loss_secondsUnit"
+                  />
+                  <span id="contact_loss_secondsUnit"></span>
+                </div>
+                <input
+                  type="checkbox"
+                  class="switch pointer"
+                  role="switch"
+                  id="contact_loss_secondsEnabled"
+                  aria-label="Enable lost contact on battery"
+                />
+              </div>
+              <label class="formrow pointer" id="forceRow">
+                <span class="square">
+                  <svg aria-hidden="true"><use href="/icons.svg#triangle-exclamation-point" /></svg>
+                </span>
+                <span>
+                  <b>Force apps to close</b>
+                  <span class="hint">Unsaved work may be lost.</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  class="switch pointer"
+                  id="force"
+                  aria-label="Force apps to close"
+                />
+              </label>
+            </div>
           </div>
-          <label class="formrow pointer" id="forceRow">
-            <span class="square">
-              <svg aria-hidden="true"><use href="/icons.svg#triangle-exclamation-point" /></svg>
-            </span>
-            <span>
-              <b>Force apps to close</b>
-              <span class="hint">Unsaved work may be lost.</span>
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              class="switch pointer"
-              id="force"
-              aria-label="Force apps to close"
-            />
-          </label>
+          <section class="ruleSources" aria-labelledby="sourcesTitle">
+            <h3 id="sourcesTitle">Power sources
+              <button class="pointer info" type="button" aria-label="Only choose backups that power this machine. A current online backup blocks shutdown. Priority 1 comes first.">i</button>
+            </h3>
+            <div id="ruleDevices"></div>
+          </section>
         </div>
         <div role="alert" id="editorProblem"></div>
         <footer class="actions">
@@ -813,7 +836,7 @@
     <dialog id="hooks" aria-labelledby="hooksTitle">
       <form id="hooksForm">
         <div class="row dialoghead">
-          <h2 id="hooksTitle">Power hooks</h2>
+          <h2 id="hooksTitle">Power Hooks</h2>
           <button type="button" class="pointer close" id="hooksClose" aria-label="Close">
             <svg aria-hidden="true"><use href="/icons.svg#x" /></svg>
           </button>

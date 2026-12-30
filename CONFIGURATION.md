@@ -45,7 +45,7 @@ The client reads [NUT variables](https://networkupstools.org/docs/developer-guid
 
 ### Device logins
 
-Under **Devices**, select a UPS and turn on **Authentication**. Enter its username and password. Select **Test connection**, then save. A blank password field with **Saved** keeps the password. Enter a replacement to change it. Clearing both fields uses the shared environment credentials, which only work on the main server. Switching authentication off stops sending credentials. To remove a saved login, clear the username before turning authentication off. Save a main server change before testing a shared login on another UPS at that server.
+Under **Devices**, select a UPS, open **Connection** and turn on **Authentication**. Enter its username and password. Select **Test connection**, then save. A blank password field with **Saved** keeps the password. Enter a replacement to change it. Clearing both fields uses the shared environment credentials, which only work on the main server. Switching authentication off stops sending credentials. To remove a saved login, clear the username before turning authentication off. Save a main server change before testing a shared login on another UPS at that server.
 
 If shared environment credentials lock the main server, follow the [local recovery instructions](OPERATIONS.md#change-or-recover-a-password) before moving it, even when using a device login.
 
@@ -142,7 +142,7 @@ If the server or switch may shut down before the PC, consider `contact_loss_seco
 
 ## Power event commands
 
-Open **Devices → Power hooks** locally or from another PC. Set a dashboard password before remote access. WNC serves plain HTTP, so use an encrypted tunnel. For port forwarding, keep [`WNC_HOST`](#environment) at its default and forward to `127.0.0.1` on the monitor PC. If you bind directly to a network address, restart WNC after setting the password and restrict access to trusted clients.
+Open **Devices → Power Hooks** locally or from another PC. Set a dashboard password before remote access. WNC serves plain HTTP, so use an encrypted tunnel. For port forwarding, keep [`WNC_HOST`](#environment) at its default and forward to `127.0.0.1` on the monitor PC. If you bind directly to a network address, restart WNC after setting the password and restrict access to trusted clients.
 
 On the monitor PC, run `.\wnc.exe --edit-hooks` in the installation directory. Use the monitor’s `--config` path if set. Run as administrator for the service. Verify the monitor address and the latest dashboard port in `monitor.log` before entering the code. Keep it private. Anyone with a dashboard session and this code can read and change commands that may run as SYSTEM. The code lasts ten minutes or until you save. A new code replaces the previous one.
 

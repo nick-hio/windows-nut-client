@@ -64,13 +64,6 @@ body {
   --accent: #4b47c4;
   --soft: #efefff;
   --radius: 17px;
-}
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
   background:
     radial-gradient(ellipse at 0 0, #def4ff, transparent 56%), linear-gradient(155deg, #e2e1ff 38%, #ffe6fc);
 }
@@ -500,6 +493,7 @@ main {
   position: fixed;
   inset: 0 auto 0 0;
   width: var(--sidebar-width);
+  mask-image: linear-gradient(black 85%, transparent);
   overflow: clip;
   pointer-events: none;
 }
@@ -772,7 +766,6 @@ time {
 }
 .readings {
   padding: 25px 23px;
-  background: linear-gradient(120deg, #fff, #fefeff 69%, #f4f8ff);
   display: flex;
   align-items: center;
   gap: 21px;
@@ -905,12 +898,53 @@ dialog::backdrop {
   background: #f3f4fa;
   border: 0;
 }
+#editor { width: 1040px; }
+.rulesLayout {
+  margin-top: 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36%;
+  gap: 26px;
+}
+.ruleSources {
+  border-left: 1px solid var(--border);
+  padding-left: 24px;
+  min-width: 0;
+}
+#sourcesTitle { display: flex; align-items: center; gap: 9px; margin: 0 0 10px; }
+#ruleDevices { max-height: min(560px, 63dvh); overflow: auto; }
+#ruleDevices label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 145px;
+  gap: 4px 10px;
+  align-items: center;
+  padding: 14px 3px;
+  overflow-wrap: anywhere;
+}
+#ruleDevices label + label { border-top: 1px solid var(--border); }
+#ruleDevices .source { font-size: 14px; }
+#ruleDevices select {
+  grid-area: 1/2/3;
+  width: 100%;
+  font-size: 15px;
+}
+#ruleDevices select:disabled {
+  background: var(--soft);
+  color: var(--accent);
+  opacity: 1;
+  cursor: default;
+}
+#ruleDevices select:disabled::picker-icon { display: none; }
+#ruleDevices select:enabled:hover { border-color: var(--accent); }
+@media (max-width: 970px) {
+  #editor { width: 665px; }
+  .rulesLayout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .ruleSources { border: 0; padding: 0; }
+}
 .dry {
   background: #fff6e2;
   border: 1px solid #f8e3b6;
   border-radius: 13px;
   padding: 14px 17px;
-  margin-top: 18px;
 }
 dialog .formrow {
   min-height: 46px;
@@ -983,8 +1017,8 @@ dialog h3 {
   border-radius: 8px;
   width: 114px;
   justify-content: space-between;
-  padding: 0 12px;
-  gap: 9px;
+  padding: 0 4px;
+  gap: 2px;
 }
 .numfield input {
   border: none;
@@ -1204,6 +1238,7 @@ button:disabled {
 .numfield input {
   min-width: 0;
   appearance: textfield;
+  text-align: center;
 }
 .numfield input::-webkit-inner-spin-button {
   appearance: none;
@@ -1556,11 +1591,11 @@ button:disabled {
     font-size: 14px;
   }
   .numfield {
-    width: 95px;
-    padding: 0 5px;
+    width: 99px;
+    padding: 0 2px;
     gap: 2px;
   }
-  .numfield span {
+  .numfield input, .numfield span {
     font-size: 13px;
   }
   .criterion.delay {
@@ -1595,9 +1630,11 @@ button:disabled {
     font-size: 12px;
   }
 }
-.numfield:has(select) {
-  gap: 2px;
-  padding-inline: 7px 3px;
+.numfield :is(span, select) {
+  flex: 0 0 42px;
+  text-align: center;
+  text-align-last: center;
+  line-height: 32px;
 }
 .numfield select {
   border: 0;
@@ -1737,6 +1774,8 @@ summary:hover { color: var(--accent); }
   white-space: normal;
 }
 #pcSource .source, #monitorList .source { font-size: 14px; }
+#monitorList .upsLink { display: flex; gap: 2px 9px; }
+#monitorList .source { flex-basis: 100%; }
 .computer .row { margin-top: 10px; }
 @media (min-width: 931px) {
   aside {
@@ -1818,9 +1857,12 @@ summary:hover { color: var(--accent); }
 
 /* Devices */
 .deviceLayout { display: flex; gap: 14px; align-items: start; }
-.directory { width: 245px; flex: none; padding: 11px; }
-#deviceSearch { width: 100%; height: 38px; margin-bottom: 10px; }
-#devicePicker { display: grid; gap: 4px; max-height: 70vh; overflow: auto; }
+.directory { width: 275px; flex: none; padding: 11px; }
+.directoryTools { margin-bottom: 10px; }
+#deviceSearch { flex: 1; min-width: 0; height: 39px; }
+#addUps { flex: none; padding-inline: 11px; gap: 5px; }
+#deviceSearch[hidden] + #addUps { width: 100%; }
+#devicePicker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-height: 70vh; overflow: auto; }
 #devicePicker button {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1833,7 +1875,7 @@ summary:hover { color: var(--accent); }
 #devicePicker button[aria-pressed=true] { background: var(--soft); border-color: #cacbf7; }
 #devicePicker button[aria-pressed=true] .row:first-child { color: var(--accent); }
 #devicePicker .row:first-child { font-size: 18px; overflow-wrap: anywhere; }
-#devicePicker .row:first-child span, #deviceRole {
+#devicePicker .row:first-child span, #deviceRole, .upsRole {
   color: var(--accent);
   font-weight: 600;
   font-size: 14px;
@@ -1877,7 +1919,12 @@ summary:hover { color: var(--accent); }
   .deviceDetails .facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 
-/* The open connection shares the same form and save action as the other drafts. */
+/* Connection and Add UPS */
+#connection { width: 860px; }
+#connectionTitle { overflow-wrap: anywhere; }
+#connection, #editor { overscroll-behavior: contain; }
+#connection .close { flex: none; }
+#connection .square { color: var(--accent); }
 #connectionForm { container-type: inline-size; }
 #showConfig[aria-expanded="true"] { background: var(--soft); color: var(--accent); }
 .configTools { flex-wrap: wrap; gap: 8px; }
@@ -1913,7 +1960,7 @@ summary:hover { color: var(--accent); }
 }
 #poll_seconds { width: 110px; }
 .connectionGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
-#connectionFields { padding: 5px 23px 21px; }
+#connectionFields { padding: 8px 0 0; }
 #connectionFields .formrow { gap: 10px; min-height: 66px; }
 #connectionFields .formrow .row { font-size: 16px; }
 #connectionFields .formrow input:not(.switch) { width: 51%; min-width: 0; }
@@ -1944,12 +1991,11 @@ summary:hover { color: var(--accent); }
   #connectionFields #ups:not(.switch) { flex-basis: 35%; }
   #connectionFields .formrow:has(#ups) { flex-wrap: wrap; }
   #discover { padding-inline: 9px; }
-  #connectionFields { padding-inline: 12px; }
+  #makeMain { margin-left: auto; }
   #connectionFields .actions { gap: 7px; }
   #connectionFields .actions button { white-space: nowrap; }
-  #addUps { padding: 0 10px; gap: 6px; }
   #connectionStats { margin-left: 0; }
-  #poll_seconds { width: 70px; }
+  #connectionFields .formrow #poll_seconds { flex: 0 0 70px; }
 }
 
 /* History */
@@ -2132,6 +2178,7 @@ wnc-picker:has(#eventDevice) { max-width: min(100%, 250px); }
 #warningAccept:hover { background: #8c253c; }
 @supports (appearance: base-select) {
   select:not(wnc-picker select), ::picker(select) { appearance: base-select; }
+  .numfield select { align-items: center; justify-content: center; gap: 4px; }
   ::picker(select) {
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -2144,8 +2191,6 @@ wnc-picker:has(#eventDevice) { max-width: min(100%, 250px); }
 }
 .deviceDetails summary { font-size: 19px; padding: 0; font-weight: 640; }
 .deviceDetails summary::marker { color: var(--accent); font-size: 14px; }
-#connectionPanel summary { padding: 16px 19px; }
-#connectionPanel[open] summary { border-bottom: 1px solid var(--border); }
 #variableFilter { margin-top: 12px; }
 #sharedFields h2 { font-size: 16px; }
 #navigator button:is(#older, #newer) { font-size: 25px; line-height: 1; padding: 0; width: 38px; }

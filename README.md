@@ -2,7 +2,7 @@
 
 Monitor multiple UPS devices through Network UPS Tools (NUT). Each Windows PC can use its own shutdown rules, even when several PCs share one UPS. Each client controls only its own PC.
 
-![Overview with the UPS protecting this PC and three simulated monitors](docs/overview.png)
+![Overview with a main UPS, a backup and two monitor-only devices](docs/overview.png)
 
 ## Run on Windows
 
@@ -19,13 +19,13 @@ Choose **one** way to run the monitor on each PC.
 
 On first launch, the monitor creates `config.yaml` beside the running executable. The dashboard opens without a password by default. **Any local user can manage the monitor until you set a password.** On a shared PC, set a password in a private desktop installation before switching to the service. Avoid system-wide password variables because other users can read them.
 
-If NUT requires a login, select the UPS in **Devices**, turn on **Authentication** and enter the username and password. Windows encrypts [saved device passwords](CONFIGURATION.md#device-logins). The dashboard never displays them again. Use the local dashboard or an encrypted tunnel when entering passwords.
+If NUT requires a login, select the UPS in **Devices**, open **Connection**, turn on **Authentication** and enter the username and password. Windows encrypts [saved device passwords](CONFIGURATION.md#device-logins). The dashboard never displays them again. Use the local dashboard or an encrypted tunnel when entering passwords.
 
 NUT sends credentials in plain text. Use a trusted network or tunnel. For a [shared login](OPERATIONS.md#shared-nut-login), save the server and port before adding environment credentials.
 
 1. Open the [local dashboard](http://127.0.0.1:8080/). Use your chosen port if you changed it.
 2. If prompted, sign in with your existing password or the initial `WNC_ADMIN_TOKEN` value. To add a password later, select **Preferences → Access → Set password**. Use 12 to 256 characters.
-3. Open **Devices**. In **Connection**, enter the **NUT server** address.
+3. Open **Devices** and select **Connection** beside **History**. Enter the **NUT server** address.
 4. Check the port (default `3493`). **Shared settings** contains the poll interval (default 5 seconds). Turn on **Authentication** if required.
 5. Select **Discover** and choose a UPS, or type the **UPS name**. Discovery uses the connection fields on screen. It does not scan the network.
 6. Select **Test connection**. This reads the UPS once with the proposed settings. It leaves the saved configuration and running monitor unchanged.
@@ -33,20 +33,20 @@ NUT sends credentials in plain text. Use a trusted network or tunnel. For a [sha
 
 For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#secondary-registration). **Test connection** checks read access only. Check **Devices** for the actual registration status.
 
-![Devices showing a successful connection test for a monitor-only UPS](docs/connection.png)
+![Successful connection test for a monitor-only UPS](docs/connection.png)
 
 ### Monitor additional UPS devices
 
 The **Protection** panel shows the main UPS and any active backup. The main UPS supplies the shutdown readings, power events, tray icon, diagnostics, Overview chart and public power API.
 
 1. In **Devices**, select **Add UPS**. Check the server and port. For authentication on a different server, enter a login for this UPS.
-2. Discover or enter another UPS name. Select **Test connection**, then **Save changes**.
-3. Select **Make main UPS** to change which UPS controls shutdown. The previous main becomes monitor-only. Review NUT secondary registration after switching.
-4. For a second power feed, choose **Backup 1** under **Power source**. Add more feeds in priority order. Leave unrelated devices on **Monitor only**. Save your changes.
+2. Discover or enter another UPS name. Select **Test connection**, then **Add UPS**.
+3. Open **Connection** and select **Assign as Main UPS** to change which UPS controls shutdown. The previous main becomes monitor-only. Review NUT secondary registration after switching.
+4. For a second power feed, choose **Backup 1** under **Power source**. Add more feeds in priority order. Leave unrelated devices on **Monitor Only**. Save your changes.
 
 **Only select backups that actually power this machine.** Any [online backup](CONFIGURATION.md#multiple-ups-devices) cancels a countdown and prevents WNC from starting a power action, even on low battery or forced shutdown. Test with **Dry run** enabled first.
 
-Open **Devices** to edit a connection or remove a monitor. If you have multiple UPS devices, select one from the list. **Save changes** applies edits to all devices. Removing a monitor keeps its history. The [poll interval and history retention](CONFIGURATION.md#multiple-ups-devices) apply to every device.
+To edit or remove a UPS, select it in **Devices** and open **Connection**. Choose **Save changes** to apply edits. To remove a device, select **Remove UPS** and confirm. WNC keeps its history. The [poll interval and history retention](CONFIGURATION.md#multiple-ups-devices) apply to every device.
 
 ## Set shutdown rules
 
@@ -64,9 +64,11 @@ With the initial settings, either threshold starts a 60-second delay while the U
 | Runtime at or below | 5 minutes |
 | Time on battery | Off |
 
+Under **Power sources**, choose **Main UPS** on another device to switch the main UPS. You can also assign backup priorities or select **Monitor Only**. These changes take effect when you save the rules.
+
 Choose minutes or seconds for runtime and time on battery. Select **Save changes** and check the rule summary under **Protection**.
 
-<img src="docs/rules.png" width="540" alt="Edit rules with Dry run on, Shut down selected, a 25% charge threshold, 5 minutes of runtime and a 60-second delay" />
+<img src="docs/rules.png" width="900" alt="Edit rules with Dry run on, Shut down selected, a 25% charge threshold, 5 minutes of runtime and a 60-second delay" />
 
 ### Before you turn off Dry run
 
