@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$Binary, [string]$Previous = $Binary, [switch]$LiveHandoff)
 $ErrorActionPreference = 'Stop'
 $scenarios = 'no-lock','cancel','normal','exit','hung','write-failure','lost-helper','busy-port','locked-marker','locked-exe'
-if ($Previous -ne $Binary) { $scenarios = 'normal','write-failure' }
+if ($Previous -ne $Binary) { $scenarios = 'normal','write-failure','exit','hung' }
 else { $scenarios += 'unconfirmed' }
 if ($LiveHandoff) {
     if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run the live handoff on a disposable CI runner' }
@@ -208,8 +208,18 @@ with sqlite3.connect(sys.argv[1]) as db:
         $pipe.Write([BitConverter]::GetBytes([long]$gapStart),0,8)
         $pipe.Flush()
         if ($helper.WaitForExit(200) -or !(Test-Path $staged)) { throw 'Helper did not wait for parent exit' }
+        if ($scenario -eq 'normal' -and $Previous -eq $Binary) {
+            # Allow reads but block deletion through the first saved poll.
+            $markerLock = [IO.File]::OpenRead("$root/config.yaml.rollback")
+        }
         $parent.Kill()
         $parent.WaitForExit()
+        if ($scenario -eq 'normal' -and $markerLock) {
+            for ($i=0; $i -lt 150 -and (Test-Path "$root/config.yaml.update"); $i++) { Start-Sleep -Milliseconds 50 }
+            Start-Sleep -Milliseconds 300
+            $markerLock.Dispose()
+            $markerLock = $null
+        }
         if (!$helper.WaitForExit(45000) -or $helper.ExitCode) { throw "Restart helper failed (scenario=$scenario)" }
         if ((Test-Path "$root/config.yaml.rollback") -ne ($scenario -notin 'normal','live')) { throw "Wrong rollback decision ($scenario)" }
         if ($scenario -eq 'locked-exe' -and [IO.File]::ReadAllText("$root/config.yaml.rollback") -ne '0.9999.0') {
@@ -226,6 +236,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         $expected = if ($scenario -in 'normal','live') { $Binary } else { $Previous }
         if ((Get-FileHash $exe).Hash -ne (Get-FileHash $expected).Hash) { throw 'Wrong binary after restart' }
         $status = Get-RestartStatus $root $loginBody $live
+        if ($scenario -eq 'normal' -and $status.updates.install_paused) { throw 'Transient lock prevented acceptance' }
         if ($status.dry_run -eq $live -or $status.history[0].update -ne $gapStart) { throw "Wrong mode or missing gap ($scenario)" }
         if ($live -and ($status.history[0].power -ne 'unknown' -or $status.state.power -ne 'online' -or
             $status.registration -ne 'Registered' -or $status.updates.install_paused -or

@@ -61,7 +61,7 @@ impl State {
         if self.install_paused {
             status["latest"] = serde_json::Value::Null;
             let advice = if self.can_resume {
-                "Reload older tabs for recovery controls."
+                "Reload if recovery controls are missing."
             } else {
                 "Manual recovery required."
             };
@@ -129,6 +129,22 @@ fn names_current(tag: &str) -> bool {
     tag.strip_prefix('v').unwrap_or(tag) == CURRENT
 }
 
+// A late helper and an operator can both confirm the same version.
+// Never clear a different decision, even while retrying a sharing violation.
+fn clear_rollback(path: &Path, version: &str) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let result = std::fs::read_to_string(path).and_then(|tag| {
+        if tag != version && tag.strip_prefix('v') != Some(version) {
+            return Err(Error::other("Rollback marker changed"));
+        }
+        std::fs::remove_file(path)
+    });
+    match result {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Resume {
     version: String,
@@ -192,12 +208,6 @@ pub async fn resume(
                     "Cannot verify saved settings, credentials or storage. Run wnc.exe --check.",
                 )
             })?;
-        let marker = server.path.with_added_extension("rollback");
-        if !std::fs::read_to_string(&marker).is_ok_and(|tag| names_current(&tag)) {
-            return Err(conflict(
-                "Check the rollback marker. Follow the manual recovery steps.",
-            ));
-        }
         if server
             .path
             .with_added_extension("update")
@@ -207,9 +217,13 @@ pub async fn resume(
             return Err(storage());
         }
         check_restart_power(&server.live.lock().unwrap(), &config).map_err(|_| power())?;
+        let marker = server.path.with_added_extension("rollback");
         let archive = server.archive.as_mut().ok_or_else(storage)?;
-        std::fs::remove_file(marker)
-            .map_err(|_| conflict("Cannot clear the rollback marker. Check file permissions."))?;
+        // can_resume means this process saw its own marker at startup.
+        // A late helper may have cleared it before or during confirmation.
+        clear_rollback(&marker, CURRENT).map_err(|_| {
+            conflict("Check the rollback marker. Follow the manual recovery steps.")
+        })?;
         archive.resume_retention(&config);
         server.updates.install_paused = false;
         server.updates.can_resume = false;
@@ -359,7 +373,7 @@ pub fn start(app: Shared) {
         let mut last = std::fs::read_to_string(&attempts).ok();
         loop {
             let now = Local::now();
-            {
+            'schedule: {
                 let mut server = app.lock().await;
                 let window = pending.take_due(
                     &server.config.updates,
@@ -374,7 +388,7 @@ pub fn start(app: Shared) {
                         if crate::config::write(&attempts, &window).is_err() {
                             server.updates.message =
                                 "Cannot record scheduled update attempt".into();
-                            continue;
+                            break 'schedule;
                         }
                     }
                     next = Instant::now() + Duration::from_secs(21600);
@@ -622,7 +636,7 @@ fn check_window(deadline: Option<Instant>) -> Result<()> {
 fn launch(app: Shared, server: &mut crate::Server, install: bool, deadline: Option<Instant>) {
     let automatic = deadline.is_some();
     // Staging replaces wnc.previous.exe. Preserve the last known good
-    // binary until the operator has verified recovery and restarted WNC.
+    // binary until recovery has been verified.
     let install = install && !server.updates.install_paused;
     server.updates.busy = true;
     server.updates.message = if install {
@@ -1190,8 +1204,12 @@ fn reserve_recovery_before_accepting_handoff() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.2");
     reserve(true).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.3");
-    std::fs::remove_file(&path).unwrap();
+    assert!(clear_rollback(&path, "0.2.2").is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.3");
+    clear_rollback(&path, "0.2.3").unwrap();
+    clear_rollback(&path, "0.2.3").unwrap();
     std::fs::create_dir(&path).unwrap();
+    assert!(clear_rollback(&path, "0.2.3").is_err());
     assert!(reserve_rollback(&path, "0.2.4", || panic!("handed off without a marker")).is_err());
 }
 
@@ -1392,13 +1410,26 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             return Err(e.into());
         }
         restore(Restart::Restore).context("Rollback failed")?;
-    } else if let Err(e) = fs::remove_file(rollback)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        crate::log::update(
-            dir,
-            "Update accepted, but the rollback marker could not be cleared. Check OPERATIONS.md before restarting.",
-        );
+    } else {
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+        };
+        // Leave time for the candidate to observe acceptance within two seconds.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while let Err(error) = clear_rollback(&rollback, &version) {
+            let locked = matches!(
+                error.raw_os_error().map(|code| code as u32),
+                Some(ERROR_ACCESS_DENIED | ERROR_LOCK_VIOLATION | ERROR_SHARING_VIOLATION)
+            );
+            if !locked || Instant::now() >= deadline {
+                crate::log::update(
+                    dir,
+                    "Update accepted, but the rollback marker could not be cleared. Check OPERATIONS.md before restarting.",
+                );
+                break;
+            }
+            sleep(Duration::from_millis(100));
+        }
     }
     Ok(())
 }

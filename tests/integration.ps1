@@ -375,8 +375,19 @@ try {
     Expect-Http login 401 @{} $credentials
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
+    # A slow helper can remove the matching marker after the dashboard
+    # has already shown the pause. Still require explicit confirmation.
+    [IO.File]::WriteAllText($rollback, $version)
     Start-Client
-    Expect-Http login 200 @{} @{password=$credentials.password}
+    $auth = Sign-In $credentials.password
+    Wait-State online idle
+    Remove-Item $rollback
+    if (!(Invoke-RestMethod "$base/api/status" -Headers $auth).updates.install_paused) {
+        throw 'Lost recovery protection without confirmation'
+    }
+    $resume.revision = (Invoke-RestMethod "$base/api/config" -Headers $auth).revision
+    Expect-Http update/resume 200 $auth $resume
+    Expect-Http update/resume 409 $auth $resume
     Expect-Http login 401 @{} @{password=$admin}
 
     # A new configuration without credentials should open immediately and

@@ -200,9 +200,11 @@ The service or desktop process restarts with its existing settings. The new moni
 
 Check `monitor.log`. The helper tries to restore the previous binary. The restored monitor can resume polling while history storage is unavailable. If Windows blocks rollback, the new helper tries to restart the installed monitor with cleanup suspended. Check the running version and verify that monitoring resumed.
 
+Before upgrading from v0.2.222, check that your dashboard password still works and that the saved credentials are present. If the credential database and legacy password file were both lost, WNC can use the original setup token or start without a password on loopback. Restore the credentials before updating.
+
 When upgrading from v0.2.222, the new monitor records its version as soon as it locks the configuration. If Windows blocks rollback, service recovery can restart a monitor that reported a startup error. A service stopped by the old helper after a timeout can stay stopped. Desktop installs have no automatic fallback. Check the service or desktop process and start WNC manually if needed.
 
-Later updates record the incoming version in `config.yaml.rollback` before handoff. WNC keeps the original monitor running if it cannot save this marker or if the saved dashboard credentials are missing or differ from the running monitor. The v0.2.222 monitor cannot make these checks. Cancellation or a blocked swap restores the previous marker. The helper clears it on acceptance. If the marker stays, the monitor keeps polling with installs and cleanup paused.
+Later updates record the incoming version in `config.yaml.rollback` before handoff. WNC keeps the original monitor running if it cannot save this marker or if the saved dashboard credentials are missing or differ from the running monitor. The v0.2.222 monitor cannot make these checks. Cancellation or a blocked swap restores the previous marker. The helper clears it on acceptance. If the marker stays, the monitor keeps polling with installs and cleanup paused. If the helper exits after the old monitor stops but before starting another one, start WNC manually.
 
 After rollback or an interruption before the swap, automatic installs may skip that version. After verifying monitoring and storage, use **Install now** to retry once the previous update gap is saved.
 
@@ -214,7 +216,7 @@ To keep the running version, verify its live readings and saved history. On main
 
 **Manual recovery**
 
-Use these steps if you cannot confirm recovery in Preferences or want to restore a different version. **Keep this version** is available only when the rollback marker identifies the running version. If you use `--config`, use the same path for validation and restart. The marker and database names follow that configuration filename.
+Use these steps if you cannot confirm recovery in Preferences or want to restore a different version. **Keep this version** is available only if the rollback marker identified the running version at startup. If the helper removed it late, you can still confirm recovery. A changed or unreadable marker blocks confirmation. If you use `--config`, use the same path for validation and restart. The marker and database names follow that configuration filename.
 
 1. Check the running version, dashboard access, live readings and saved history.
 2. Stop WNC. After a terminal launch, use Task Manager to stop the restarted process. Back up the entire private directory, including SQLite sidecar files.
