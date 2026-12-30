@@ -321,12 +321,16 @@ function timeNavigator(data, range, navigate) {
   jump.updateBounds(lastStatus.generated_at_ms);
   // Native date fields can fire change after each digit of a segment.
   // Apply typed dates together and keep calendar selections immediate.
-  let typing = false;
+  let typing = false, requestedDay = day;
   function applyDate() {
     typing = false;
-    const value = jump.value;
-    jump.value = day;
-    if (value >= jump.min && value <= jump.max) return navigate({end:endOfDay(value, date)});
+    if (jump.value < jump.min || jump.value > jump.max) {
+      jump.value = requestedDay;
+      return;
+    }
+    // Keep the pending value for the next keyboard step.
+    requestedDay = jump.value;
+    return navigate({end:endOfDay(requestedDay, date)});
   }
   jump.onkeydown = event => {
     if (/^[0-9]$/.test(event.key)) typing = true;
@@ -338,7 +342,7 @@ function timeNavigator(data, range, navigate) {
   jump.onpointerdown = () => { typing = false; };
   jump.onblur = () => {
     typing = false;
-    if (jump.value !== day) return applyDate();
+    if (jump.value !== requestedDay) return applyDate();
   };
   jump.onchange = () => { if (!typing) return applyDate(); };
   const position = data.end === finish ? scrub.max : Math.floor((data.end - start) / 60000);
@@ -349,6 +353,7 @@ function timeNavigator(data, range, navigate) {
   const timestamp = () => Math.min(start + Number(scrub.value) * 60000, finish);
   scrub.oninput = () => preview(timestamp());
   function reset() {
+    jump.value = requestedDay = day;
     scrub.value = position;
     preview(data.end);
   }

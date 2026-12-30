@@ -2091,3 +2091,48 @@ test("selecting a saved UPS drops an untouched addition without losing other edi
   assert.equal(ui.poll_seconds.value, "8");
   assert.equal(ui.connectionsave.disabled, false);
 });
+
+test("clearing a newly promoted main UPS cannot remove it when switching devices", async () => {
+  const app = dashboard(false, () => true);
+  const {ui, replies} = app;
+  await app.login();
+  replies.push(config);
+  await ui.editPrimary.onclick();
+  ui.addUps.onclick();
+  ui.ups.value = "rack";
+  ui.connectionForm.oninput({target:ui.ups});
+  await ui.makeMain.onclick();
+  ui.ups.value = "";
+  ui.connectionForm.oninput({target:ui.ups});
+  ui.connectionForm.reportValidity = () => !!ui.ups.value;
+  await ui.devicePicker.children[1].onclick();
+  replies.push(dry);
+  await app.poll();
+  assert.equal(ui.dashboard.hidden, false);
+  assert.equal(ui.devicePicker.children.length, 2);
+  assert.equal(ui.devicePicker.children[0]["aria-pressed"], true);
+  assert.equal(ui.ups.value, "");
+  assert.equal(ui.connectionsave.disabled, false);
+});
+
+test("date steps build on the pending date and roll back if navigation fails", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-30T12:00:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  ui.jump.value = "2026-12-29";
+  const first = ui.jump.onchange();
+  assert.equal(ui.jump.value, "2026-12-29");
+  ui.jump.value = "2026-12-28";
+  await ui.jump.onchange();
+  assert.match(reads.at(-1), new RegExp("end=" + Date.parse("2026-12-28T23:59:59.999Z")));
+  release(data);
+  await first;
+  assert.equal(ui.jump.value, "2026-12-30");
+});

@@ -1151,14 +1151,17 @@ function deviceValues(nut) {
     nut.pendingPassword, nut.backup_priority, !!nut.secondary];
 }
 function untouchedAddition(nut) {
-  return !nut.original.ups && !$("port").validity?.badInput &&
+  // Only the last additional row can be dismissed without validation.
+  // A newly added device may since have become the main UPS.
+  return targetIndex > 0 && targetIndex === connections.length - 1 &&
+    !nut.original.ups && !$("port").validity?.badInput &&
     JSON.stringify(deviceValues(nut)) === JSON.stringify(deviceValues(nut.original));
 }
 function formValues(kind) {
   if (kind === "connection") {
     const devices = connections.with(targetIndex, readTarget());
     // Opening Add UPS alone does not change the saved configuration.
-    if (untouchedAddition(devices.at(-1))) devices.pop();
+    if (untouchedAddition(devices[targetIndex])) devices.pop();
     return JSON.stringify([$("poll_seconds").valueAsNumber, ...devices.map(deviceValues)]);
   }
   if (kind === "raw") return $("yaml").value;
@@ -1316,7 +1319,7 @@ function showDirectory(drafts, readings) {
         const current = readTarget();
         if (untouchedAddition(current)) {
           if (!$("poll_seconds").reportValidity()) return;
-          connections.splice(targetIndex, 1);
+          connections.pop();
         } else {
           if (!$("connectionForm").reportValidity()) return;
           connections[targetIndex] = current;
