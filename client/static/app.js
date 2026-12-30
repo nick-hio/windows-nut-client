@@ -406,6 +406,7 @@ async function refresh() {
   } catch {
     if (request !== statusRequest) return;
     session++;
+    if (page === "archive") cancelArchive();
     clearDiagnostics();
     clearDeviceReading();
     clearInterval(countdown);
@@ -711,10 +712,8 @@ function setPage(next) {
   }
   if (page === "device" && next !== page) clearDeviceReading();
   if (page === "archive" && next !== page) {
-    archiveRequest++;
-    pendingArchive = undefined;
+    cancelArchive();
     $("eventDevice").value = $("eventType").value = "";
-    $("archive").removeAttribute("aria-busy");
   }
   page = next;
   if (lastStatus?.updates) showUpdates(lastStatus.updates);

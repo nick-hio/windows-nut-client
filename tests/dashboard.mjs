@@ -2136,3 +2136,37 @@ test("date steps build on the pending date and roll back if navigation fails", a
   await first;
   assert.equal(ui.jump.value, "2026-12-30");
 });
+
+test("History holds relative jumps until the requested readings arrive and resets on disconnect", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const end = Date.parse("2026-12-30T12:00:00Z");
+  const status = {...dry, generated_at_ms:end};
+  await app.login(status);
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:["rack"], history:[], start:end-3600000, end, older:end-3600001};
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  assert.equal(ui.older.disabled, false);
+  let release;
+  replies.push(new Promise(resolve => {release = resolve;}), data);
+  ui.sourceFilter.value = "rack";
+  const switchUps = ui.sourceFilter.onchange();
+  assert.equal(ui.older.disabled, true);
+  release({...data, source:"rack", older:end-86400000});
+  await switchUps;
+  assert.equal(ui.older.disabled, false);
+  replies.push(new Promise(resolve => {release = resolve;}));
+  ui.jump.value = "2026-12-29";
+  const moving = ui.jump.onchange();
+  assert.equal(ui.scrub.disabled, true);
+  await app.poll();
+  await app.login(status);
+  release(data);
+  await moving;
+  assert.equal(ui.jump.value, "2026-12-30");
+  assert.equal(ui.scrub.disabled, false);
+  assert.equal(ui.older.disabled, false);
+  assert.equal(ui.sourceFilter.value, "rack");
+  assert.equal(ui.archive["aria-busy"], undefined);
+});

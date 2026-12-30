@@ -361,8 +361,13 @@ function timeNavigator(data, range, navigate) {
   // Keep consecutive arrow presses relative to the pending position.
   scrub.resetPreview = reset;
   scrub.onchange = () => navigate({end:timestamp()});
-  $("older").disabled = data.older == null;
-  $("newer").disabled = data.newer == null;
+  // Relative jumps depend on the requested UPS and window. The slider
+  // can still take consecutive steps while its calendar day is unchanged.
+  updateNavigation = pending => {
+    $("older").disabled = !!pending || data.older == null;
+    $("newer").disabled = !!pending || data.newer == null;
+    scrub.disabled = !!pending && calendarDate(date, pending.end ?? lastStatus.generated_at_ms) !== day;
+  };
   $("older").onclick = () => navigate({end:data.older});
   $("newer").onclick = () => navigate({end:data.newer});
   $("now").onclick = () => navigate({end:null});
@@ -373,10 +378,22 @@ function timeNavigator(data, range, navigate) {
   }
 }
 
-let archiveRequest = 0, pendingArchive, redrawArchive, reloadArchive;
+let archiveRequest = 0, pendingArchive, updateNavigation, redrawArchive, reloadArchive;
+function finishArchive() {
+  pendingArchive = undefined;
+  updateNavigation?.();
+  $("archive").removeAttribute("aria-busy");
+}
+function cancelArchive() {
+  archiveRequest++;
+  $("scrub").resetPreview?.();
+  finishArchive();
+}
+
 async function loadArchive(end, source, range = 60) {
   const current = session, request = ++archiveRequest;
   pendingArchive = {end, source, range};
+  updateNavigation?.(pendingArchive);
   const active = () => current === session && request === archiveRequest && page === "archive";
   const devices = [lastStatus, ...(lastStatus.additional ?? [])];
   $("manageDevices").onclick = () => openView("device");
@@ -461,9 +478,6 @@ async function loadArchive(end, source, range = 60) {
       $("notice").textContent = error.message;
     }
   } finally {
-    if (request === archiveRequest) {
-      pendingArchive = undefined;
-      $("archive").removeAttribute("aria-busy");
-    }
+    if (request === archiveRequest) finishArchive();
   }
 }
