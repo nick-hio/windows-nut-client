@@ -265,21 +265,24 @@ function renderTimeline(pages, names, end, select, current) {
   refreshTimelineStatus(lastStatus);
 }
 
-function archiveEvents(events, names) {
+function archiveEvents(events, names, sources) {
   const device = $("eventDevice"), type = $("eventType");
+  const selected = device.value, label = type.value;
   device.hidden = names.length < 2;
   device.replaceChildren();
   device.add(new Option("All devices", ""));
-  names.forEach((name, index) => device.add(new Option(name, String(index))));
-  device.value = "";
+  names.forEach((name, index) => device.add(new Option(name, sources[index])));
+  device.value = !device.hidden && sources.includes(selected) ? selected : "";
   type.replaceChildren();
   type.add(new Option("All events", ""));
   const eventName = e => e.restored ? "Power restored" : labels[e.power];
-  for (const label of new Set(events.map(eventName))) type.add(new Option(label, label));
-  type.value = "";
+  const choices = new Set(events.map(eventName));
+  if (label) choices.add(label);
+  for (const choice of choices) type.add(new Option(choice, choice));
+  type.value = label;
   function filter() {
     const matches = events.filter(e =>
-      (!device.value || String(e.device) === device.value) && (!type.value || eventName(e) === type.value));
+      (!device.value || sources[e.device] === device.value) && (!type.value || eventName(e) === type.value));
     $("eventCount").textContent = matches.length + " in this range";
     let limit = 100;
     function showEvents() {
@@ -365,9 +368,10 @@ function timeNavigator(data, range, navigate) {
   }
 }
 
-let archiveRequest = 0, redrawArchive, reloadArchive;
+let archiveRequest = 0, pendingArchive, redrawArchive, reloadArchive;
 async function loadArchive(end, source, range = 60) {
   const current = session, request = ++archiveRequest;
+  pendingArchive = {end, source, range};
   const active = () => current === session && request === archiveRequest && page === "archive";
   const devices = [lastStatus, ...(lastStatus.additional ?? [])];
   $("manageDevices").onclick = () => openView("device");
@@ -391,7 +395,6 @@ async function loadArchive(end, source, range = 60) {
         name === data.source ? data : fetchPage(data.end, name, false))));
       if (!active()) return;
     }
-    $("notice").textContent = "";
     const filter = $("sourceFilter");
     filter.replaceChildren();
     for (const name of new Set([...sources, ...data.sources])) filter.add(new Option(name, name));
@@ -401,14 +404,12 @@ async function loadArchive(end, source, range = 60) {
     const shown = {end:end == null ? null : data.end, source:data.source, range};
     // A second action (e.g. clicking a range as the date loses focus)
     // should refine the pending request. On failure keep the displayed values.
-    let pending = shown;
-    async function navigate(changes) {
-      const next = {...pending, ...changes};
-      pending = next;
-      await loadArchive(next.end, next.source, next.range);
-      if (pending === next) pending = shown;
+    function navigate(changes) {
+      if (changes) $("notice").textContent = "";
+      const next = {...(pendingArchive ?? shown), ...changes};
+      return loadArchive(next.end, next.source, next.range);
     }
-    reloadArchive = () => navigate({});
+    reloadArchive = () => navigate();
     const select = name => navigate({source:name});
     filter.onchange = () => {
       const selected = filter.value;
@@ -426,7 +427,7 @@ async function loadArchive(end, source, range = 60) {
       const window = p === data ? selected : historyWindow(p.history, p.start, p.end);
       return window.events.map(e => ({ ...e, device }));
     });
-    archiveEvents(events.sort((a, b) => b.at - a.at), names);
+    archiveEvents(events.sort((a, b) => b.at - a.at), names, sources);
     const { points, intervals } = selected;
     const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
     redrawArchive = () => {
@@ -455,6 +456,9 @@ async function loadArchive(end, source, range = 60) {
       $("notice").textContent = error.message;
     }
   } finally {
-    if (request === archiveRequest) $("archive").removeAttribute("aria-busy");
+    if (request === archiveRequest) {
+      pendingArchive = undefined;
+      $("archive").removeAttribute("aria-busy");
+    }
   }
 }

@@ -712,6 +712,8 @@ function setPage(next) {
   if (page === "device" && next !== page) clearDeviceReading();
   if (page === "archive" && next !== page) {
     archiveRequest++;
+    pendingArchive = undefined;
+    $("eventDevice").value = $("eventType").value = "";
     $("archive").removeAttribute("aria-busy");
   }
   page = next;
@@ -922,11 +924,11 @@ function savedLogin(draft) {
 function readTarget() {
   const host = $("host").value;
   const draft = connections[targetIndex];
-  const original = draft.host;
+  const original = draft.original.host;
   // A missing reference is cleared only when disabling an active login.
   const disableMissing = draft.authenticate && edit.missing_credentials?.includes(draft.credential);
   const username = $("authenticate").checked ? $("nutUsername").value || undefined :
-    $("nutUsername").value && !disableMissing ? savedLogin(draft)?.username : undefined;
+    $("nutUsername").value && !disableMissing ? storedLogin(draft)?.username : undefined;
   const pendingPassword = $("authenticate").checked
     ? $("nutPassword").value || draft.pendingPassword : undefined;
   return {
@@ -1026,6 +1028,13 @@ function probeDraft() {
 function connectionRequest(revision, config, monitorOnly = false) {
   const passwords = {};
   function strip({ pendingPassword, original, ...nut }, index) {
+    // Keep disabled logins in the draft for undo, but never send them
+    // with a different server or UPS, even on a connection probe.
+    if (!nut.authenticate && nut.credential && (nut.host.toLowerCase() !== original.host.toLowerCase() ||
+        nut.port !== original.port || nut.ups !== original.ups)) {
+      delete nut.credential;
+      delete nut.username;
+    }
     if (pendingPassword) passwords[index] = pendingPassword;
     return nut;
   }
@@ -1119,9 +1128,11 @@ function draft(kind) {
   } else if (kind === "retention") {
     config.history_days = $("history_days").valueAsNumber || 0;
   } else if (kind === "prefs") {
-    if (config.updates) config.updates = {
-      enabled: $("autoUpdate").checked, day: Number($("weekday").value), time: $("updateTime").value || config.updates.time,
-    };
+    if (config.updates) {
+      config.updates.enabled = $("autoUpdate").checked;
+      config.updates.day = Number($("weekday").value);
+      config.updates.time = $("updateTime").value || config.updates.time;
+    }
     if (edit.desktop) config.notifications = $("notifications").checked;
     config.power_api_enabled = $("power_api_enabled").checked;
   } else {
@@ -1139,14 +1150,15 @@ function deviceValues(nut) {
   return [nut.host, nut.port, nut.ups, !!nut.authenticate, nut.username, nut.credential,
     nut.pendingPassword, nut.backup_priority, !!nut.secondary];
 }
+function untouchedAddition(nut) {
+  return !nut.original.ups && !$("port").validity?.badInput &&
+    JSON.stringify(deviceValues(nut)) === JSON.stringify(deviceValues(nut.original));
+}
 function formValues(kind) {
   if (kind === "connection") {
     const devices = connections.with(targetIndex, readTarget());
     // Opening Add UPS alone does not change the saved configuration.
-    const added = devices.at(-1);
-    if (!added.original.ups && JSON.stringify(deviceValues(added)) === JSON.stringify(deviceValues(added.original))) {
-      devices.pop();
-    }
+    if (untouchedAddition(devices.at(-1))) devices.pop();
     return JSON.stringify([$("poll_seconds").valueAsNumber, ...devices.map(deviceValues)]);
   }
   if (kind === "raw") return $("yaml").value;
@@ -1300,8 +1312,15 @@ function showDirectory(drafts, readings) {
     picker.replaceChildren();
     drafts.forEach((nut, i) => {
       const button = upsButton(nut, roleName(nut, i), () => {
-        if (saving || i === targetIndex || !$("connectionForm").reportValidity()) return;
-        connections[targetIndex] = readTarget();
+        if (saving || i === targetIndex) return;
+        const current = readTarget();
+        if (untouchedAddition(current)) {
+          if (!$("poll_seconds").reportValidity()) return;
+          connections.splice(targetIndex, 1);
+        } else {
+          if (!$("connectionForm").reportValidity()) return;
+          connections[targetIndex] = current;
+        }
         editTarget(i);
         updateDirty("connection");
         if (!$("deviceHistory").disabled) return refresh();
@@ -1349,7 +1368,10 @@ async function refreshDevices(request) {
   const previous = edit;
   const active = () => request === statusRequest && page === "device" && edit === previous;
   const editing = () => dirty || saving || modal || $("warningDialog").open || !connections[targetIndex].original.ups;
-  const warn = () => setText("notice", "Settings changed elsewhere. Reopen Devices to load the latest configuration.");
+  const warn = () => {
+    if (!$("notice").textContent || $("notice").textContent === "Changes saved")
+      setText("notice", "Settings changed elsewhere. Reopen Devices to load the latest configuration.");
+  };
   if (editing()) return warn();
   try {
     const doc = await api("config");
@@ -1391,11 +1413,14 @@ function showDevice(primary) {
   setText("deviceRole", roleName(nut, selected));
   setText("deviceSource", endpoint(nut));
   setText("connectionStats", data?.state.sampled_at && !data.nut_error ? summary(data.state) : "");
-  for (const id of ["deviceMetrics", "devicePower", "infoPanel", "electricalPanel", "variablePanel"]) $(id).hidden = !data;
+  // Keep the form in place when an edit detaches it from live readings.
+  const [battery, duration, percent] = metrics(data?.state ?? {});
+  facts("deviceMetrics", [["Battery charge", battery], ["Runtime", duration], ["UPS load", percent]]);
+  for (const id of ["devicePower", "infoPanel", "electricalPanel", "variablePanel"]) $(id).hidden = !data;
   if (!data) {
     clearDeviceReading();
     renderVariables({});
-    for (const id of ["identity", "electrical", "deviceMetrics"]) $(id).replaceChildren();
+    for (const id of ["identity", "electrical"]) $(id).replaceChildren();
     $("deviceState").textContent = readings[targetIndex] === null ? "Unsaved connection" : "No current UPS data";
     return;
   }
@@ -1409,8 +1434,6 @@ function showDevice(primary) {
   const v = deviceReading.variables ?? {};
   renderVariables(deviceReading);
   showPower($("devicePower"), data);
-  const [battery, duration, percent] = metrics(data.state);
-  facts("deviceMetrics", [["Battery charge", battery], ["Runtime", duration], ["UPS load", percent]]);
   $("deviceState").textContent = deviceReading.nut_error || (deviceReading.state.sampled_at
     ? "Updated " + formatDate(deviceReading.state.sampled_at) : "No current UPS data");
   facts("identity", [

@@ -1851,7 +1851,10 @@ summary:hover { color: var(--accent); }
 .deviceDetails .row, .deviceDetails h2 { flex-wrap: wrap; }
 .deviceDetails h2 { font-size: 19px; }
 #deviceName { font-size: 23px; overflow-wrap: anywhere; }
-.deviceStatus { justify-content: start; gap: 6px 14px; }
+.deviceStatus { container-type: inline-size; justify-content: start; gap: 6px 14px; }
+@container (max-width: 540px) {
+  #deviceState { flex-basis: 100%; }
+}
 #deviceState { overflow-wrap: anywhere; margin-left: auto; font-size: 14px; }
 .deviceDetails .facts { margin-top: 12px; gap: 12px; grid-template-columns: repeat(auto-fit,minmax(min(100%,155px),1fr)); }
 .deviceDetails dt { font-size: 14px; }
