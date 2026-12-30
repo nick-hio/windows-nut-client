@@ -1,15 +1,17 @@
 # Exercise the real restart helper with two isolated dry-run executables.
-param([Parameter(Mandatory)][string]$Binary)
+param([Parameter(Mandatory)][string]$Binary, [string]$Previous = $Binary)
 $ErrorActionPreference = 'Stop'
-foreach ($scenario in 'no-lock','cancel','normal','exit','hung','write-failure') {
+$scenarios = 'no-lock','cancel','normal','exit','hung','write-failure'
+if ($Previous -ne $Binary) { $scenarios = 'normal','write-failure' }
+foreach ($scenario in $scenarios) {
     $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     New-Item -ItemType Directory -Path $root | Out-Null
     $exe = Join-Path $root 'wnc.exe'
-    $previous = Join-Path $root 'wnc.previous.exe'
+    $helperPath = Join-Path $root 'wnc.previous.exe'
     $helper = $ack = $parent = $null
     try {
-        Copy-Item -LiteralPath $Binary -Destination $previous
-        Copy-Item -LiteralPath $Binary -Destination $exe
+        Copy-Item -LiteralPath $Previous -Destination $helperPath
+        Copy-Item -LiteralPath $Previous -Destination $exe
         $staged = Join-Path $root 'staged.exe'
         if ($scenario -eq 'exit') { Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $staged }
         elseif ($scenario -eq 'hung') {
@@ -39,7 +41,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         $eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
         $ack = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
         $parent = Start-Process powershell.exe -ArgumentList '-NoProfile -Command "Start-Sleep -Seconds 60"' -PassThru -NoNewWindow
-        $info = [Diagnostics.ProcessStartInfo]::new($previous)
+        $info = [Diagnostics.ProcessStartInfo]::new($helperPath)
         $info.UseShellExecute = $false
         $info.RedirectStandardInput = $true
         $info.Arguments = '--finish-update "{0}" --no-window --port 0' -f $staged
@@ -74,7 +76,8 @@ with sqlite3.connect(sys.argv[1]) as db:
         }
         for ($i=0; $i -lt 100 -and (Test-Path "$root/config.yaml.update"); $i++) { Start-Sleep -Milliseconds 100 }
         if (Test-Path "$root/config.yaml.update") { throw 'Update gap was not persisted' }
-        if ((Get-FileHash $exe).Hash -ne (Get-FileHash $Binary).Hash) { throw 'Wrong binary after restart' }
+        $expected = if ($scenario -eq 'normal') { $Binary } else { $Previous }
+        if ((Get-FileHash $exe).Hash -ne (Get-FileHash $expected).Hash) { throw 'Wrong binary after restart' }
         for ($i=0; $i -lt 60; $i++) {
             $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
             if ($log -match 'Dashboard listening on (http://127\.0\.0\.1:\d+)/') { break }

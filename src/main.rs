@@ -1084,7 +1084,9 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         }
     };
     let auth = if args.check {
-        auth::Auth::check(path).context(Preflight("Cannot read dashboard credentials. Check the source and use --reset-password if needed."))?
+        auth::Auth::check(path).context(Preflight(
+            "Cannot read dashboard credentials. Check the source and database compatibility.",
+        ))?
     } else {
         auth::Auth::load(path, secrets.get("WNC_ADMIN_TOKEN"), updating)
     };
@@ -1161,7 +1163,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         auth,
         archive,
         hooks,
-        updates: updates::State::new(restart, path),
+        updates: updates::State::new(restart, path, updating),
     };
     let server = Arc::new(AsyncMutex::new(server));
     #[cfg(windows)]

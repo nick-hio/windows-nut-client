@@ -9,6 +9,8 @@ use windows_sys::Win32::{
     },
 };
 
+// Keep the bare Global\WNC-Ready-<nonce> form for candidates. Released
+// helpers already use it. Only installs and restores have named prefixes.
 pub const RESTORE_EVENT: &str = r"Global\WNC-Ready-Restore-";
 
 pub struct Ready {

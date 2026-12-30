@@ -70,6 +70,33 @@ pub fn check(path: &Path) -> Result<Auth> {
     read(path, OpenFlags::SQLITE_OPEN_READ_ONLY, false)
 }
 
+const VERSION_ERROR: &str =
+    "Unsupported dashboard database version. Keep the file and use a compatible WNC release.";
+
+fn version(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+// Password reset can repair a damaged store, but it must not downgrade a
+// newer one. Check both at code issuance and when using an outstanding code.
+pub(super) fn check_reset(path: &Path) -> Result<()> {
+    let file = path.with_added_extension("auth.sqlite3");
+    if file.try_exists()? {
+        let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        match version(&db) {
+            Ok(0) => {}
+            Ok(_) => anyhow::bail!(VERSION_ERROR),
+            Err(e)
+                if matches!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+                ) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 fn read(path: &Path, flags: OpenFlags, clean_up: bool) -> Result<Auth> {
     let file = path.with_added_extension("auth.sqlite3");
     let legacy = path.with_added_extension("password");
@@ -86,8 +113,7 @@ fn read(path: &Path, flags: OpenFlags, clean_up: bool) -> Result<Auth> {
     // Startup allows SQLite to recover an interrupted transaction. A check
     // must never create a database or modify an existing one.
     let db = Connection::open_with_flags(file, flags)?;
-    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    ensure!(version == 0, "Unsupported dashboard database version");
+    ensure!(version(&db)? == 0, crate::Preflight(VERSION_ERROR));
     let (blob, pinned): (Option<Vec<u8>>, bool) = db.query_row(
         "SELECT verifier, pin_nut FROM admin WHERE id=1",
         [],
@@ -166,6 +192,7 @@ pub(super) fn prepare(path: &Path, hash: Option<&str>, pinned: bool) -> Result<N
 pub(super) fn publish(path: &Path, temp: NamedTempFile, replace: bool) -> Result<bool> {
     let file = path.with_added_extension("auth.sqlite3");
     if replace {
+        check_reset(path)?;
         temp.persist(file)?;
     } else {
         temp.persist_noclobber(file)?;
@@ -240,7 +267,13 @@ mod tests {
         let original = fs::read(&file).unwrap();
         assert!(check(&path).is_err());
         assert!(Auth::load(&path, "replacement seed", true).locked);
+        assert!(crate::auth::reset(&path).is_err());
+        assert!(!path.with_added_extension("reset").exists());
+        assert!(publish(&path, prepare(&path, None, false).unwrap(), true).is_err());
         assert_eq!(fs::read(&file).unwrap(), original);
+        fs::write(&file, "damaged").unwrap();
+        publish(&path, prepare(&path, None, false).unwrap(), true).unwrap();
+        assert!(check(&path).unwrap().passwordless());
     }
 
     #[test]

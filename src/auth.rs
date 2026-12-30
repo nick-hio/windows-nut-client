@@ -33,6 +33,7 @@ fn digest(value: &str) -> String {
 }
 
 pub fn reset(path: &Path) -> Result<()> {
+    storage::check_reset(path)?;
     issue_code(&path.with_added_extension("reset"))
 }
 
@@ -76,11 +77,12 @@ impl Auth {
     pub fn load(path: &Path, seed: &str, updating: bool) -> Self {
         match storage::initialize(path, seed, updating) {
             Ok(auth) => auth,
-            Err(_) => {
-                crate::log::record(
-                    path.parent().unwrap(),
+            Err(error) => {
+                let reason = error.downcast_ref::<crate::Preflight>().map_or(
                     "Cannot read dashboard credentials. Monitoring continues. Restart WNC to retry, then use --reset-password if needed.",
+                    |e| e.0,
                 );
+                crate::log::record(path.parent().unwrap(), reason);
                 Self {
                     locked: true,
                     ..Self::default()
@@ -224,7 +226,7 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
     if server.auth.locked && input.code.is_none() {
         return Err((
             StatusCode::UNAUTHORIZED,
-            "Dashboard access is locked. Check monitor.log or use Forgot password? to recover access.".into(),
+            "Dashboard access is locked. Check monitor.log for recovery steps.".into(),
         ));
     }
     let password = input.password.ok_or_else(invalid)?;
@@ -292,7 +294,7 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         }
         if !storage::publish(&server.path, temp, true).map_err(|_| (
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Cannot save password. Check permissions and file locks. For recovery, run --reset-password again.".into(),
+            "Cannot save password. Check permissions, file locks and database compatibility before retrying.".into(),
         ))? {
             // The new verifier is on disk but a restart would see a conflict.
             server.auth = Auth {
@@ -359,7 +361,7 @@ async fn check_cancelled_login() {
             hash: Some(hash_password("correct password").unwrap()),
             ..Auth::default()
         },
-        updates: crate::updates::State::new(tokio::sync::watch::channel(false).0, &path),
+        updates: crate::updates::State::new(tokio::sync::watch::channel(false).0, &path, false),
         hooks: Default::default(),
         path,
         secrets,

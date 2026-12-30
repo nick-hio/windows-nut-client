@@ -41,7 +41,7 @@ pub struct State {
     restart: watch::Sender<bool>,
 }
 impl State {
-    pub fn new(restart: watch::Sender<bool>, path: &Path) -> Self {
+    pub fn new(restart: watch::Sender<bool>, path: &Path, updating: bool) -> Self {
         Self {
             current: CURRENT,
             latest: None,
@@ -49,7 +49,7 @@ impl State {
                 .ok()
                 .filter(|tag| newer(tag).ok().flatten().is_some()),
             supported: SUPPORTED,
-            busy: false,
+            busy: updating,
             restarting: false,
             message: String::new(),
             restart,
@@ -182,10 +182,18 @@ pub fn start(app: Shared) {
 #[cfg(windows)]
 pub async fn confirm_startup(app: &Shared, name: &str) -> Result<()> {
     let mut ack = None;
+    let mut retried = false;
     for _ in 0..300 {
         {
             let mut server = app.lock().await;
-            if startup_ready(&server.live.lock().unwrap(), &server.config, &mut ack) {
+            let ready = {
+                let live = server.live.lock().unwrap();
+                if !retried {
+                    retried = live.retry_update_poll(&server.config);
+                }
+                startup_ready(&live, &server.config, &mut ack)
+            };
+            if ready {
                 let crate::Server {
                     path,
                     auth,
@@ -197,6 +205,7 @@ pub async fn confirm_startup(app: &Shared, name: &str) -> Result<()> {
                 if let Some(archive) = archive {
                     archive.configure(config);
                 }
+                server.updates.busy = false;
                 return Ok(());
             }
         }

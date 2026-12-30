@@ -588,6 +588,19 @@ impl Live {
     pub fn has_polled(&self) -> bool {
         self.observed.is_some()
     }
+    // A configured polling interval can exceed the old helper's entire
+    // startup deadline. Give a failed first read one prompt retry.
+    #[cfg(any(test, windows))]
+    pub fn retry_update_poll(&self, config: &Config) -> bool {
+        if !config.shutdown.dry_run
+            && self.observed.is_some()
+            && self.sample.power == Power::Unknown
+        {
+            self.wake.notify_one();
+            return true;
+        }
+        false
+    }
     // The installer needs a reading from SYSTEM itself, whose environment
     // may be older than the machine variables visible to the preflight.
     #[cfg(any(test, windows))]

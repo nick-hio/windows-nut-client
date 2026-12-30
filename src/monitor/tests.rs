@@ -11,11 +11,14 @@ fn live_service_requires_a_fresh_reading_and_configured_registration() {
     let mut live = Live::default();
     assert!(live.service_ready(&config));
     config.shutdown.dry_run = false;
+    assert!(!live.retry_update_poll(&config));
     assert!(!live.service_ready(&config));
     live.checked = Some(SystemTime::now());
     live.observed = Some(Instant::now());
     assert!(!live.service_ready(&config));
+    assert!(live.retry_update_poll(&config));
     live.sample = sample(Power::Online).unwrap();
+    assert!(!live.retry_update_poll(&config));
     assert!(live.service_ready(&config));
     config.nut.secondary = true;
     assert!(!live.service_ready(&config));

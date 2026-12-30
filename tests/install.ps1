@@ -209,6 +209,7 @@ public class Unresponsive : ServiceBase {
         [IO.File]::WriteAllText($marker, [string]$gapStart)
         $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --service' -f $staged) -PassThru
         if (!$helper.WaitForExit(120000) -or $helper.ExitCode) { throw "Service update helper failed ($scenario)" }
+        if ((Test-Path "$dir/config.yaml.rollback") -ne ($scenario -ne 'normal')) { throw "Wrong service rollback decision ($scenario)" }
         for ($i=0; $i -lt 100 -and (Test-Path $marker); $i++) { Start-Sleep -Milliseconds 100 }
         if ((Test-Path $marker) -or (Get-Service WindowsNUTMonitor).Status -ne 'Running') { throw 'Service failed to resume' }
         $admin = New-Session
