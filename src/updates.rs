@@ -43,16 +43,27 @@ pub struct State {
 }
 impl State {
     pub fn new(restart: watch::Sender<bool>, path: &Path, updating: bool) -> Self {
-        let rollback = std::fs::read_to_string(path.with_added_extension("rollback")).ok();
         // Even the v0.2.222 helper writes the rejected version before
         // attempting rollback. Running that version means it wasn't restored.
-        let install_paused = rollback.as_deref() == Some(CURRENT);
+        let (rollback, pause) = match std::fs::read_to_string(path.with_added_extension("rollback"))
+        {
+            Ok(tag) if tag == CURRENT => (None, Some("The rollback marker names this version.")),
+            Ok(tag) => (Some(tag), None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
+            Err(_) => (None, Some("Cannot read the rollback marker.")),
+        };
+        if !updating && let Some(reason) = pause {
+            crate::log::record(
+                path.parent().unwrap(),
+                format_args!("{reason} Installs and history cleanup paused. See OPERATIONS.md."),
+            );
+        }
         Self {
             current: CURRENT,
             latest: None,
             rollback: rollback.filter(|tag| newer(tag).ok().flatten().is_some()),
             supported: SUPPORTED,
-            install_paused,
+            install_paused: pause.is_some(),
             busy: updating,
             restarting: false,
             message: String::new(),
@@ -129,8 +140,10 @@ fn rejected_binary_cannot_overwrite_its_backup_after_restart() {
     let restored = restart();
     assert!(!restored.install_paused);
     assert_eq!(restored.rollback.as_deref(), Some("0.9999.1"));
-    std::fs::remove_file(marker).unwrap();
+    std::fs::remove_file(&marker).unwrap();
     assert!(!restart().install_paused);
+    std::fs::create_dir(&marker).unwrap();
+    assert!(restart().install_paused);
 }
 
 #[test]
@@ -1057,23 +1070,34 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
     if !ready {
         crate::log::update(dir, "Candidate did not start. Restoring previous monitor.");
         let version = std::env::var("WNC_CANDIDATE_VERSION").unwrap_or_else(|_| "unknown".into());
-        let _ = crate::config::write(&rollback, &version);
+        let record_rejection = || {
+            crate::config::write(&rollback, &version).inspect_err(|_| {
+                crate::log::update(dir, "Cannot save the rollback marker. Verify the running version and preserve the backup before another update.");
+            })
+        };
+        let recorded = record_rejection().is_ok();
         let deadline = Instant::now() + Duration::from_secs(15);
-        while let Err(e) = fs::rename(&previous, &exe) {
-            if Instant::now() >= deadline {
-                // A controlled rejection suppresses SCM failure actions. If
-                // Windows blocks rollback, try to resume the installed image.
-                crate::log::update(
-                    dir,
-                    "Rollback blocked. Trying the installed monitor. Check the running version and restore the backup manually.",
-                );
-                let _ = crate::config::write(&marker, &started);
-                restore(Restart::Blocked).context("Cannot restart after blocked rollback")?;
-                return Err(e.into());
+        let restored = loop {
+            match fs::rename(&previous, &exe) {
+                Ok(()) => break Ok(()),
+                Err(e) if Instant::now() >= deadline => break Err(e),
+                Err(_) => sleep(Duration::from_millis(100)),
             }
-            sleep(Duration::from_millis(100));
+        };
+        if !recorded {
+            let _ = record_rejection();
         }
         let _ = crate::config::write(&marker, &started);
+        if let Err(e) = restored {
+            // A controlled rejection suppresses SCM failure actions. If
+            // Windows blocks rollback, try to resume the installed image.
+            crate::log::update(
+                dir,
+                "Rollback blocked. Trying the installed monitor. Check the running version and restore the backup manually.",
+            );
+            restore(Restart::Blocked).context("Cannot restart after blocked rollback")?;
+            return Err(e.into());
+        }
         restore(Restart::Restore).context("Rollback failed")?;
     } else {
         let _ = fs::remove_file(rollback);

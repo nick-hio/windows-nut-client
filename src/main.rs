@@ -931,6 +931,13 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
     }
     if result.is_err() && !args.check {
         // Parser diagnostics can contain configuration text. Keep them off disk.
+        #[cfg(windows)]
+        if args.ready_event.is_some()
+            && let Err(error) = &result
+            && let Some(reason) = error.downcast_ref::<Preflight>()
+        {
+            log::update(dir, &format!("Update startup rejected: {reason}"));
+        }
         log::startup_failure(dir);
         #[cfg(all(windows, not(feature = "test-recorder")))]
         if args.ready_event.is_none() && !args.no_window && !args.service && desktop::interactive()
@@ -1087,7 +1094,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         .context(Preflight("Invalid WNC_PORT"))?;
     let hooks = match hooks::Hooks::load(dir) {
         Ok(hooks) => hooks,
-        Err(err) if strict() => return Err(err),
+        Err(err) if strict() => return Err(err.context(Preflight("Cannot load hooks.yaml"))),
         Err(_) => {
             log::record(
                 dir,
@@ -1225,9 +1232,6 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
                     let name = args.ready_event.as_deref().unwrap();
                     if let Err(error) = updates::confirm_startup(&server, name, deadline).await {
                         if !ready::Ready::helper_gone(name) {
-                            let reason = error.downcast_ref::<Preflight>()
-                                .map_or("Cannot verify dashboard credentials", |e| e.0);
-                            log::update(dir, &format!("Update startup rejected: {reason}"));
                             return Err(error);
                         }
                         // Nobody is left to restore the old process. Keep polling,

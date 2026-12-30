@@ -129,15 +129,21 @@ impl Auth {
     }
     #[cfg(any(windows, test))]
     pub fn publish_pending(&mut self, path: &Path) -> Result<bool> {
-        anyhow::ensure!(!self.locked, "Dashboard credentials unavailable");
+        use crate::Preflight;
+        use anyhow::Context;
+        anyhow::ensure!(!self.locked, Preflight("Dashboard credentials are locked"));
         if let Some(temp) = self.pending.take() {
             // Keep the old verifier until the helper accepts this monitor.
             // If interrupted, both generations can read matching credentials.
             self.locked = true;
-            temp.persist_noclobber(path.with_added_extension("auth.sqlite3"))?;
+            temp.persist_noclobber(path.with_added_extension("auth.sqlite3"))
+                .context(Preflight("Cannot save dashboard credentials"))?;
             anyhow::ensure!(
-                storage::check(path)?.hash == self.hash,
-                "Cannot verify dashboard credentials"
+                storage::check(path)
+                    .context(Preflight("Cannot read back dashboard credentials"))?
+                    .hash
+                    == self.hash,
+                Preflight("Saved dashboard credentials do not match")
             );
             self.locked = false;
             return Ok(true);
