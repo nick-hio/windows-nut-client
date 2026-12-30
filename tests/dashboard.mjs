@@ -987,9 +987,10 @@ test("monitor details follow the source through reordering and clear on removal"
   assert.equal(ui.power.textContent, "Online");
   assert.equal(ui.monitorList.children[1].children[2].textContent, "Unavailable");
   const doc = {...config, config:{nut:main, additional:[rack,missing]}};
-  replies.push(doc, {...data, additional:[missing, {...rack, variables:{"ups.serial":"rack-42"}}]});
+  replies.push(doc, {...data, additional:[missing, {...rack, variables:{"ups.serial":"rack-42"}}]},
+    {...config, config:{nut:main, additional:[missing, rack]}});
   await ui.monitorList.children[0].children[0].onclick();
-  assert.match(app.reads.at(-1), /source=rack%20%40%20server%3A3493/);
+  assert.match(app.reads.at(-2), /source=rack%20%40%20server%3A3493/);
   assert.equal(ui.identity.children[6].hidden, true);
   assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
   await ui.home.onclick();
@@ -999,14 +1000,16 @@ test("monitor details follow the source through reordering and clear on removal"
   assert.equal(ui.identity.children[6].hidden, false);
   assert.equal(ui.identity.children[2].lastElementChild.textContent, "—");
   await ui.home.onclick();
-  replies.push(doc, {...data, additional:[{...rack, variables:{"ups.serial":"rack-42"}}]});
+  replies.push({...config, config:{nut:main, additional:[rack]}},
+    {...data, additional:[{...rack, variables:{"ups.serial":"rack-42"}}]});
   await ui.monitorList.children[0].children[0].onclick();
   assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
-  replies.push(dry);
+  replies.push(dry, config);
   await app.poll();
-  assert.equal(ui.identity.children.length, 0);
+  assert.equal(ui.devicePicker.children.length, 1);
+  assert.equal(ui.ups.value, "A");
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "—");
   assert.equal(ui.monitors.hidden, true);
-  assert.equal(ui.deviceMetrics.hidden, true);
 });
 
 test("inspecting and editing another UPS keeps Main UPS pinned to the live primary", async () => {
@@ -1046,6 +1049,14 @@ test("inspecting and editing another UPS keeps Main UPS pinned to the live prima
   ui.connectionForm.oninput({ target: ui.host });
   assert.equal(ui.connectionStats.textContent, "");
   assert.equal(ui.pcName.textContent, "tower");
+  replies.push({...status, additional:[{...rack, state, variables:{"ups.serial":"rack-42"}}]});
+  await app.poll();
+  assert.match(app.reads.at(-1), /source=rack%20%40%20office%3A3494/);
+  ui.host.value = "office";
+  ui.connectionForm.oninput({target:ui.host});
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
+  ui.host.value = "other";
+  ui.connectionForm.oninput({target:ui.host});
   replies.push({ ...dry, ...rack, additional: [{ ...tower, state }] });
   await app.poll();
   assert.equal(ui.pcName.textContent, "rack");
@@ -1800,4 +1811,82 @@ test("failed device validation reveals the collapsed Connection panel", async ()
   ui.devicePicker.children[0].onclick();
   assert.equal(ui.connectionPanel.open, true);
   assert.equal(ui.ups.value, "");
+});
+
+test("a saved source can jump over long gaps while other UPS devices keep reporting", async () => {
+  const app = dashboard();
+  const {ui, reads, replies} = app;
+  await app.login();
+  const end = 31 * 86400000;
+  const live = {source:"A @ office:3493", sources:["retired"], history:[], end, start:end-3600000, older:end-3600001};
+  const retired = {...live, source:"retired", older:86400000};
+  replies.push(config, live, retired, live);
+  await ui.historyNav.onclick();
+  ui.sourceFilter.value = "retired";
+  await ui.sourceFilter.onchange();
+  replies.push({...retired, end:86400000, start:82800000, older:null}, live);
+  await ui.older.onclick();
+  assert.match(reads.at(-2), /end=86400000&source=retired/);
+  assert.equal(ui.older.disabled, true);
+});
+
+test("Devices refreshes changed roles but preserves edits made during the reload", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const rack = {...main, ups:"rack", backup_priority:1};
+  const settings = {...config, config:{nut:main, additional:[rack], poll_seconds:5}};
+  const status = {...dry, additional:[{...dry, ...rack}]};
+  await app.login(status);
+  replies.push(settings, status);
+  await ui.deviceNav.onclick();
+  const next = {...rack, backup_priority:2};
+  const extra = {...main, ups:"tower"};
+  const changed = {...settings, revision:"b", config:{...settings.config, additional:[next, extra]}};
+  replies.push({...dry, additional:[{...dry, ...next}, {...dry, ...extra}]}, changed);
+  await app.poll();
+  assert.equal(ui.devicePicker.children.length, 3);
+  assert.match(ui.devicePicker.children[1].children[0].children[1].textContent, /Backup 2/);
+  let release;
+  replies.push(status, new Promise(resolve => {release = resolve;}));
+  const refreshing = app.poll();
+  await new Promise(resolve => setImmediate(resolve));
+  ui.poll_seconds.value = "8";
+  ui.connectionForm.oninput({target:ui.poll_seconds});
+  release(settings);
+  await refreshing;
+  assert.equal(ui.poll_seconds.value, "8");
+  assert.equal(ui.connectionsave.disabled, false);
+  assert.match(ui.notice.textContent, /changed elsewhere/);
+});
+
+test("History applies typed dates once and redraws at the new width after reconnect", async () => {
+  const app = dashboard(true);
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-30T12:00:00Z");
+  const status = {...dry, generated_at_ms:end};
+  replies.push(status);
+  await new Promise(resolve => setImmediate(resolve));
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:[], history:[{at:end, power:"online", battery:60}], start:end-3600000, end};
+  ui.archivePlot.clientWidth = 910;
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  const count = reads.length;
+  ui.jump.onkeydown({key:"1"});
+  ui.jump.value = "2026-01-30";
+  ui.jump.onchange();
+  assert.equal(ui.jump.value, "2026-01-30");
+  assert.equal(reads.length, count);
+  ui.jump.value = "2026-12-29";
+  replies.push(data);
+  await ui.jump.onkeydown({key:"Enter", preventDefault() {}});
+  assert.match(reads.at(-1), new RegExp("end=" + Date.parse("2026-12-29T23:59:59.999Z")));
+  await app.poll();
+  ui.archivePlot.clientWidth = 0;
+  app.document.onvisibilitychange();
+  assert.match(ui.archivePlot.innerHTML, /viewBox="0 0 910 230"/);
+  ui.archivePlot.clientWidth = 660;
+  replies.push(status);
+  await ui.retry.onclick();
+  assert.match(ui.archivePlot.innerHTML, /viewBox="0 0 660 230"/);
 });

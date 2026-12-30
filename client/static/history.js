@@ -292,7 +292,7 @@ function archiveEvents(events, names) {
 
 // Use elapsed minutes within the selected calendar day. The two occurrences
 // of an hour during a fall-back transition have distinct positions and labels.
-function timeNavigator(data, pages, range, end, navigate) {
+function timeNavigator(data, range, end, navigate) {
   const date = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
   const clock = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short"});
   const jump = $("jump"), scrub = $("scrub");
@@ -302,11 +302,25 @@ function timeNavigator(data, pages, range, end, navigate) {
   jump.value = day;
   jump.min = "1970-01-01";
   jump.max = calendarDate(date, Math.max(data.end, lastStatus.generated_at_ms));
-  jump.onchange = () => {
+  // Native date fields can fire change after each digit of a segment.
+  // Apply typed dates together and keep calendar selections immediate.
+  let typing = false;
+  function applyDate() {
+    typing = false;
     const value = jump.value;
     jump.value = day;
     if (value >= jump.min && value <= jump.max) return navigate(endOfDay(value, date));
+  }
+  jump.onkeydown = event => {
+    if (/^[0-9]$/.test(event.key)) typing = true;
+    if (typing && event.key === "Enter") {
+      event.preventDefault();
+      return applyDate();
+    }
   };
+  jump.onpointerdown = () => { typing = false; };
+  jump.onblur = () => { if (typing) return applyDate(); };
+  jump.onchange = () => { if (!typing) return applyDate(); };
   scrub.min = 0;
   scrub.max = Math.ceil((finish - start) / 60000);
   const position = data.end === finish ? scrub.max : Math.floor((data.end - start) / 60000);
@@ -324,12 +338,10 @@ function timeNavigator(data, pages, range, end, navigate) {
   // Keep consecutive arrow presses relative to the pending position.
   scrub.resetPreview = reset;
   scrub.onchange = () => navigate(timestamp());
-  const older = pages.map(p => p.older).filter(at => at != null);
-  const newer = pages.map(p => p.newer).filter(at => at != null);
-  $("older").disabled = !older.length;
-  $("newer").disabled = !newer.length;
-  $("older").onclick = () => navigate(Math.max(...older));
-  $("newer").onclick = () => navigate(Math.min(...newer));
+  $("older").disabled = data.older == null;
+  $("newer").disabled = data.newer == null;
+  $("older").onclick = () => navigate(data.older);
+  $("newer").onclick = () => navigate(data.newer);
   $("now").onclick = () => navigate(null);
   $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
   for (const m of [15, 60, 360, 720, 1440]) {
@@ -379,7 +391,7 @@ async function loadArchive(end, source, range = 60) {
       filter.value = data.source;
       return select(selected);
     };
-    timeNavigator(data, pages, range, cutoff, (until, minutes = range) => loadArchive(until, data.source, minutes));
+    timeNavigator(data, range, cutoff, (until, minutes = range) => loadArchive(until, data.source, minutes));
     const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
       ? sourceName(nut) : nut.ups);
     if (sources.length > names.length) names.push(data.source);

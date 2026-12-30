@@ -106,7 +106,7 @@ for (const m of [15, 60, 360, 720, 1440]) {
 }
 window.onresize = document.onvisibilitychange = () => {
   positionHelp();
-  if (page === "archive") redrawArchive?.();
+  if (lastStatus && page === "archive") redrawArchive?.();
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 };
 const labels = {
@@ -399,6 +399,10 @@ async function refresh() {
     if (request !== statusRequest) return;
     show(data, requestedAt);
     timer = setTimeout(refresh, 3000);
+    if (page === "device" && deviceRoles([data, ...(data.additional ?? [])]) !==
+        deviceRoles([edit.config.nut, ...(edit.config.additional ?? [])])) {
+      await refreshDevices(request);
+    }
   } catch {
     if (request !== statusRequest) return;
     session++;
@@ -463,6 +467,7 @@ async function signIn(passwordless) {
     $("token").value = "";
     $("dashboard").hidden = false;
     show(data, requestedAt);
+    if (page === "archive") redrawArchive?.();
     timer = setTimeout(refresh, 3000);
     if (modal) $(modal).showModal();
   } catch (error) {
@@ -1003,7 +1008,7 @@ $("removeUps").onclick = () => {
   connections.splice(targetIndex, 1);
   editTarget(0);
   updateDirty("connection");
-  $("connectionsave").focus();
+  ($("connectionsave").disabled ? $("addUps") : $("connectionsave")).focus();
 };
 
 // Probe only the visible draft. An incomplete or duplicate name in another
@@ -1333,6 +1338,24 @@ function showDirectory(drafts, readings) {
   $("deviceSearch").oninput();
 }
 
+// Another dashboard can change the configuration between status polls.
+// Only replace a clean editor, checking again after the network request.
+async function refreshDevices(request) {
+  const previous = edit;
+  const active = () => request === statusRequest && page === "device" && edit === previous;
+  const editing = () => dirty || saving || modal || $("warningDialog").open || !connections[targetIndex].original.ups;
+  const warn = () => setText("notice", "Settings changed elsewhere. Reopen Devices to load the latest configuration.");
+  if (editing()) return warn();
+  try {
+    const doc = await api("config");
+    if (!active()) return;
+    if (editing()) return warn();
+    fillPage(doc, savedSelection());
+  } catch {
+    if (active()) warn();
+  }
+}
+
 function showDevice(primary) {
   const drafts = connections.with(targetIndex, readTarget());
   const saved = [edit.config.nut, ...(edit.config.additional ?? [])];
@@ -1342,15 +1365,17 @@ function showDevice(primary) {
     const matches = (other, j) => (i === 0) === (j === 0) && sourceName(other) === sourceName(nut);
     const original = saved.find(matches);
     if (original && JSON.stringify(deviceValues(nut)) === JSON.stringify(deviceValues(original)))
-      return live.find(matches);
+      return live.find((device, j) => matches(device, j) &&
+        (device.backup_priority ?? null) === (nut.backup_priority ?? null));
     return null;
   });
   showDirectory(drafts, readings);
   const nut = drafts[targetIndex];
   const selected = targetIndex !== 0;
   const source = sourceName(nut);
-  selectedDevice = selected ? source : "";
   const data = readings[targetIndex];
+  // Keep fetching the saved UPS while its draft address is incomplete.
+  selectedDevice = selected ? (data ? source : savedSelection()) : "";
   $("deviceHistory").disabled = !data;
   setText("deviceName", nut.ups || "New UPS");
   setText("deviceRole", roleName(nut, selected));

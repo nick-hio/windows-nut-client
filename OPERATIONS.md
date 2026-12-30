@@ -80,9 +80,9 @@ On **Overview**, choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **2
 
 **History** shows the **Outage timeline** and **Power history** together, even with one UPS. Each row shows one device over the same time range. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power events** by UPS or event type.
 
-![Outage timeline and power events for four simulated UPS devices](docs/history.png)
+![Time controls, outage timeline and power history chart for four simulated UPS devices](docs/history.png)
 
-Select a UPS name on the timeline or choose a saved source above the chart. Choose a range from 15 minutes to 24 hours. The date and slider set the end of that range in your selected time zone. Use the arrows to skip to adjacent windows with readings. **Now** returns to the most recent readings. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
+Select a UPS name on the timeline or choose a saved source above the chart. Choose a range from 15 minutes to 24 hours. The date and slider set the end of that range in your selected time zone. Use the arrows to skip to adjacent windows with readings for the selected UPS. **Now** returns to the most recent readings. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
 
 WNC stores readings in `config.yaml.sqlite3` beside the configuration. New setups keep **90 days** of readings. Upgrades preserve your settings, including unlimited history. If WNC recreates a missing configuration beside an existing history database, it keeps all readings.
 
