@@ -1277,7 +1277,8 @@ function formValues(kind) {
   if (kind === "retention") return $("history_days").valueAsNumber || 0;
   // An enabled but empty numeric field serializes to null like a disabled
   // rule. Keep the switch state so Save can show the required-field error.
-  return JSON.stringify([draft(kind).config, criteria.map(key => $(key).disabled)]);
+  return JSON.stringify([draft(kind).config.shutdown, ruleDevices.map(deviceValues),
+    criteria.map(key => $(key).disabled)]);
 }
 
 function trackChanges(kind) {

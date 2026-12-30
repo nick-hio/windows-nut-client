@@ -423,6 +423,8 @@ test("history marks confirmed intervals without inferring restoration from gaps 
   assert.equal(intervals[0].end, 3);
   assert.equal(intervals.at(-1).active, true);
   assert.equal(intervals.at(-1).end, 11);
+  const afterLoss = window([{at:1, power:"unknown"}, {at:2, power:"on_battery"}], 0, 3, "on_battery");
+  assert.equal(afterLoss.intervals[0].partial, true);
 });
 
 test("time zone preview can be saved without rewriting server config", async () => {
@@ -2389,6 +2391,20 @@ test("Edit rules replays the last choice on one row without undoing changes on o
   assert.equal(ui.editorsave.disabled, false);
 });
 
+test("restoring the original main and backup disables Save even with a poll override", async () => {
+  const {ui, login, replies} = dashboard(false, () => true);
+  await login();
+  const additional = [{...main, ups:"B", secondary:false, backup_priority:1, poll_seconds:10}];
+  replies.push({...config, config:{...config.config, nut:{...main, secondary:false}, additional, poll_seconds:5}});
+  await ui.rules.onclick();
+  const [a,b] = ui.ruleDevices.children.map(row => row.lastElementChild);
+  for (const [choice, value] of [[b,"main"], [a,"main"], [b,"1"]]) {
+    choice.value = value;
+    await choice.onchange();
+  }
+  assert.equal(ui.editorsave.disabled, true);
+});
+
 test("a staged main reading keeps the outage active while a backup times out", async () => {
   const app = dashboard();
   const state = {power:"on_battery", sampled_at:"1970-01-01T00:00:10Z"};
@@ -2427,6 +2443,31 @@ test("Overview retries a lagging archive once per transition and marks stale rea
   assert.equal(count(), 4);
   assert.equal(ui.plotStale.hidden, true);
   assert.match(ui.events.innerHTML, /Power restored/);
+});
+
+test("history uses status received mid-request and retries a missing contact-loss event", async () => {
+  const {ui, login, replies, poll, reads} = dashboard();
+  const status = (power, sampled_at = null) => ({...dry, additional:[{...dry, ups:"rack", state:{power, sampled_at}}]});
+  const old = {start:0, end:12000, history:[{at:5000, power:"online"}, {at:10000, power:"on_battery"}]};
+  await login(status("on_battery", "1970-01-01T00:00:10Z"));
+  ui.plotSource.value = "rack @ office:3493";
+  let finish;
+  replies.push(new Promise(resolve => { finish = resolve; }));
+  const pending = ui.plotSource.onchange();
+  replies.push(status("online", "1970-01-01T00:00:13Z"));
+  await poll();
+  finish(old);
+  await pending;
+  assert.doesNotMatch(ui.intervals.innerHTML, /now/);
+  assert.equal(ui.plotStale.hidden, false);
+  replies.push(status("unknown"), old);
+  await poll();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.plotStale.hidden, false);
+  replies.push({...old, history:[...old.history, {at:12000, power:"unknown"}]});
+  await ui.plotSource.onchange();
+  assert.equal(reads.filter(path => path.startsWith("/api/history?")).length, 3);
+  assert.equal(ui.plotStale.hidden, true);
 });
 
 test("stale history cannot join an old battery outage to a live reading", () => {

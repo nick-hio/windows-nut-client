@@ -19,9 +19,8 @@ function historyWindow(history, start, end, currentPower, sampledAt) {
       events.push({ ...point, restored });
     }
     if (onBattery && !outage) {
-      // The archive sends just one sample before the range. It may be
-      // mid-outage, and a recording gap also hides the actual start.
-      outage = { start: point.at, partial: !previous || !!point.gap };
+      // A gap, lost contact or the first available sample can hide the start.
+      outage = { start: point.at, partial: !previous || previous.power === "unknown" || !!point.gap };
       intervals.push(outage);
     }
     if (outage) {
@@ -165,12 +164,17 @@ async function renderHistory(data) {
   try {
     const response = await api("history?source=" + encodeURIComponent(source) + "&minutes=" + minutes);
     if (!active()) return;
-    const snapshot = { history:response.history, start:response.start, generated_at_ms:response.end, state:device.state };
+    // A status poll may have completed while the archive was loading.
+    const state = lastStatus.additional?.find(d => sourceName(d) === source)?.state;
+    if (!state) return;
+    const snapshot = { history:response.history, start:response.start, generated_at_ms:response.end, state };
     drawHistory(snapshot);
     // The archive writer can trail a power change. Retry on the next poll
     // once, then resume normal refreshes even if storage is still behind.
-    const behind = (response.history.at(-1)?.at ?? -Infinity) < Date.parse(device.state.sampled_at);
-    const retry = behind && cached?.data?.state.power !== device.state.power;
+    const last = response.history.at(-1);
+    const behind = state.sampled_at ? !last || last.at < Date.parse(state.sampled_at)
+      : last?.power !== state.power; // Failed reads have no sample time.
+    const retry = behind && cached?.data?.state.power !== state.power;
     plotPage = { ...request, data:snapshot, layout, refreshAt:retry ? 0 : performance.now() + 30000 };
     if (behind) setText("plotStale", "History is behind the latest UPS reading.");
     $("plotStale").hidden = !behind;
