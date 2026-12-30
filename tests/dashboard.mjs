@@ -107,6 +107,50 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
   };
 }
 
+test("recovery stays visible through update checks and prevents installs", async () => {
+  const { ui, login, replies, poll } = dashboard();
+  const updates = { current: "0.2.3", supported: true, install_paused: true, busy: true, message: "Installs and history cleanup paused. Manual recovery required." };
+  await login({ ...dry, updates });
+  assert.equal(ui.available.hidden, false);
+  assert.match(ui.available.textContent, /paused/);
+  assert.match(ui.updateMessage.textContent, /history cleanup paused/);
+  assert.match(ui.updateMessage.textContent, /Manual recovery/);
+  assert.equal(ui.keepVersion.hidden, true);
+  assert.equal(ui.recoveryGuide.hidden, false);
+  const latest = { ...updates, busy: false, latest: "0.2.4", message: "Version 0.2.4 available" };
+  replies.push({ ...dry, updates: latest });
+  await poll();
+  assert.equal(ui.checkUpdates.disabled, false);
+  assert.equal(ui.installUpdate.hidden, true);
+  assert.match(ui.updateMessage.textContent, /0.2.4/);
+  replies.push({ ...dry, updates: { ...latest, install_paused: false } });
+  await poll();
+  assert.equal(ui.installUpdate.hidden, false);
+  assert.doesNotMatch(ui.available.textContent, /paused/);
+});
+
+test("keeping a recovered version requires confirmation of cleanup and automatic installs", async () => {
+  let accept = false;
+  const app = dashboard(false, () => accept);
+  const updates = { current: "0.2.3", supported: true, install_paused: true, can_resume: true,
+    message: "Installs and history cleanup paused. Reload to show recovery controls.",
+    recovery_message: "Installs and history cleanup paused." };
+  await app.login({ ...dry, updates });
+  app.replies.push({ ...config, config: { ...config.config, history_days: 10, updates: {enabled:true} } });
+  await app.ui.available.onclick();
+  assert.equal(app.ui.keepVersion.hidden, false);
+  assert.equal(app.ui.updateMessage.textContent, updates.recovery_message);
+  await app.ui.keepVersion.onclick();
+  assert.equal(app.writes.length, 0);
+  assert.match(app.ui.warningText.textContent, /10 days/);
+  assert.match(app.ui.warningText.textContent, /automatic installs/i);
+  accept = true;
+  app.replies.push({ ...updates, install_paused: false });
+  await app.ui.keepVersion.onclick();
+  assert.deepEqual(app.writes, [{ version: "0.2.3", revision: "a" }]);
+  assert.equal(app.ui.keepVersion.hidden, true);
+});
+
 test("a delayed update cannot restore dry run after a live save", async () => {
   const app = dashboard();
   await app.login();

@@ -597,12 +597,17 @@ $("autoUpdate").onchange = () => {
 };
 function showUpdates(info) {
   setText("version", "Version " + info.current);
+  const paused = info.install_paused;
   setText("updateMessage", info.rollback && info.rollback !== info.current
-    ? "Version " + info.rollback + " rolled back. " + info.message : info.message);
+    ? "Version " + info.rollback + " rolled back. " + info.message : info.recovery_message ?? info.message);
   $("checkUpdates").disabled = info.busy || !info.supported;
-  $("installUpdate").hidden = !info.latest || info.busy;
-  $("available").hidden = !info.latest || page === "prefs";
-  setText("available", "Version " + info.latest + " available · View updates");
+  $("recoveryGuide").hidden = !paused;
+  $("keepVersion").hidden = !paused || !info.can_resume;
+  $("keepVersion").disabled = info.busy;
+  $("installUpdate").hidden = paused || !info.latest || info.busy;
+  $("available").hidden = (!paused && !info.latest) || page === "prefs";
+  setText("available", paused ? "Installs and history cleanup paused · View updates"
+    : "Version " + info.latest + " available · View updates");
 }
 async function update(install) {
   if (install && (dirty || !await confirmAction("Restart monitoring to install the latest version? You’ll need to sign in again.", "Install now"))) {
@@ -615,6 +620,29 @@ async function update(install) {
 $("available").onclick = () => openView("prefs");
 $("checkUpdates").onclick = () => update(false);
 $("installUpdate").onclick = () => update(true);
+$("keepVersion").onclick = async () => {
+  if (dirty || saving) {
+    $("notice").textContent = "Save or cancel changes first.";
+    return;
+  }
+  const { revision, config } = edit;
+  const version = lastStatus.updates.current;
+  let warning = "Keep version " + version + "? Future installs can replace the recovery backup.";
+  if (config.updates?.enabled) warning += " Automatic installs will resume.";
+  const days = config.history_days;
+  if (days) warning += " Readings older than " + days + (days === 1 ? " day" : " days") + " will be permanently deleted.";
+  if (!await confirmAction(warning, "Keep this version")) return;
+  const current = session;
+  try {
+    const updates = await api("update/resume", { version, revision });
+    if (session !== current) return;
+    lastStatus.updates = updates;
+    showUpdates(updates);
+    $("notice").textContent = "Recovery complete";
+  } catch (error) {
+    if (session === current) $("notice").textContent = error.message;
+  }
+};
 
 const criteria = [
   "battery_below",

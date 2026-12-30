@@ -1,5 +1,6 @@
 # Run only on a disposable Windows CI runner.
 #Requires -RunAsAdministrator
+param([string]$Published)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'CI only' }
 $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -190,11 +191,16 @@ public class Unresponsive : ServiceBase {
     public static void Main() { ServiceBase.Run(new Unresponsive()); }
 }
 '@ -ReferencedAssemblies 'System.ServiceProcess.dll','System.dll' -OutputAssembly $hung -OutputType ConsoleApplication
-    foreach ($scenario in 'normal','exit','hung','pending','stopping') {
+    $builtVersion = $status.updates.current
+    $cases = 'normal','missing-marker','locked-rollback','exit','hung','pending','stopping'
+    if ($Published) { $cases += 'published-normal','published-missing-marker' }
+    foreach ($case in $cases) {
+        $scenario = $case -replace '^published-',''
         Stop-Service WindowsNUTMonitor
         $previous = Join-Path $dir 'wnc.previous.exe'
         $exe = Join-Path $dir 'wnc.exe'
-        Copy-Item -LiteralPath $exe -Destination $previous -Force
+        $source = if ($case -like 'published-*') { $Published } else { $exe }
+        Copy-Item -LiteralPath $source -Destination $previous -Force
         $staged = Join-Path $dir 'staged.exe'
         if ($scenario -eq 'stopping') {
             Remove-Item (Join-Path $dir 'stay-pending')
@@ -203,18 +209,48 @@ public class Unresponsive : ServiceBase {
         if ($scenario -eq 'pending') { New-Item (Join-Path $dir 'stay-pending') -ItemType File | Out-Null }
         if ($scenario -in 'hung','pending','stopping') { Copy-Item -LiteralPath $hung -Destination $staged }
         elseif ($scenario -eq 'exit') { Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $staged }
-        else { Copy-Item -LiteralPath $exe -Destination $staged }
+        else { Copy-Item -LiteralPath $binary -Destination $staged }
         $marker = Join-Path $dir 'config.yaml.update'
         $gapStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-        [IO.File]::WriteAllText($marker, [string]$gapStart)
-        $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --service' -f $staged) -PassThru
-        if (!$helper.WaitForExit(120000) -or $helper.ExitCode) { throw "Service update helper failed ($scenario)" }
+        # A real WNC service that cannot account for the gap must reject
+        # startup. The helper supplies a fresh marker when it restores WNC.
+        $blocked = $scenario -eq 'locked-rollback'
+        # Only a blocked rollback leaves the candidate running. Use its
+        # embedded version so recovery also survives an ordinary SCM start.
+        $env:WNC_CANDIDATE_VERSION = if ($blocked) { $builtVersion } else { '0.9999.1' }
+        $priorLines = @(Get-Content -LiteralPath "$dir/monitor.log").Count
+        if (!$blocked -and $scenario -ne 'missing-marker') { [IO.File]::WriteAllText($marker, [string]$gapStart) }
+        # Deny rename while still allowing Windows to execute the helper.
+        $lock = if ($blocked) { [IO.File]::OpenRead($previous) }
+        try {
+            $helper = Start-Process $previous -ArgumentList ('--finish-update "{0}" --service' -f $staged) -PassThru
+            if (!$helper.WaitForExit(120000) -or ([bool]$helper.ExitCode -ne $blocked)) { throw "Unexpected service helper result ($case)" }
+        } finally {
+            if ($lock) { $lock.Dispose() }
+        }
+        if ((Test-Path "$dir/config.yaml.rollback") -ne ($scenario -ne 'normal')) { throw "Wrong service rollback decision ($scenario)" }
         for ($i=0; $i -lt 100 -and (Test-Path $marker); $i++) { Start-Sleep -Milliseconds 100 }
         if ((Test-Path $marker) -or (Get-Service WindowsNUTMonitor).Status -ne 'Running') { throw 'Service failed to resume' }
         $admin = New-Session
         $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
         if (!$status.dry_run) { throw 'Update changed shutdown policy' }
-        if ($status.history.update -notcontains $gapStart) { throw 'Update gap timestamp lost' }
+        if ([bool]$status.updates.install_paused -ne $blocked) { throw "Unexpected update permissions ($case)" }
+        if ($blocked -or $scenario -eq 'missing-marker') {
+            $lines = Get-Content -LiteralPath "$dir/monitor.log" | Select-Object -Skip $priorLines
+            if (!($lines -match 'Update startup rejected: Missing update gap')) { throw "Missing rejection reason ($case)" }
+            if (!($status.history.update -ge $gapStart)) { throw 'Missing rollback gap' }
+        } elseif ($status.history.update -notcontains $gapStart) { throw 'Update gap timestamp lost' }
+        if ($blocked) {
+            Restart-Service WindowsNUTMonitor
+            for ($i=0; $i -lt 50; $i++) {
+                try { $admin = New-Session; break } catch { Start-Sleep -Milliseconds 200 }
+            }
+            if ($i -eq 50) { throw 'Cannot sign in after restarting the blocked service' }
+            $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
+            if (!$status.updates.install_paused -or !$status.updates.can_resume) {
+                throw 'Service restart lost the rollback decision'
+            }
+        }
     }
 } finally {
     Stop-Service WindowsNUTMonitor

@@ -325,9 +325,12 @@ try {
     Set-Sample OL
     $saved = Invoke-RestMethod "$base/api/config" -Headers $auth
     Expect-Http config 200 $auth @{revision=$saved.revision; yaml=$doc.yaml}
+    $version = (Invoke-RestMethod "$base/api/status" -Headers $auth).updates.current
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
     $env:WNC_ADMIN_TOKEN = 'changed'
+    $rollback = "$root/config.yaml.rollback"
+    [IO.File]::WriteAllText($rollback, $version)
     Start-Client
     Expect-Http status 401 $auth
     $auth = Sign-In $admin
@@ -335,16 +338,33 @@ try {
     $history = Invoke-RestMethod "$base/api/history" -Headers $auth
     if ($history.history.power -notcontains 'low_battery') { throw 'Lost SQLite history on restart' }
     Expect-Http history 401
+    $resume = @{version=$version; revision=(Invoke-RestMethod "$base/api/config" -Headers $auth).revision}
+    Expect-Http update/resume 401 @{} $resume
+    Expect-Http update/resume 409 $auth @{version=$version; revision='stale'}
+    [IO.File]::WriteAllText($rollback, '0.9999.1')
+    Expect-Http update/resume 409 $auth $resume
+    if ([IO.File]::ReadAllText($rollback) -ne '0.9999.1') { throw 'Cleared a different rollback' }
+    [IO.File]::WriteAllText($rollback, $version)
+    [IO.File]::WriteAllText("$root/config.yaml.update", 'invalid')
+    Expect-Http update/resume 409 $auth $resume
+    Remove-Item "$root/config.yaml.update"
     # Neither action from the first
     # countdown in the old process may control the new first countdown.
     Set-Sample OB
     Wait-State on_battery pending
     $currentId = (Invoke-RestMethod "$base/api/status" -Headers $auth).controls.id
+    Expect-Http update/resume 409 $auth $resume
+    if (!(Test-Path $rollback)) { throw 'Resumed recovery on battery' }
     Expect-Http countdown 409 $auth @{id=$before.controls.id; choice='extend'}
     Expect-Http countdown 409 $auth @{id=$before.controls.id; choice='now'}
     Expect-Http countdown 200 $auth @{id=$currentId; choice='extend'}
     Set-Sample OL
     Wait-State online idle
+    Expect-Http update/resume 200 $auth $resume
+    if ((Test-Path $rollback) -or (Invoke-RestMethod "$base/api/status" -Headers $auth).updates.install_paused) {
+        throw 'Verified recovery did not resume updates'
+    }
+    Expect-Http update/resume 409 $auth $resume
     Expect-Http login 401 @{} @{password='integration-first-password';code=$admin}
     Start-Sleep -Milliseconds 1100
     $signedIn = Sign-In $admin
@@ -355,8 +375,19 @@ try {
     Expect-Http login 401 @{} $credentials
     Stop-Process -InputObject $client -Force
     $client.WaitForExit()
+    # A slow helper can remove the matching marker after the dashboard
+    # has already shown the pause. Still require explicit confirmation.
+    [IO.File]::WriteAllText($rollback, $version)
     Start-Client
-    Expect-Http login 200 @{} @{password=$credentials.password}
+    $auth = Sign-In $credentials.password
+    Wait-State online idle
+    Remove-Item $rollback
+    if (!(Invoke-RestMethod "$base/api/status" -Headers $auth).updates.install_paused) {
+        throw 'Lost recovery protection without confirmation'
+    }
+    $resume.revision = (Invoke-RestMethod "$base/api/config" -Headers $auth).revision
+    Expect-Http update/resume 200 $auth $resume
+    Expect-Http update/resume 409 $auth $resume
     Expect-Http login 401 @{} @{password=$admin}
 
     # A new configuration without credentials should open immediately and

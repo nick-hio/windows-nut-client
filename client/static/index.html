@@ -479,8 +479,11 @@
             <h2>Updates</h2>
             <div class="settings sheet">
               <div class="row browse version">
-                <span><b id="version"></b><span class="hint" id="updateMessage" role="status"></span></span>
+                <span><b id="version"></b><span class="hint" id="updateMessage" role="status"></span>
+                  <a class="pointer" id="recoveryGuide" href="https://github.com/nick-hio/windows-nut-client/blob/main/OPERATIONS.md#in-app-updates" target="_blank" rel="noreferrer" hidden>Recovery steps</a>
+                </span>
                 <button class="pointer" type="button" id="checkUpdates">Check for updates</button>
+                <button class="pointer" type="button" id="keepVersion" hidden>Keep this version</button>
                 <button class="pointer primary" type="button" id="installUpdate" hidden>Install now</button>
               </div>
               <label class="formrow pointer">

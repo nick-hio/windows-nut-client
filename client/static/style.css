@@ -1618,6 +1618,8 @@ button:disabled {
 #result.success { background: #dcf8eb; color: #05604b; }
 #result.failure { background: #ffebeb; color: #a12435; }
 #available { margin-bottom: 12px; color: var(--accent); }
+#recoveryGuide { color: var(--accent); }
+#recoveryGuide:hover { text-decoration-thickness: 2px; }
 .entry + .entry:before { top: -6px; height: 12px; }
 .entry .square { flex: none; }
 .entry .ordinal { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }

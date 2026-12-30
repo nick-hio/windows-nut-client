@@ -34,22 +34,75 @@ pub struct State {
     latest: Option<String>,
     rollback: Option<String>,
     supported: bool,
+    pub install_paused: bool,
+    can_resume: bool,
     pub busy: bool,
     pub restarting: bool,
     message: String,
     #[serde(skip)]
     restart: watch::Sender<bool>,
 }
+// v0.2.222 only records a rejection after the candidate exits. Protect
+// its backup even if startup is interrupted before the dashboard binds.
+#[cfg(any(windows, test))]
+pub fn protect_legacy_candidate(path: &Path) -> Result<()> {
+    let marker = path.with_added_extension("rollback");
+    if !std::fs::read_to_string(&marker).is_ok_and(|version| version == CURRENT) {
+        crate::config::write(&marker, CURRENT)?;
+    }
+    Ok(())
+}
+
 impl State {
-    pub fn new(restart: watch::Sender<bool>, path: &Path) -> Self {
+    // An open v0.2.222 tab signs in again without fetching the new scripts.
+    // It only understands message and shows Install whenever latest is set.
+    pub fn status(&self) -> serde_json::Value {
+        let mut status = serde_json::json!(self);
+        if self.install_paused {
+            status["latest"] = serde_json::Value::Null;
+            let advice = if self.can_resume {
+                // Current dashboards already have the recovery controls.
+                status["recovery_message"] =
+                    format!("Installs and history cleanup paused. {}", self.message).into();
+                "Reload to show recovery controls."
+            } else {
+                "Manual recovery required."
+            };
+            status["message"] = format!(
+                "Installs and history cleanup paused. {advice} {}",
+                self.message
+            )
+            .into();
+        }
+        status
+    }
+
+    pub fn new(restart: watch::Sender<bool>, path: &Path, updating: bool) -> Self {
+        // New helpers mark the candidate before handoff. On a legacy
+        // upgrade the candidate protects itself before loading settings.
+        let marker = std::fs::read_to_string(path.with_added_extension("rollback"));
+        let can_resume = marker.as_deref().is_ok_and(names_current);
+        let (rollback, pause) = match marker {
+            Ok(_) if can_resume => (None, Some("The rollback marker names this version.")),
+            Ok(tag) if newer(&tag).is_err() => (None, Some("Invalid rollback marker.")),
+            Ok(tag) => (Some(tag), None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
+            Err(_) => (None, Some("Cannot read the rollback marker.")),
+        };
+        if !updating && let Some(reason) = pause {
+            crate::log::record(
+                path.parent().unwrap(),
+                format_args!("{reason} Installs and history cleanup paused. See OPERATIONS.md."),
+            );
+        }
         Self {
             current: CURRENT,
             latest: None,
-            rollback: std::fs::read_to_string(path.with_added_extension("rollback"))
-                .ok()
-                .filter(|tag| newer(tag).ok().flatten().is_some()),
+            rollback: rollback.filter(|tag| newer(tag).ok().flatten().is_some()),
             supported: SUPPORTED,
-            busy: false,
+            install_paused: pause.is_some(),
+            can_resume,
+            busy: updating,
             restarting: false,
             message: String::new(),
             restart,
@@ -71,8 +124,122 @@ pub async fn request(
     if server.updates.busy {
         return Err((StatusCode::CONFLICT, "Update already in progress".into()));
     }
-    launch(app.clone(), &mut server, request.install, false);
-    Ok(Json(serde_json::json!(server.updates)))
+    launch(app.clone(), &mut server, request.install, None);
+    Ok(Json(server.updates.status()))
+}
+
+fn names_current(tag: &str) -> bool {
+    tag.strip_prefix('v').unwrap_or(tag) == CURRENT
+}
+
+// A late helper and an operator can both confirm the same version.
+// Never clear a different decision, even while retrying a sharing violation.
+fn clear_rollback(path: &Path, version: &str) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let result = std::fs::read_to_string(path).and_then(|tag| {
+        if tag != version && tag.strip_prefix('v') != Some(version) {
+            return Err(Error::other("Rollback marker changed"));
+        }
+        std::fs::remove_file(path)
+    });
+    match result {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Resume {
+    version: String,
+    revision: String,
+}
+
+// Keeping this version can prune history and allow a future install to
+// replace the backup. Bind confirmation to the exact settings shown.
+pub async fn resume(
+    axum::extract::State(app): axum::extract::State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<Resume>,
+) -> Reply {
+    fn conflict(reason: &str) -> crate::ApiError {
+        (StatusCode::CONFLICT, reason.to_owned())
+    }
+    let verify = |server: &crate::Server| {
+        server.authorize(&headers)?;
+        if !server.updates.install_paused
+            || !server.updates.can_resume
+            || server.updates.busy
+            || request.version != CURRENT
+            || request.revision != server.revision()
+        {
+            return Err(conflict("Update or settings changed. Reopen Preferences."));
+        }
+        Ok(())
+    };
+    let storage = || conflict("Cannot confirm saved history. Check storage and retry.");
+    let power =
+        || conflict("Wait for fresh mains power, UPS registration and idle shutdown rules.");
+    let (config, ack) = {
+        let server = app.lock().await;
+        verify(&server)?;
+        let live = server.live.lock().unwrap();
+        check_restart_power(&live, &server.config).map_err(|_| power())?;
+        (
+            server.config.clone(),
+            live.history.checkpoint().map_err(|_| storage())?.1,
+        )
+    };
+    // Let status, logout and edits proceed while the writer catches up.
+    if !tokio::task::spawn_blocking(move || ack.recv_timeout(Duration::from_secs(3)))
+        .await
+        .is_ok_and(|saved| saved == Ok(true))
+    {
+        return Err(storage());
+    }
+    let mut server = app.lock_owned().await;
+    verify(&server)?;
+    if !std::sync::Arc::ptr_eq(&server.config, &config) {
+        return Err(conflict("Settings changed. Reopen Preferences."));
+    }
+    tokio::task::spawn_blocking(move || {
+        server
+            .auth
+            .identity()
+            .and_then(|id| verify_inputs(&server.path, &server.raw, &server.secrets, &id))
+            .map_err(|_| {
+                conflict(
+                    "Cannot verify saved settings, credentials or storage. Run wnc.exe --check.",
+                )
+            })?;
+        if server
+            .path
+            .with_added_extension("update")
+            .try_exists()
+            .unwrap_or(true)
+        {
+            return Err(storage());
+        }
+        check_restart_power(&server.live.lock().unwrap(), &config).map_err(|_| power())?;
+        let marker = server.path.with_added_extension("rollback");
+        let archive = server.archive.as_mut().ok_or_else(storage)?;
+        // can_resume means this process saw its own marker at startup.
+        // A late helper may have cleared it before or during confirmation.
+        clear_rollback(&marker, CURRENT).map_err(|_| {
+            conflict("Check the rollback marker. Follow the manual recovery steps.")
+        })?;
+        archive.resume_retention(&config);
+        server.updates.install_paused = false;
+        server.updates.can_resume = false;
+        server.updates.rollback = None;
+        server.updates.message = "Recovery complete".into();
+        crate::log::record(
+            server.path.parent().unwrap(),
+            "Operator confirmed update recovery",
+        );
+        Ok(Json(server.updates.status()))
+    })
+    .await
+    .map_err(|_| conflict("Could not confirm update recovery."))?
 }
 
 #[derive(Default)]
@@ -85,7 +252,7 @@ impl Pending {
         now: chrono::DateTime<Local>,
         last: Option<&str>,
         busy: bool,
-    ) -> Option<String> {
+    ) -> Option<(String, Instant)> {
         let window = now.format("%Y-%m-%d %H:%M").to_string();
         if self
             .0
@@ -109,8 +276,66 @@ impl Pending {
         if busy {
             return None;
         }
-        self.0.take().map(|(_, window, _)| window)
+        self.0
+            .take()
+            .map(|(_, window, deadline)| (window, deadline))
     }
+}
+
+#[test]
+fn lost_legacy_helper_keeps_installs_paused_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let marker = path.with_added_extension("rollback");
+    for prior in [None, Some("0.1.0"), Some(CURRENT)] {
+        if let Some(version) = prior {
+            std::fs::write(&marker, version).unwrap();
+        }
+        protect_legacy_candidate(&path).unwrap();
+        let candidate = State::new(watch::channel(false).0, &path, true);
+        assert!(candidate.busy && candidate.install_paused);
+        assert!(State::new(watch::channel(false).0, &path, false).install_paused);
+    }
+}
+
+#[test]
+fn rejected_binary_cannot_overwrite_its_backup_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let marker = path.with_added_extension("rollback");
+    let restart = || State::new(watch::channel(false).0, &path, false);
+    std::fs::write(&marker, CURRENT).unwrap();
+    assert!(restart().install_paused && restart().can_resume);
+    std::fs::write(&marker, "0.9999.1").unwrap();
+    let restored = restart();
+    assert!(!restored.install_paused);
+    assert_eq!(restored.rollback.as_deref(), Some("0.9999.1"));
+    std::fs::write(&marker, "unknown").unwrap();
+    assert!(restart().install_paused && !restart().can_resume);
+    std::fs::remove_file(&marker).unwrap();
+    assert!(!restart().install_paused);
+    std::fs::create_dir(&marker).unwrap();
+    assert!(restart().install_paused && !restart().can_resume);
+}
+
+#[test]
+fn old_dashboard_tabs_see_why_install_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(path.with_added_extension("rollback"), CURRENT).unwrap();
+    let mut state = State::new(watch::channel(false).0, &path, false);
+    state.latest = Some("0.9999.1".into());
+    state.message = "Version 0.9999.1 available".into();
+    let status = state.status();
+    assert!(status["latest"].is_null());
+    let message = status["message"].as_str().unwrap();
+    let current = status["recovery_message"].as_str().unwrap();
+    assert!(
+        current.contains("paused") && !current.contains("Reload") && current.contains("0.9999.1")
+    );
+    assert!(
+        message.contains("paused") && message.contains("Reload") && message.contains("0.9999.1")
+    );
 }
 
 #[test]
@@ -123,9 +348,14 @@ fn schedule_survives_busy_check_and_suppresses_retry_after_rollback() {
     };
     let mut pending = Pending::default();
     assert!(pending.take_due(&schedule, now, None, true).is_none());
-    let key = pending
+    let deadline = pending.0.as_ref().unwrap().2;
+    let (key, due) = pending
         .take_due(&schedule, now + chrono::Duration::minutes(2), None, false)
         .unwrap();
+    assert_eq!(due, deadline);
+    assert!(check_window(Some(Instant::now())).is_err());
+    assert!(check_window(Some(due)).is_ok());
+    assert!(check_window(None).is_ok());
     assert!(
         Pending::default()
             .take_due(&schedule, now, Some(&key), false)
@@ -150,7 +380,7 @@ pub fn start(app: Shared) {
         let mut last = std::fs::read_to_string(&attempts).ok();
         loop {
             let now = Local::now();
-            {
+            'schedule: {
                 let mut server = app.lock().await;
                 let window = pending.take_due(
                     &server.config.updates,
@@ -158,23 +388,149 @@ pub fn start(app: Shared) {
                     last.as_deref(),
                     server.updates.busy,
                 );
-                let due = window.is_some();
-                if !server.updates.busy && (due || next <= Instant::now()) {
-                    if let Some(window) = window {
+                let deadline = window.as_ref().map(|(_, end)| *end);
+                if !server.updates.busy && (deadline.is_some() || next <= Instant::now()) {
+                    if let Some((window, _)) = window {
                         last = Some(window.clone());
                         if crate::config::write(&attempts, &window).is_err() {
                             server.updates.message =
                                 "Cannot record scheduled update attempt".into();
-                            continue;
+                            break 'schedule;
                         }
                     }
                     next = Instant::now() + Duration::from_secs(21600);
-                    launch(app.clone(), &mut server, due, due);
+                    launch(app.clone(), &mut server, deadline.is_some(), deadline);
                 }
             }
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
     });
+}
+
+// The listener is bound, but do not accept edits or start another update
+// until the helper knows this process can monitor and save a main UPS poll.
+#[cfg(windows)]
+pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Result<()> {
+    use crate::Preflight;
+    let mut ack = None;
+    let mut next_retry = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        {
+            let mut server = app.lock().await;
+            let ready = {
+                let live = server.live.lock().unwrap();
+                if Instant::now() >= next_retry && live.retry_update_poll(&server.config) {
+                    next_retry = Instant::now() + Duration::from_secs(3);
+                }
+                startup_ready(&live, &server.config, &mut ack)
+            };
+            if ready {
+                let crate::Server {
+                    path,
+                    auth,
+                    archive,
+                    ..
+                } = &mut *server;
+                let archive = archive
+                    .as_mut()
+                    .context(Preflight("History writer unavailable"))?;
+                ensure!(archive.update_recorded(), Preflight("Missing update gap"));
+                auth.confirm_update(path, || {
+                    ensure!(
+                        Instant::now() < deadline,
+                        Preflight("Update startup timed out")
+                    );
+                    crate::ready::Ready::signal(name)
+                        .context(Preflight("Cannot signal update helper"))
+                })?;
+                // The signal can race the helper's timeout. Only the helper
+                // knows whether it accepted this binary. Both generations
+                // remove the marker on acceptance. Keep polling if it stays.
+                let rollback = path.with_added_extension("rollback");
+                drop(server);
+                // Allow a busy helper time to clear a temporary lock.
+                // Once the dashboard reports a pause, only the operator
+                // can resume cleanup. Never prune silently behind that UI.
+                for _ in 0..50 {
+                    if !rollback.try_exists().unwrap_or(true) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                let mut server = app.lock().await;
+                if rollback.try_exists().unwrap_or(true) {
+                    crate::log::record(
+                        server.path.parent().unwrap(),
+                        "Update acceptance not confirmed. Installs and history cleanup paused.",
+                    );
+                    server.updates.install_paused = true;
+                } else {
+                    let crate::Server {
+                        archive, config, ..
+                    } = &mut *server;
+                    // The listener has not started serving edits yet.
+                    archive.as_mut().unwrap().resume_retention(config);
+                    server.updates.install_paused = false;
+                    server.updates.can_resume = false;
+                }
+                server.updates.busy = false;
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    anyhow::bail!(Preflight(if ack.is_some() {
+        "Timed out saving the UPS poll or update gap"
+    } else {
+        "Timed out waiting for UPS monitoring or history"
+    }))
+}
+
+#[cfg(any(windows, test))]
+fn startup_ready(
+    live: &crate::Live,
+    config: &crate::Config,
+    ack: &mut Option<std::sync::mpsc::Receiver<bool>>,
+) -> bool {
+    use std::sync::mpsc::TryRecvError;
+    if !live.service_ready(config) {
+        *ack = None;
+        return false;
+    }
+    if let Some(rx) = ack {
+        match rx.try_recv() {
+            Ok(true) => return true,
+            Err(TryRecvError::Empty) => return false,
+            _ => {}
+        }
+    }
+    // This is nonblocking. Only the archive thread touches SQLite.
+    *ack = live.history.checkpoint().ok().map(|(_, rx)| rx);
+    false
+}
+
+#[test]
+fn update_needs_a_persisted_poll_and_live_monitoring() {
+    let mut config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    let live = crate::Live::default();
+    let mut ack = None;
+    assert!(!startup_ready(&live, &config, &mut ack));
+    let (tx, rx) = std::sync::mpsc::channel();
+    ack = Some(rx);
+    assert!(!startup_ready(&live, &config, &mut ack));
+    tx.send(false).unwrap();
+    assert!(!startup_ready(&live, &config, &mut ack));
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(true).unwrap();
+    assert!(startup_ready(&live, &config, &mut Some(rx)));
+    config.shutdown.dry_run = false;
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(true).unwrap();
+    assert!(!startup_ready(&live, &config, &mut Some(rx)));
 }
 
 fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
@@ -183,7 +539,7 @@ fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
         && state.decision(config).action == Action::Idle
 }
 
-fn check_restart_power(state: &crate::Live, config: &crate::Config) -> Result<()> {
+pub(crate) fn check_restart_power(state: &crate::Live, config: &crate::Config) -> Result<()> {
     ensure!(
         !state.checking_feeds(),
         "Update deferred. Try again after the backup power check finishes."
@@ -191,6 +547,10 @@ fn check_restart_power(state: &crate::Live, config: &crate::Config) -> Result<()
     ensure!(
         safe_to_restart(state, config),
         "Update deferred. Try again on mains power with no pending power action."
+    );
+    ensure!(
+        state.service_ready(config),
+        "Update deferred. Check the UPS reading and secondary registration."
     );
     Ok(())
 }
@@ -275,7 +635,19 @@ async fn wait_for_poll(app: &Shared) {
     .await;
 }
 
-fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: bool) {
+fn check_window(deadline: Option<Instant>) -> Result<()> {
+    ensure!(
+        deadline.is_none_or(|end| Instant::now() < end),
+        "Scheduled update window expired"
+    );
+    Ok(())
+}
+
+fn launch(app: Shared, server: &mut crate::Server, install: bool, deadline: Option<Instant>) {
+    let automatic = deadline.is_some();
+    // Staging replaces wnc.previous.exe. Preserve the last known good
+    // binary until recovery has been verified.
+    let install = install && !server.updates.install_paused;
     server.updates.busy = true;
     server.updates.message = if install {
         "Preparing update…"
@@ -289,28 +661,29 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
     let revision = server.revision();
     tokio::spawn(async move {
         let result = tokio::task::spawn_blocking(move || stage(install, rejected.as_deref())).await;
-        if automatic && matches!(&result, Ok(Ok((Some(_), Some(_))))) {
-            // Keep the verified candidate while mains power is unavailable.
+        if let Some(end) = deadline
+            && matches!(&result, Ok(Ok((Some(_), Some(_)))))
+        {
+            // Keep the verified candidate while power or registration recovers.
             // Bound retries so a weekly maintenance window cannot drift indefinitely.
             let mut delay = 15;
-            let deadline = Instant::now() + Duration::from_secs(3600);
-            loop {
+            while Instant::now() < end {
                 wait_for_poll(&app).await;
                 {
                     let mut server = app.lock().await;
                     if server.config.updates != schedule || server.revision() != revision {
                         break;
                     }
-                    if safe_to_restart(&server.live.lock().unwrap(), &server.config) {
+                    if check_restart_power(&server.live.lock().unwrap(), &server.config).is_ok() {
                         break;
                     }
                     server.updates.message =
-                        "Waiting for mains power to install the scheduled update".into();
+                        "Waiting for mains power, idle shutdown rules and UPS registration".into();
                 }
-                if Instant::now() >= deadline {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(delay)).await;
+                tokio::time::sleep(
+                    Duration::from_secs(delay).min(end.saturating_duration_since(Instant::now())),
+                )
+                .await;
                 delay = (delay * 2).min(120);
             }
         }
@@ -320,10 +693,13 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
         let prepared = async {
             let (version, staged) = result??;
             let helper = if let Some(staged) = staged {
+                check_window(deadline)?;
                 let candidate = version.clone().context("Missing version")?;
                 Some(
-                    tokio::task::spawn_blocking(move || prepare_helper(&path, staged, &candidate))
-                        .await??,
+                    tokio::task::spawn_blocking(move || {
+                        prepare_helper(&path, staged, &candidate, deadline)
+                    })
+                    .await??,
                 )
             } else {
                 None
@@ -355,10 +731,11 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
             let path = server.path.clone();
             let raw = server.raw.clone();
             let secrets = server.secrets.clone();
+            let identity = server.auth.identity()?;
             // Serialize configuration edits during the final check, but keep
             // the runtime and independent UPS poller free of disk operations.
             tokio::task::spawn_blocking(move || {
-                helper.commit(&path, &raw, &secrets, &live, &config)
+                helper.commit(&path, &raw, &secrets, &live, &config, &identity)
             })
             .await??;
             server.updates.restarting = true;
@@ -386,7 +763,7 @@ struct Asset {
     digest: Option<String>,
 }
 fn newer(tag: &str) -> Result<Option<String>> {
-    let v = Version::parse(tag.trim_start_matches('v'))?;
+    let v = Version::parse(tag.strip_prefix('v').unwrap_or(tag))?;
     ensure!(
         v.major == 0 && v.pre.is_empty() && v.build.is_empty(),
         "Expected a stable 0.y.z release"
@@ -493,6 +870,10 @@ fn stage(
     // Copy the recovery executable while polling is still independent of installation.
     let backup = tempfile::NamedTempFile::new_in(exe.parent().unwrap())?.into_temp_path();
     std::fs::copy(&exe, &backup)?;
+    std::fs::File::options()
+        .write(true)
+        .open(&backup)?
+        .sync_all()?;
     backup.persist(exe.with_file_name("wnc.previous.exe"))?;
     Ok((version, Some(staged)))
 }
@@ -507,7 +888,7 @@ fn validate_candidate(staged: &Path, path: &Path, port: Option<u16>) -> Result<(
         if let Some(status) = child.try_wait()? {
             ensure!(
                 status.success(),
-                "New release failed validation. Check config.yaml, saved UPS logins and hooks.yaml"
+                "New release failed validation. Check settings, credentials, hooks and history storage"
             );
             break;
         }
@@ -561,7 +942,12 @@ fn cannot_overwrite_an_uncommitted_gap() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "123");
 }
 
-fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Result<()> {
+fn verify_inputs(
+    path: &Path,
+    raw: &str,
+    secrets: &crate::config::Secrets,
+    identity: &crate::auth::Identity,
+) -> Result<()> {
     let dir = path.parent().context("Missing configuration directory")?;
     ensure!(crate::config::read(path)? == raw, "Configuration changed");
     let fresh = crate::config::Secrets::load(dir)?;
@@ -571,7 +957,8 @@ fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Re
     );
     let mut config = crate::config::parse(raw, &fresh)?;
     crate::credentials::load(path, &mut config)?;
-    crate::auth::Auth::check(path)?;
+    identity.verify(path)?;
+    crate::history::check(path)?;
     crate::hooks::Hooks::load(dir)?;
     Ok(())
 }
@@ -590,15 +977,18 @@ fn changed_environment_cancels_the_update() {
     let token = "a".repeat(64);
     std::fs::write(&env, format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=127.0.0.1")).unwrap();
     let secrets = crate::config::Secrets::load(dir.path()).unwrap();
-    verify_inputs(&path, &raw, &secrets).unwrap();
+    let identity = crate::auth::Auth::load(&path, "", false)
+        .identity()
+        .unwrap();
+    verify_inputs(&path, &raw, &secrets, &identity).unwrap();
     std::fs::write(&env, "WNC_HOST=127.0.0.1").unwrap();
-    verify_inputs(&path, &raw, &secrets).unwrap();
+    verify_inputs(&path, &raw, &secrets, &identity).unwrap();
     std::fs::write(
         &env,
         format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=invalid\nEXTRA=changed"),
     )
     .unwrap();
-    assert!(verify_inputs(&path, &raw, &secrets).is_err());
+    assert!(verify_inputs(&path, &raw, &secrets, &identity).is_err());
 }
 
 fn cancel_gap(marker: &Path) {
@@ -634,6 +1024,7 @@ fn interrupted_install_blocks_desktop_updates_only() {
 }
 
 struct Prepared {
+    deadline: Option<Instant>,
     #[cfg(all(windows, not(feature = "test-recorder")))]
     service: bool,
     child: std::process::Child,
@@ -648,6 +1039,7 @@ impl Prepared {
         secrets: &crate::config::Secrets,
         live: &std::sync::Mutex<crate::Live>,
         config: &crate::Config,
+        identity: &crate::auth::Identity,
     ) -> Result<()> {
         let (sequence, ack) = {
             let state = live.lock().unwrap();
@@ -670,7 +1062,7 @@ impl Prepared {
         let send: Result<()> = (|| {
             // A weekly install can have waited for mains power for an hour.
             // Re-read both .env locations and all startup files after staging.
-            verify_inputs(path, raw, secrets).context("Startup settings changed or unavailable. Check configuration, saved UPS logins, .env and hooks before updating.")?;
+            verify_inputs(path, raw, secrets, identity).context("Startup settings changed or unavailable. Check configuration, dashboard and UPS credentials, .env and hooks before updating.")?;
             let mut pipe = self.child.stdin.take().context("Missing helper pipe")?;
             let mut state = live.lock().unwrap();
             check_restart_power(&state, config)?;
@@ -678,6 +1070,7 @@ impl Prepared {
                 state.history.unchanged_since(sequence) && !state.history.recorded_after(start),
                 "A newer reading arrived during handoff. Retry the update."
             );
+            check_window(self.deadline)?;
             pipe.write_all(&start.to_le_bytes())?;
             state.history.stop_recording();
             Ok(())
@@ -692,12 +1085,22 @@ impl Prepared {
 }
 
 #[cfg(not(windows))]
-fn prepare_helper(_: &Path, _: tempfile::TempPath, _: &str) -> Result<Prepared> {
+fn prepare_helper(
+    _: &Path,
+    _: tempfile::TempPath,
+    _: &str,
+    _: Option<Instant>,
+) -> Result<Prepared> {
     anyhow::bail!("Updates require Windows")
 }
 
 #[cfg(windows)]
-fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Result<Prepared> {
+fn prepare_helper(
+    path: &Path,
+    staged: tempfile::TempPath,
+    version: &str,
+    deadline: Option<Instant>,
+) -> Result<Prepared> {
     use std::{
         os::windows::process::CommandExt,
         process::{Command, Stdio},
@@ -733,6 +1136,7 @@ fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Res
         if ready.signalled() {
             validate_candidate(&staged, path, args.port)?;
             return Ok(Prepared {
+                deadline,
                 #[cfg(not(feature = "test-recorder"))]
                 service: args.service,
                 child,
@@ -741,9 +1145,82 @@ fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Res
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Closing the commit pipe lets a late helper restore its reservation.
+    drop(child.stdin.take());
+    for _ in 0..20 {
+        if child.try_wait()?.is_some() {
+            anyhow::bail!("Update helper failed to acknowledge startup");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let _ = child.kill();
     let _ = child.wait();
     anyhow::bail!("Update helper failed to acknowledge startup")
+}
+
+// A readable marker can still be locked against replacement. Save the
+// candidate before signalling readiness, while the original is monitoring.
+#[cfg(any(test, windows))]
+fn reserve_rollback(
+    path: &Path,
+    version: &str,
+    replace: impl FnOnce() -> Result<Option<String>>,
+) -> Result<Option<String>> {
+    let previous = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).context("Cannot read rollback marker"),
+    };
+    crate::config::write(path, version).context("Cannot save rollback marker")?;
+    let result = replace();
+    // Only an installed candidate can be rejected. Cancellation and a
+    // failed executable rename must both leave the prior decision intact.
+    if !matches!(result, Ok(Some(_))) {
+        let restored = match previous {
+            Some(bytes) => crate::config::write_bytes(path, &bytes),
+            None => std::fs::remove_file(path).map_err(Into::into),
+        };
+        if restored.is_err() {
+            crate::log::update(
+                path.parent().unwrap(),
+                "Cannot restore the prior rollback marker. Check the last update before retrying.",
+            );
+        }
+    }
+    result
+}
+
+#[test]
+fn reserve_recovery_before_accepting_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.rollback");
+    let reserve = |ok: bool| {
+        reserve_rollback(&path, "0.2.3", || {
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.3");
+            ensure!(ok, "cancelled");
+            Ok(Some("start".into()))
+        })
+    };
+    assert!(reserve(false).is_err());
+    assert!(!path.exists());
+    std::fs::write(&path, "0.2.2").unwrap();
+    assert!(reserve(false).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.2");
+    assert!(
+        reserve_rollback(&path, "0.2.3", || Ok(None))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.2");
+    reserve(true).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.3");
+    assert!(clear_rollback(&path, "0.2.2").is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.3");
+    clear_rollback(&path, "0.2.3").unwrap();
+    clear_rollback(&path, "0.2.3").unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(clear_rollback(&path, "0.2.3").is_err());
+    assert!(reserve_rollback(&path, "0.2.4", || panic!("handed off without a marker")).is_err());
 }
 
 // Open the parent before acknowledging readiness. An open process handle
@@ -775,6 +1252,7 @@ fn await_commit(ready: &str) -> Result<String> {
 
 #[cfg(windows)]
 pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
+    use crate::ready::Restart;
     use std::{fs, process::Command, thread::sleep};
     let previous = std::env::current_exe()?;
     ensure!(
@@ -791,33 +1269,46 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
     let rollback = path.with_added_extension("rollback");
     let dir = path.parent().unwrap();
     let lock = fs::File::open(path.with_added_extension("lock"))?;
-    let started = if let Ok(ready) = std::env::var("WNC_HELPER_READY") {
-        await_commit(&ready)?
-    } else {
+    let version = std::env::var("WNC_CANDIDATE_VERSION").unwrap_or_else(|_| "unknown".into());
+    let ready = std::env::var("WNC_HELPER_READY").ok();
+    if ready.is_none() {
         // Direct recovery invocations have no live parent.
         lock.lock_shared()?;
-        fs::read_to_string(&marker)
-            .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis().to_string())
-    };
-    drop(lock);
-    // Windows releases the image a little after the configuration lock.
-    let mut replaced = false;
-    for _ in 0..100 {
-        if fs::rename(staged, &exe).is_ok() {
-            replaced = true;
-            break;
-        }
-        sleep(Duration::from_millis(50));
     }
-    if !replaced {
+    let handoff = reserve_rollback(&rollback, &version, || {
+        let start = match &ready {
+            Some(event) => await_commit(event)?,
+            None => fs::read_to_string(&marker)
+                .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis().to_string()),
+        };
+        // Windows releases the image a little after the configuration lock.
+        for _ in 0..100 {
+            if fs::rename(staged, &exe).is_ok() {
+                return Ok(Some(start));
+            }
+            sleep(Duration::from_millis(50));
+        }
+        Ok(None)
+    });
+    drop(lock);
+    let started = match handoff {
+        Ok(started) => started,
+        Err(error) if ready.is_some() => return Err(error),
+        Err(_) => {
+            crate::log::update(dir, "Cannot save rollback marker. Skipping installation.");
+            None
+        }
+    };
+    if started.is_none() {
         let _ = fs::remove_file(staged);
         crate::log::update(
             dir,
             "Cannot replace executable. Restarting original monitor.",
         );
     }
-    let launch = |candidate: bool| -> Result<bool> {
-        let event = crate::ready::Ready::create()?;
+    let launch = |mode: Restart| -> Result<bool> {
+        let candidate = matches!(mode, Restart::Candidate);
+        let event = crate::ready::Ready::for_restart(mode)?;
         if args.service {
             return restart_service(&event, &exe, candidate);
         }
@@ -856,11 +1347,23 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         child.wait()?;
         Ok(false)
     };
-    let restore = || -> Result<()> {
+    // Report only after handoff. Log before the blocking desktop dialog,
+    // and never start a second monitor when process status is uncertain.
+    let report_failure = |error: &anyhow::Error| {
+        crate::log::update(
+            dir,
+            &format!("Cannot confirm monitoring after update: {error}"),
+        );
+        #[cfg(not(feature = "test-recorder"))]
+        if !args.service && !args.no_window && crate::desktop::interactive() {
+            crate::desktop::recovery_failure();
+        }
+    };
+    let retry_restore = |mode| -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         // Only retry a confirmed failure to start. A slow original binary
         // must keep running, even if its readiness event never arrives.
-        while !launch(false)? {
+        while !launch(mode)? {
             ensure!(
                 Instant::now() < deadline,
                 "Original monitor failed to start"
@@ -869,10 +1372,11 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         }
         Ok(())
     };
-    if !replaced {
-        return restore();
-    }
-    let ready = match launch(true) {
+    let restore = |mode| retry_restore(mode).inspect_err(report_failure);
+    let Some(started) = started else {
+        return restore(Restart::Restore);
+    };
+    let ready = match launch(Restart::Candidate) {
         Ok(ready) => ready,
         // A transient SCM error can occur before the candidate even starts.
         // Retry the status check before touching the installed image.
@@ -889,23 +1393,53 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             crate::log::update(dir, &format!("Service launch failed: {e}"));
             false
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            report_failure(&e);
+            return Err(e);
+        }
     };
     if !ready {
         crate::log::update(dir, "Candidate did not start. Restoring previous monitor.");
-        let version = std::env::var("WNC_CANDIDATE_VERSION").unwrap_or_else(|_| "unknown".into());
-        let _ = crate::config::write(&rollback, &version);
         let deadline = Instant::now() + Duration::from_secs(15);
-        while let Err(e) = fs::rename(&previous, &exe) {
-            if Instant::now() >= deadline {
-                return Err(e.into());
+        let restored = loop {
+            match fs::rename(&previous, &exe) {
+                Ok(()) => break Ok(()),
+                Err(e) if Instant::now() >= deadline => break Err(e),
+                Err(_) => sleep(Duration::from_millis(100)),
+            }
+        };
+        let _ = crate::config::write(&marker, &started);
+        if let Err(e) = restored {
+            // A controlled rejection suppresses SCM failure actions. If
+            // Windows blocks rollback, try to resume the installed image.
+            crate::log::update(
+                dir,
+                "Rollback blocked. Trying the installed monitor. Check the running version and restore the backup manually.",
+            );
+            restore(Restart::Blocked).context("Cannot restart after blocked rollback")?;
+            return Err(e.into());
+        }
+        restore(Restart::Restore).context("Rollback failed")?;
+    } else {
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+        };
+        // Leave time for the candidate to observe acceptance.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while let Err(error) = clear_rollback(&rollback, &version) {
+            let locked = matches!(
+                error.raw_os_error().map(|code| code as u32),
+                Some(ERROR_ACCESS_DENIED | ERROR_LOCK_VIOLATION | ERROR_SHARING_VIOLATION)
+            );
+            if !locked || Instant::now() >= deadline {
+                crate::log::update(
+                    dir,
+                    "Update accepted, but the rollback marker could not be cleared. Check OPERATIONS.md before restarting.",
+                );
+                break;
             }
             sleep(Duration::from_millis(100));
         }
-        let _ = crate::config::write(&marker, &started);
-        restore().context("Rollback failed")?;
-    } else {
-        let _ = fs::remove_file(rollback);
     }
     Ok(())
 }

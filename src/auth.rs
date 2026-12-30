@@ -33,6 +33,7 @@ fn digest(value: &str) -> String {
 }
 
 pub fn reset(path: &Path) -> Result<()> {
+    storage::check_reset(path)?;
     issue_code(&path.with_added_extension("reset"))
 }
 
@@ -58,7 +59,31 @@ pub struct Auth {
     hashing: Arc<tokio::sync::Mutex<()>>,
 }
 
+// Snapshot only the state that must survive a restart. An initialized
+// passwordless dashboard still needs its database to ignore old setup tokens.
+#[derive(PartialEq)]
+pub struct Identity(Option<String>, bool);
+
+impl Identity {
+    pub fn verify(&self, path: &Path) -> Result<()> {
+        let saved = Auth::check(path)?;
+        anyhow::ensure!(
+            *self == saved.identity()?
+                && (self.0.is_some() || path.with_added_extension("auth.sqlite3").try_exists()?),
+            "Dashboard credentials changed or missing"
+        );
+        Ok(())
+    }
+}
+
 impl Auth {
+    pub fn identity(&self) -> Result<Identity> {
+        anyhow::ensure!(
+            !self.locked && self.pending.is_none(),
+            "Dashboard credentials unavailable"
+        );
+        Ok(Identity(self.hash.clone(), self.pinned))
+    }
     pub fn warn_if_open(&self) {
         if self.passwordless() {
             eprintln!("No dashboard password. Any local user can control shutdown.");
@@ -71,16 +96,31 @@ impl Auth {
         Ok(())
     }
     pub fn check(path: &Path) -> Result<Self> {
-        storage::check(path)
+        use anyhow::Context;
+        let auth = storage::check(path)?;
+        // v0.2.222 runs the staged --check while it still owns the lock.
+        // Even passwordless monitors save an identity. Missing files are
+        // valid for a fresh setup, but must not reseed a running monitor.
+        if auth.passwordless() && !path.with_added_extension("auth.sqlite3").try_exists()? {
+            match fs::File::open(path.with_added_extension("lock")) {
+                Ok(file) => file.try_lock_shared().context(crate::Preflight(
+                    "Restore the running monitor's dashboard credentials before updating.",
+                ))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(auth)
     }
     pub fn load(path: &Path, seed: &str, updating: bool) -> Self {
         match storage::initialize(path, seed, updating) {
             Ok(auth) => auth,
-            Err(_) => {
-                crate::log::record(
-                    path.parent().unwrap(),
+            Err(error) => {
+                let reason = error.downcast_ref::<crate::Preflight>().map_or(
                     "Cannot read dashboard credentials. Monitoring continues. Restart WNC to retry, then use --reset-password if needed.",
+                    |e| e.0,
                 );
+                crate::log::record(path.parent().unwrap(), reason);
                 Self {
                     locked: true,
                     ..Self::default()
@@ -89,16 +129,40 @@ impl Auth {
         }
     }
     #[cfg(any(windows, test))]
-    pub fn finish_migration(&mut self, path: &Path) {
-        if let Some(temp) = self.pending.take()
-            && storage::publish(path, temp, false).is_err()
-        {
-            self.locked = true;
-            crate::log::record(
-                path.parent().unwrap(),
-                "Cannot save dashboard credentials. Access locked. Restart WNC to retry, then use --reset-password if needed.",
-            );
+    pub fn confirm_update(
+        &mut self,
+        path: &Path,
+        accept: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let published = self.publish_pending(path)?;
+        accept()?;
+        if published {
+            storage::remove_legacy(path);
         }
+        Ok(())
+    }
+    #[cfg(any(windows, test))]
+    pub fn publish_pending(&mut self, path: &Path) -> Result<bool> {
+        use crate::Preflight;
+        use anyhow::Context;
+        anyhow::ensure!(!self.locked, Preflight("Dashboard credentials are locked"));
+        if let Some(temp) = self.pending.take() {
+            // Keep the old verifier until the helper accepts this monitor.
+            // If interrupted, both generations can read matching credentials.
+            self.locked = true;
+            temp.persist_noclobber(path.with_added_extension("auth.sqlite3"))
+                .context(Preflight("Cannot save dashboard credentials"))?;
+            anyhow::ensure!(
+                storage::check(path)
+                    .context(Preflight("Cannot read back dashboard credentials"))?
+                    .hash
+                    == self.hash,
+                Preflight("Saved dashboard credentials do not match")
+            );
+            self.locked = false;
+            return Ok(true);
+        }
+        Ok(false)
     }
     #[cfg(windows)]
     pub fn locked(&self) -> bool {
@@ -118,6 +182,23 @@ impl Auth {
             .iter()
             .any(|(token, at)| at.elapsed() < Duration::from_secs(43200) && equal(value, token))
     }
+}
+
+#[test]
+fn staged_check_distinguishes_fresh_setup_from_missing_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    assert!(Auth::check(&path).unwrap().passwordless());
+    let lock = fs::File::create(path.with_added_extension("lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert!(Auth::check(&path).is_err());
+    assert!(!path.with_added_extension("auth.sqlite3").exists());
+    assert!(Auth::load(&path, "", false).passwordless());
+    assert!(Auth::check(&path).unwrap().passwordless());
+    fs::remove_file(path.with_added_extension("auth.sqlite3")).unwrap();
+    assert!(Auth::check(&path).is_err());
+    drop(lock);
+    assert!(Auth::check(&path).unwrap().passwordless());
 }
 
 pub fn valid_code(path: &Path, code: &str) -> bool {
@@ -213,7 +294,7 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
     if server.auth.locked && input.code.is_none() {
         return Err((
             StatusCode::UNAUTHORIZED,
-            "Dashboard access is locked. Check monitor.log or use Forgot password? to recover access.".into(),
+            "Dashboard access is locked. Check monitor.log for recovery steps.".into(),
         ));
     }
     let password = input.password.ok_or_else(invalid)?;
@@ -281,7 +362,7 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         }
         if !storage::publish(&server.path, temp, true).map_err(|_| (
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Cannot save password. Check permissions and file locks. For recovery, run --reset-password again.".into(),
+            "Cannot save password. Check permissions, file locks and database compatibility. If you used a recovery code, generate a new one.".into(),
         ))? {
             // The new verifier is on disk but a restart would see a conflict.
             server.auth = Auth {
@@ -348,7 +429,7 @@ async fn check_cancelled_login() {
             hash: Some(hash_password("correct password").unwrap()),
             ..Auth::default()
         },
-        updates: crate::updates::State::new(tokio::sync::watch::channel(false).0, &path),
+        updates: crate::updates::State::new(tokio::sync::watch::channel(false).0, &path, false),
         hooks: Default::default(),
         path,
         secrets,
