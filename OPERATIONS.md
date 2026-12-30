@@ -198,7 +198,7 @@ Build the executable in PowerShell 7.
 cargo build --locked --release
 ```
 
-To try WNC without UPS hardware, run `python dev/simulate.py` from a source checkout with Python 3.10 or later. Open the printed dashboard URL and type `outage` in the terminal. The [developer simulator](https://github.com/nick-hio/windows-nut-client/blob/dev/dev/README.md) starts in dry run. Add `--record` to write power requests to a temporary file. See the guide for scripted tests and README screenshots.
+To try WNC without UPS hardware, run `python dev/simulate.py` from a source checkout with Python 3.10 or later. Open the printed dashboard URL and type `outage` in the terminal. The [developer simulator](https://github.com/nick-hio/windows-nut-client/blob/dev/dev/README.md) starts in dry run. Add `--record` to write power requests to a temporary file. See the guide for scripted tests and documentation screenshots.
 
 For the full checks, install Node.js for the dashboard tests and Python 3.10 or later for the simulated UPS.
 

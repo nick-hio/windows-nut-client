@@ -1,6 +1,6 @@
 # Simulate WNC
 
-Use a source checkout with [Rust and the build tools](../README.md#development) and Python 3.10 or later. On Linux, use `python3` in place of `python`.
+Use a source checkout with [Rust and the build tools](../OPERATIONS.md#development) and Python 3.10 or later. On Linux, use `python3` in place of `python`.
 
 ```powershell
 python dev/simulate.py
