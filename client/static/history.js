@@ -131,7 +131,6 @@ function renderHistory(data) {
     })
     .join(""));
   setText("dates", events.length && !multipleDays ? day(events[0].at) : "");
-  $("allEvents").archiveEnd = events[0] && end - events[0].at > 21600000 ? events[0].at : undefined;
   draw("events", eventRows(events.slice(0, 100), daily.events.length, multipleDays));
 }
 
@@ -265,7 +264,7 @@ function renderTimeline(pages, names, end, select, current) {
 
 function archiveEvents(events, names) {
   const device = $("eventDevice"), type = $("eventType");
-  device.hidden = !names.length;
+  device.hidden = names.length < 2;
   device.replaceChildren();
   device.add(new Option("All devices", ""));
   names.forEach((name, index) => device.add(new Option(name, String(index))));
@@ -293,7 +292,7 @@ function archiveEvents(events, names) {
 
 // Use elapsed minutes within the selected calendar day. The two occurrences
 // of an hour during a fall-back transition have distinct positions and labels.
-function timeNavigator(data, pages, range, navigate) {
+function timeNavigator(data, pages, range, end, navigate) {
   const date = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
   const clock = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short"});
   const jump = $("jump"), scrub = $("scrub");
@@ -322,11 +321,9 @@ function timeNavigator(data, pages, range, navigate) {
     preview(data.end);
   }
   reset();
-  scrub.onchange = () => {
-    const until = timestamp();
-    reset();
-    return navigate(until);
-  };
+  // Keep consecutive arrow presses relative to the pending position.
+  scrub.resetPreview = reset;
+  scrub.onchange = () => navigate(timestamp());
   const older = pages.map(p => p.older).filter(at => at != null);
   const newer = pages.map(p => p.newer).filter(at => at != null);
   $("older").disabled = !older.length;
@@ -337,7 +334,7 @@ function timeNavigator(data, pages, range, navigate) {
   $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
   for (const m of [15, 60, 360, 720, 1440]) {
     $("timeline" + m).setAttribute("aria-pressed", m === range);
-    $("timeline" + m).onclick = () => navigate(data.end, m);
+    $("timeline" + m).onclick = () => navigate(end, m);
   }
 }
 
@@ -372,14 +369,17 @@ async function loadArchive(end, source, range = 60) {
     filter.replaceChildren();
     for (const name of new Set([...sources, ...data.sources])) filter.add(new Option(name, name));
     filter.value = data.source;
-    reloadArchive = () => loadArchive(end, data.source, range);
-    const select = name => loadArchive(data.end, name, range);
+    // Live windows advance. Pinned windows use the server's actual cutoff,
+    // including when a jump to the end of today was capped at the current time.
+    const cutoff = end == null ? null : data.end;
+    reloadArchive = () => loadArchive(cutoff, data.source, range);
+    const select = name => loadArchive(cutoff, name, range);
     filter.onchange = () => {
       const selected = filter.value;
       filter.value = data.source;
       return select(selected);
     };
-    timeNavigator(data, pages, range, (until, minutes = range) => loadArchive(until, data.source, minutes));
+    timeNavigator(data, pages, range, cutoff, (until, minutes = range) => loadArchive(until, data.source, minutes));
     const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
       ? sourceName(nut) : nut.ups);
     if (sources.length > names.length) names.push(data.source);
@@ -414,7 +414,10 @@ async function loadArchive(end, source, range = 60) {
     }
     rows(0);
   } catch (error) {
-    if (active()) $("notice").textContent = error.message;
+    if (active()) {
+      $("scrub").resetPreview?.();
+      $("notice").textContent = error.message;
+    }
   } finally {
     if (request === archiveRequest) $("archive").removeAttribute("aria-busy");
   }

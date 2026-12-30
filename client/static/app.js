@@ -17,12 +17,16 @@ let page = "overview",
 // and the default focused action all leave the draft alone.
 function confirmAction(message, action) {
   const dialog = $("warningDialog");
+  if (dialog.onclose) return Promise.resolve(false);
   const current = session;
   $("warningText").textContent = message;
   $("warningAccept").textContent = action;
   return new Promise(resolve => {
     dialog.returnValue = "";
-    dialog.onclose = () => resolve(current === session && dialog.returnValue === "accept");
+    dialog.onclose = () => {
+      dialog.onclose = null;
+      resolve(current === session && dialog.returnValue === "accept");
+    };
     $("warningCancel").onclick = () => dialog.close();
     $("warningAccept").onclick = () => dialog.close("accept");
     dialog.showModal();
@@ -220,15 +224,15 @@ function showMonitors(data) {
     for (const nut of extra) {
       const source = sourceName(nut);
       const row = document.createElement("div");
-      const device = upsButton(nut, "Inspect", () => openView("device", null, source));
+      const device = upsButton(nut, "Inspect", () => openView("device", source));
       device.className = "pointer upsLink";
       const address = document.createElement("span");
       address.textContent = (backups ? roleName(nut, true) + " · " : "") + endpoint(nut);
       address.className = "source";
       device.append(nut.ups, address);
-      const history = upsButton(nut, "History for", () => openView("archive", null, source));
+      const history = upsButton(nut, "History for", () => openView("archive", source));
       history.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>History';
-      const settings = upsButton(nut, "Edit", () => openView("device", null, source, true));
+      const settings = upsButton(nut, "Edit", () => openView("device", source, {focusConnection:true}));
       settings.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg>';
       const readings = document.createElement("div");
       readings.className = "monitorStats";
@@ -283,7 +287,7 @@ function show(data, requestedAt) {
   if (data.active_backup) {
     const backup = data.active_backup;
     setText("activeBackup", roleName(backup, true) + " online · " + backup.ups);
-    $("activeBackup").onclick = () => openView("device", null, sourceName(backup));
+    $("activeBackup").onclick = () => openView("device", sourceName(backup));
   } else if (data.checking_backup) {
     setText("activeBackup", "Checking backup power…");
     $("activeBackup").onclick = null;
@@ -414,7 +418,7 @@ async function refresh() {
     if ($("hooks").open) closeHooks();
     $("passwordDialog").close();
     $("warningDialog").close();
-    document.querySelector(".choiceMenu:popover-open")?.hidePopover?.();
+    for (const menu of document.querySelectorAll(".choiceMenu")) menu.hidePopover?.();
     hideHelp();
     $("dashboard").hidden = true;
     if ($("logout").hidden) {
@@ -655,7 +659,7 @@ function fillPage(doc, index = 0) {
   $("notice").textContent = "";
   resetProbe();
   if (page === "device") {
-    connections = structuredClone([doc.config.nut, ...(doc.config.additional ?? [])]);
+    connections = [doc.config.nut, ...(doc.config.additional ?? [])].map(original => ({...original, original}));
     $("poll_seconds").value = doc.config.poll_seconds;
     if (typeof index === "string") {
       const target = connections.findIndex(nut => sourceName(nut) === index);
@@ -721,17 +725,17 @@ function setPage(next) {
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 }
 setPage("overview");
-async function openView(next, archiveEnd, source, focusConnection = false) {
+async function openView(next, source, {end, range, focusConnection} = {}) {
   if (saving || modal) return;
   const current = session,
     request = ++editorRequest;
   try {
     const doc = ["overview", "diagnostics"].includes(next) ? null : next === "raw" ? edit : await api("config");
-    if (current !== session || request !== editorRequest) return;
+    if (current !== session || request !== editorRequest || $("warningDialog").onclose) return;
     if (dirty && !await confirmAction("Discard unsaved changes?", "Discard")) return;
     if (current !== session || request !== editorRequest) return;
     if (next === "editor" || next === "raw") {
-      if (next === "editor" || dirty) fillPage(doc, page === "device" ? selectedDevice || 0 : 0);
+      if (next === "editor" || dirty) fillPage(doc, savedSelection());
       modal = next;
       if (next === "editor") fillRules(doc.config);
       else $("yaml").value = doc.yaml;
@@ -749,7 +753,7 @@ async function openView(next, archiveEnd, source, focusConnection = false) {
       if (next === "device" && focusConnection && source !== "add") $("host").focus();
       if (next === "device" && !focusConnection) await refresh();
       if (next === "diagnostics") await loadDiagnostics();
-      if (next === "archive") await loadArchive(archiveEnd, source);
+      if (next === "archive") await loadArchive(end, source, range);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
@@ -757,11 +761,11 @@ async function openView(next, archiveEnd, source, focusConnection = false) {
 }
 $("diagnosticsNav").onclick = () => openView("diagnostics");
 $("deviceNav").onclick = $("primaryDevice").onclick = $("pcSource").onclick = () => openView("device");
-$("editPrimary").onclick = () => openView("device", null, sourceName(lastStatus), true);
-$("addMonitor").onclick = () => openView("device", null, "add", true);
+$("editPrimary").onclick = () => openView("device", sourceName(lastStatus), {focusConnection:true});
+$("addMonitor").onclick = () => openView("device", "add", {focusConnection:true});
 $("historyNav").onclick = () => openView("archive");
 $("allEvents").onclick = async () => {
-  await openView("archive", $("allEvents").archiveEnd, sourceName(lastStatus));
+  await openView("archive", sourceName(lastStatus), { end: lastStatus.generated_at_ms, range: minutes });
   if (page === "archive") {
     $("eventSection").focus();
     $("eventSection").scrollIntoView();
@@ -780,6 +784,15 @@ $("copy").onclick = async () => {
   }
 };
 let connections, targetIndex;
+// A draft can be renamed, promoted or discarded. Keep its saved identity
+// when another editor refreshes the Devices page.
+function savedSelection() {
+  const original = page === "device" && connections?.[targetIndex]?.original;
+  return original?.ups ? sourceName(original) : 0;
+}
+for (const field of document.querySelectorAll("#connectionForm input")) {
+  field.oninvalid = () => { $("connectionPanel").open = true; };
+}
 $("showConfig").onclick = () => {
   const preview = $("savedConfig");
   preview.hidden = !preview.hidden;
@@ -853,6 +866,8 @@ function priorityOptions() {
   let next = 1;
   while (ranks.has(next)) next++;
   if (next <= 15 && (!current || next < Math.max(...ranks))) ranks.add(next);
+  const original = connections[targetIndex].original;
+  if (original?.backup_priority) ranks.add(original.backup_priority);
   priority.replaceChildren();
   priority.add(new Option("Monitor only", ""));
   for (const rank of [...ranks].sort((a, b) => a - b)) {
@@ -910,6 +925,7 @@ function readTarget() {
   const pendingPassword = $("authenticate").checked
     ? $("nutPassword").value || draft.pendingPassword : undefined;
   return {
+    original: draft.original,
     // Keep the existing archive key when only the host's capitalization changes.
     host: original && host.toLowerCase() === original.toLowerCase() ? original : host,
     ups: $("ups").value,
@@ -974,7 +990,8 @@ $("addUps").onclick = () => {
   if (!$("connectionForm").reportValidity()) return;
   connections[targetIndex] = readTarget();
   const {host, port} = connections[targetIndex];
-  connections.push({ host, port, ups: "", authenticate: false, secondary: false });
+  const original = { host, port, ups: "", authenticate: false, secondary: false };
+  connections.push({...original, original});
   $("deviceSearch").value = "";
   $("connectionPanel").open = true;
   editTarget(connections.length - 1);
@@ -1002,7 +1019,7 @@ function probeDraft() {
 
 function connectionRequest(revision, config, monitorOnly = false) {
   const passwords = {};
-  function strip({ pendingPassword, ...nut }, index) {
+  function strip({ pendingPassword, original, ...nut }, index) {
     if (pendingPassword) passwords[index] = pendingPassword;
     return nut;
   }
@@ -1117,9 +1134,15 @@ function deviceValues(nut) {
     nut.pendingPassword, nut.backup_priority, !!nut.secondary];
 }
 function formValues(kind) {
-  if (kind === "connection") return JSON.stringify([
-    $("poll_seconds").valueAsNumber, ...connections.with(targetIndex, readTarget()).map(deviceValues),
-  ]);
+  if (kind === "connection") {
+    const devices = connections.with(targetIndex, readTarget());
+    // Opening Add UPS alone does not change the saved configuration.
+    const added = devices.at(-1);
+    if (!added.original.ups && JSON.stringify(deviceValues(added)) === JSON.stringify(deviceValues(added.original))) {
+      devices.pop();
+    }
+    return JSON.stringify([$("poll_seconds").valueAsNumber, ...devices.map(deviceValues)]);
+  }
   if (kind === "raw") return $("yaml").value;
   if (kind === "prefs") return JSON.stringify([draft(kind).config, $("prefZone").value]);
   if (kind === "retention") return $("history_days").valueAsNumber || 0;
@@ -1166,7 +1189,7 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
       resetProbe();
     };
     $(kind + "cancel").onclick = () => {
-      if (!saving) fillPage(edit, kind === "connection" ? targetIndex : 0);
+      if (!saving) fillPage(edit, savedSelection());
     };
   } else {
     $(kind + "Form").oninput = () => updateDirty(kind);
@@ -1205,7 +1228,7 @@ async function save(kind) {
     zone.onchange();
   }
   if (modal) dismiss();
-  fillPage(saved ?? edit, kind === "connection" ? targetIndex : 0);
+  fillPage(saved ?? edit, kind === "connection" ? targetIndex : savedSelection());
   $("notice").textContent = "Changes saved";
   // A status request can disconnect while the save is committing.
   // Retire the saved draft even if the next sign-in is still pending.
@@ -1249,7 +1272,7 @@ function registrationStatus(data) {
 }
 
 let selectedDevice = "";
-$("deviceHistory").onclick = () => openView("archive", null, selectedDevice || sourceName(lastStatus));
+$("deviceHistory").onclick = () => openView("archive", selectedDevice || sourceName(lastStatus));
 $("deviceSearch").oninput = () => {
   const query = $("deviceSearch").value.trim().toLowerCase();
   let matches = 0;

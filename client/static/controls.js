@@ -1,6 +1,6 @@
 // Keep option values and form state in the select. Use the same popup for
 // discovery, backup positions, saved sources and event filters.
-customElements.define("wnc-picker", class extends HTMLElement {
+if (HTMLElement.prototype.showPopover) customElements.define("wnc-picker", class extends HTMLElement {
   connectedCallback() {
     const select = this.querySelector("select");
     const trigger = document.createElement("button");
@@ -61,7 +61,12 @@ customElements.define("wnc-picker", class extends HTMLElement {
       menu.children[Math.max(0, select.selectedIndex)].focus({preventScroll:true});
       menu.scrollTop = Math.max(0, document.activeElement.offsetTop - menu.clientHeight / 2);
     }
-    trigger.onclick = open;
+    trigger.popoverTargetElement = menu;
+    trigger.onclick = event => {
+      event.preventDefault();
+      if (menu.matches(":popover-open")) menu.hidePopover();
+      else open();
+    };
     trigger.onkeydown = event => {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -71,7 +76,8 @@ customElements.define("wnc-picker", class extends HTMLElement {
     menu.onkeydown = event => {
       const items = [...menu.children];
       const index = items.indexOf(document.activeElement);
-      const next = {ArrowDown:index + 1, ArrowUp:index - 1, Home:0, End:items.length - 1}[event.key];
+      const next = {ArrowDown:index + 1, ArrowUp:index - 1, Home:0, End:items.length - 1,
+        PageUp:0, PageDown:items.length - 1}[event.key];
       if (next != null) {
         event.preventDefault();
         items[(next + items.length) % items.length].focus();
