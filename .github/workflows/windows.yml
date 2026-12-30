@@ -78,6 +78,7 @@ jobs:
             target/release/wnc.exe
             windows/InstallMonitor.ps1
             README.md
+            OPERATIONS.md
             docs/*.png
             CONFIGURATION.md
             config.example.yaml
