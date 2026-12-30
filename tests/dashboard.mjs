@@ -743,6 +743,17 @@ test("discovery uses the draft host and leaves manual entry available", async ()
   assert.equal(app.ui.ups.disabled, false);
 });
 
+test("the rules heading follows the configured power action", async () => {
+  const app = dashboard();
+  await app.login();
+  assert.equal(app.ui.rulesTitle.textContent, "Shutdown Rules");
+  for (const [action, heading] of [["sleep", "Sleep Rules"], ["hibernate", "Hibernate Rules"]]) {
+    app.replies.push({...dry, rules: {action}});
+    await app.poll();
+    assert.equal(app.ui.rulesTitle.textContent, heading);
+  }
+});
+
 test("countdown extension is bound to the displayed timer", async () => {
   const app = dashboard();
   const pending = { ...dry, action: "pending", state: {power:"on_battery"},
@@ -1582,7 +1593,7 @@ test("choose a main UPS and prioritize backup power without moving credentials",
   assert.deepEqual(writes.at(-1).config, expected);
 });
 
-test("Edit rules saves power sources with thresholds and keeps logins on the right device", async () => {
+test("Edit Rules saves power sources with thresholds and keeps logins on the right device", async () => {
   let accept = false;
   const app = dashboard(false, () => accept);
   const {ui, replies, writes} = app;
@@ -2422,7 +2433,7 @@ test("Overview edits the displayed UPS even if another session promoted a differ
   assert.match(ui.notice.textContent, /no longer configured/);
 });
 
-test("Edit rules replays the last choice on one row without undoing changes on other rows", async () => {
+test("Edit Rules replays the last choice on one row without undoing changes on other rows", async () => {
   const {ui, login, replies} = dashboard();
   await login();
   const additional = [1,2,3,undefined].map((backup_priority, i) => ({...main, ups:"feed"+i, backup_priority}));

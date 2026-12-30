@@ -856,6 +856,7 @@ dialog::backdrop {
 #editor { width: 1040px; }
 .rulesLayout {
   margin-top: 18px;
+  border-bottom: 1px solid var(--border);
   display: grid;
   grid-template-columns: minmax(0, 1fr) 36%;
   gap: 26px;
@@ -879,6 +880,10 @@ dialog::backdrop {
 #ruleDevices .source { font-size: 14px; }
 #ruleDevices select {
   grid-area: 1/2/3;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  text-align-last: center;
   width: auto;
   justify-self: end;
   min-height: 32px;
@@ -1011,7 +1016,6 @@ dialog h3 {
 }
 .safety {
   border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
   padding: 9px 15px 15px;
 }
 .criterion.loss {
@@ -1323,11 +1327,11 @@ button:disabled {
   }
   aside nav {
     grid-column: 1/-1;
-    flex-direction: row;
+    flex-flow: row wrap;
   }
   nav button {
     justify-content: center;
-    flex: 1;
+    flex: 1 0 30%;
     height: 40px;
     gap: 8px;
     padding: 0 8px;
@@ -1637,7 +1641,6 @@ summary:hover { color: var(--accent); }
 #archivePlot .empty { padding: 60px 0; text-align: center; }
 #codeRow p { color: var(--muted); font-size: 15px; overflow-wrap: anywhere; }
 @media (max-width: 560px) {
-  aside nav { display: grid; grid-template-columns: 1fr 1fr; }
   nav button { flex-direction: row; }
   .entry { gap: 9px; }
   .entry .change { margin-left: auto; }
@@ -1655,11 +1658,8 @@ summary:hover { color: var(--accent); }
 .facts dt, #deviceState { font-size: 15px; color: var(--muted); }
 .facts dd { font-size: 19px; font-weight: 620; margin: 4px 0 0; font-variant-numeric: tabular-nums; }
 .facts dd, .heading .source { overflow-wrap: anywhere; }
-@media (max-width: 930px) {
-  aside nav { display: grid; grid-template-columns: repeat(3, 1fr); }
-}
 @media (max-width: 600px) {
-  aside nav { grid-template-columns: repeat(2, 1fr); }
+  aside nav button { flex-basis: 45%; }
 }
 #variableCount, #variableDescription { color: var(--muted); font-size: 15px; overflow-wrap: anywhere; }
 #variableFilter { height: 38px; min-width: 0; width: min(48%, 250px); margin-left: auto; font: 15px Figtree, sans-serif; cursor: text; }
@@ -2169,6 +2169,8 @@ wnc-picker:has(#eventDevice) { max-width: min(100%, 250px); }
 #warningAccept:hover { background: #8c253c; }
 @supports (appearance: base-select) {
   select:not(wnc-picker select), ::picker(select) { appearance: base-select; }
+  #ruleDevices select:enabled { position: relative; padding-inline: 24px; }
+  #ruleDevices select::picker-icon { position: absolute; right: 9px; }
   .numfield select { align-items: center; justify-content: center; gap: 4px; }
   ::picker(select) {
     border: 1px solid var(--border);

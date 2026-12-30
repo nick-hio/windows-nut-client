@@ -351,7 +351,7 @@ function show(data, requestedAt) {
     }
   }
   const ordinary = data.rules.action ?? "shutdown";
-  setText("rulesTitle", ({sleep:"Sleep", hibernate:"Hibernate", shutdown:"Shutdown"})[ordinary] + " rules");
+  setText("rulesTitle", ({sleep:"Sleep", hibernate:"Hibernate", shutdown:"Shutdown"})[ordinary] + " Rules");
   setText("mode", data.dry_run ? "Dry run" : "Live");
   $("mode").classList.toggle("live", !data.dry_run);
   $("countdown").hidden = !data.controls;
