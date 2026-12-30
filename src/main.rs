@@ -995,6 +995,11 @@ impl std::fmt::Display for Preflight {
 }
 
 async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Result<()> {
+    // Leave margin before the shipped helper's 15 s desktop / 30 s service
+    // deadlines. Count configuration loading and listener binding too.
+    #[cfg(windows)]
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs(if args.service { 25 } else { 12 });
     // The dashboard port no longer acts as an accidental single-instance guard.
     // Keep the lock separate because saves replace the YAML file atomically.
     let _lock = if args.check {
@@ -1196,7 +1201,18 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             result=listen(host,port,dir,app, async {
                 #[cfg(windows)]
                 if updating {
-                    updates::confirm_startup(&server, args.ready_event.as_deref().unwrap()).await?;
+                    let name = args.ready_event.as_deref().unwrap();
+                    if let Err(error) = updates::confirm_startup(&server, name, deadline).await {
+                        if !ready::Ready::helper_gone(name) {
+                            return Err(error);
+                        }
+                        // Nobody is left to restore the old process. Keep polling,
+                        // but leave retention suspended until a normal restart.
+                        log::record(dir, "Update helper disappeared. Monitoring continues. Restart WNC to verify the installation.");
+                        let mut state = server.lock().await;
+                        state.auth = auth::Auth::load(path, state.secrets.get("WNC_ADMIN_TOKEN"), false);
+                        state.updates.busy = false;
+                    }
                     updates::start(server.clone());
                 }
                 Ok(())

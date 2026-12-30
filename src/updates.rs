@@ -180,10 +180,10 @@ pub fn start(app: Shared) {
 // The listener is bound, but do not accept edits or start another update
 // until the helper knows this process can monitor and save a main UPS poll.
 #[cfg(windows)]
-pub async fn confirm_startup(app: &Shared, name: &str) -> Result<()> {
+pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Result<()> {
     let mut ack = None;
     let mut retried = false;
-    for _ in 0..300 {
+    while Instant::now() < deadline {
         {
             let mut server = app.lock().await;
             let ready = {
@@ -201,7 +201,10 @@ pub async fn confirm_startup(app: &Shared, name: &str) -> Result<()> {
                     archive,
                     ..
                 } = &mut *server;
-                auth.confirm_update(path, || crate::ready::Ready::signal(name))?;
+                auth.confirm_update(path, || {
+                    ensure!(Instant::now() < deadline, "Update startup timed out");
+                    crate::ready::Ready::signal(name)
+                })?;
                 if let Some(archive) = archive {
                     archive.configure(config);
                 }
@@ -267,7 +270,7 @@ fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
         && state.decision(config).action == Action::Idle
 }
 
-fn check_restart_power(state: &crate::Live, config: &crate::Config) -> Result<()> {
+pub(crate) fn check_restart_power(state: &crate::Live, config: &crate::Config) -> Result<()> {
     ensure!(
         !state.checking_feeds(),
         "Update deferred. Try again after the backup power check finishes."
@@ -275,6 +278,10 @@ fn check_restart_power(state: &crate::Live, config: &crate::Config) -> Result<()
     ensure!(
         safe_to_restart(state, config),
         "Update deferred. Try again on mains power with no pending power action."
+    );
+    ensure!(
+        state.service_ready(config),
+        "Update deferred. Check the UPS reading and secondary registration."
     );
     Ok(())
 }

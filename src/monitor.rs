@@ -603,7 +603,6 @@ impl Live {
     }
     // The installer needs a reading from SYSTEM itself, whose environment
     // may be older than the machine variables visible to the preflight.
-    #[cfg(any(test, windows))]
     pub fn service_ready(&self, config: &Config) -> bool {
         config.shutdown.dry_run
             || (self.current(config).power != Power::Unknown

@@ -1,7 +1,7 @@
 # Exercise the real restart helper with two isolated dry-run executables.
 param([Parameter(Mandatory)][string]$Binary, [string]$Previous = $Binary)
 $ErrorActionPreference = 'Stop'
-$scenarios = 'no-lock','cancel','normal','exit','hung','write-failure'
+$scenarios = 'no-lock','cancel','normal','exit','hung','write-failure','lost-helper'
 if ($Previous -ne $Binary) { $scenarios = 'normal','write-failure' }
 foreach ($scenario in $scenarios) {
     $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
@@ -39,6 +39,21 @@ with sqlite3.connect(sys.argv[1]) as db:
         }
         if ($scenario -ne 'no-lock') { New-Item "$root/config.yaml.lock" -ItemType File | Out-Null }
         $eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
+        if ($scenario -eq 'lost-helper') {
+            # No process owns the event any more. A healthy candidate is the
+            # only monitor left and must keep serving the dashboard.
+            $client = Start-Process $exe -ArgumentList "--no-window --port 0 --ready-event $eventName" -PassThru
+            for ($i=0; $i -lt 150; $i++) {
+                if ($client.HasExited) { throw 'Monitor exited with the helper' }
+                $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
+                if ($log -match 'Dashboard listening on (http://127\.0\.0\.1:\d+)/') { break }
+                Start-Sleep -Milliseconds 100
+            }
+            if ($i -eq 150 -or !$log.Contains('Update helper disappeared')) { throw 'Missing helper recovery failed' }
+            $token = (Invoke-RestMethod "$($Matches[1])/api/login" -Method Put -ContentType application/json -Body '{}').token
+            if (!$token) { throw 'Lost dashboard access when helper exited' }
+            continue
+        }
         $ack = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
         $parent = Start-Process powershell.exe -ArgumentList '-NoProfile -Command "Start-Sleep -Seconds 60"' -PassThru -NoNewWindow
         $info = [Diagnostics.ProcessStartInfo]::new($helperPath)

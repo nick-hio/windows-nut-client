@@ -98,13 +98,25 @@ impl Ready {
             owned(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&name).as_ptr()) })?;
         Ok(Self { name, handle })
     }
-    pub fn signal(name: &str) -> Result<()> {
+    fn open(name: &str) -> Result<OwnedHandle> {
         ensure!(
             name.starts_with("Global\\WNC-Ready-"),
             "Invalid readiness event"
         );
-        // SAFETY: the name is NUL terminated and the handle stays alive during SetEvent.
-        let handle = owned(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide(name).as_ptr()) })?;
+        // SAFETY: the event name is NUL terminated.
+        Ok(owned(unsafe {
+            OpenEventW(EVENT_MODIFY_STATE, 0, wide(name).as_ptr())
+        })?)
+    }
+    pub fn helper_gone(name: &str) -> bool {
+        Self::open(name).is_err_and(|e| {
+            e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+    }
+    pub fn signal(name: &str) -> Result<()> {
+        let handle = Self::open(name)?;
+        // SAFETY: the handle stays alive during SetEvent.
         ensure!(
             unsafe { SetEvent(handle.as_raw_handle()) } != 0,
             "Cannot signal update readiness"
@@ -120,6 +132,11 @@ fn readiness_is_specific_to_one_launch() {
     assert!(!first.signalled());
     Ready::signal(&first.name).unwrap();
     assert!(first.signalled() && !other.signalled());
+    assert!(!Ready::helper_gone(&first.name));
+    let name = first.name.clone();
+    drop(first);
+    assert!(Ready::helper_gone(&name));
+    assert!(!Ready::helper_gone("invalid"));
 }
 
 #[cfg(not(feature = "test-recorder"))]

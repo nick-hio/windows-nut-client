@@ -570,13 +570,17 @@ fn recover_update(
 fn check_schema(db: &Connection) -> anyhow::Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     anyhow::ensure!(version == 0, "Unsupported history database version");
+    // v0.2.222 still inserts by position. Extra unique constraints can
+    // make its INSERT OR REPLACE delete an unrelated earlier sample.
     let compatible: bool = db.query_row(
         "SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)
          OR (SELECT count(*) = 3 AND sum(
-            (name='source' AND type='TEXT' AND pk=1) OR
-            (name='at' AND type='INTEGER' AND pk=2) OR
-            (name='point' AND type='TEXT' AND pk=0)
-         ) = 3 FROM pragma_table_info('samples'))",
+            (cid=0 AND name='source' AND type='TEXT' AND pk=1) OR
+            (cid=1 AND name='at' AND type='INTEGER' AND pk=2) OR
+            (cid=2 AND name='point' AND type='TEXT' AND pk=0)
+         ) = 3 FROM pragma_table_xinfo('samples'))
+         AND NOT EXISTS (SELECT 1 FROM pragma_index_list('samples')
+                         WHERE [unique] AND origin != 'pk')",
         [],
         |r| r.get(0),
     )?;
@@ -698,7 +702,8 @@ impl Archive {
                         }
                         let saved = db
                             .prepare_cached(
-                                "INSERT OR REPLACE INTO samples(source,at,point) VALUES (?1,?2,?3)",
+                                "INSERT INTO samples(source,at,point) VALUES (?1,?2,?3)
+                                 ON CONFLICT(source,at) DO UPDATE SET point=excluded.point",
                             )
                             .and_then(|mut insert| {
                                 insert.execute(params![
@@ -742,12 +747,20 @@ impl Archive {
                     if let Some((source, point, tx)) = ack {
                         // Verify the exact source, timestamp and power state that
                         // authorized this update, not just an empty queue.
-                        let confirmed = pending.is_empty()
-                            && !pending_marker
-                            && connection
-                                .as_ref()
-                                .is_some_and(|db| persisted(db, &source, &point));
-                        let _ = tx.send(confirmed);
+                        let saved = pending.is_empty()
+                            && connection.as_ref().is_some_and(|db| {
+                                if !persisted(db, &source, &point) {
+                                    return false;
+                                }
+                                // A transient marker lock can outlast the insert.
+                                // Retry on checkpoints even with a 60 s poll interval.
+                                if pending_marker && !point.monitor_only {
+                                    pending_marker =
+                                        recover_update(db, &marker, &published).is_err();
+                                }
+                                !pending_marker
+                            });
+                        let _ = tx.send(saved);
                     }
                 }
             })?;
@@ -1008,6 +1021,7 @@ fn incompatible_archives_are_rejected_before_retention_or_writes() {
     for change in [
         "PRAGMA user_version=1",
         "ALTER TABLE samples ADD COLUMN extra INTEGER",
+        "CREATE UNIQUE INDEX one_per_ups ON samples(source)",
     ] {
         let db = Connection::open(&file).unwrap();
         db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
@@ -1321,7 +1335,7 @@ fn retry_locked_marker_across_sources_and_replay_only_once() {
     assert!(archive.available() && !archive.recent().unwrap().snapshot().is_empty());
     std::fs::remove_dir(&marker).unwrap();
     std::fs::write(&marker, start.to_string()).unwrap();
-    history.record(now - 2000, &Sample::default(), 1);
+    // No second sample is due before the old desktop helper times out.
     assert!(checkpoint(&history));
     assert!(!marker.exists());
     assert_eq!(history.snapshot()[0].update, Some(start));

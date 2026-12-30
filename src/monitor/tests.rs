@@ -22,8 +22,10 @@ fn live_service_requires_a_fresh_reading_and_configured_registration() {
     assert!(live.service_ready(&config));
     config.nut.secondary = true;
     assert!(!live.service_ready(&config));
+    assert!(crate::updates::check_restart_power(&live, &config).is_err());
     live.registration = crate::secondary::REGISTERED.into();
     assert!(live.service_ready(&config));
+    assert!(crate::updates::check_restart_power(&live, &config).is_ok());
     live.checked = Some(SystemTime::now() - Duration::from_secs(120));
     assert!(!live.service_ready(&config));
 }
