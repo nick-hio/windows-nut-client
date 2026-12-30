@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][string]$Binary, [string]$Previous = $Binary, [switc
 $ErrorActionPreference = 'Stop'
 $scenarios = 'no-lock','cancel','normal','exit','hung','write-failure','lost-helper','busy-port','locked-marker','locked-exe'
 if ($Previous -ne $Binary) { $scenarios = 'normal','write-failure','exit','hung' }
-else { $scenarios += 'unconfirmed' }
+else { $scenarios += 'unconfirmed','late-acceptance' }
 if ($LiveHandoff) {
     if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run the live handoff on a disposable CI runner' }
     $scenarios += 'live'
@@ -151,12 +151,19 @@ with sqlite3.connect(sys.argv[1]) as db:
             continue
         }
         $ack = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
-        if ($scenario -eq 'unconfirmed') {
-            # Simulate a helper that never receives the candidate's signal.
+        if ($scenario -in 'unconfirmed','late-acceptance') {
+            # Simulate a helper that is slow or never acknowledges the signal.
             [IO.File]::WriteAllText("$root/config.yaml.update", [string]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 5000))
             $client = Start-Process $staged -ArgumentList "--no-window --port 0 --ready-event $eventName" -PassThru
             try {
                 if (!$ack.WaitOne(15000)) { throw 'Missing startup signal' }
+                if ($scenario -eq 'late-acceptance') {
+                    Start-Sleep -Milliseconds 2500
+                    Remove-Item "$root/config.yaml.rollback"
+                    $status = Get-RestartStatus $root $loginBody $false
+                    if ($status.updates.install_paused) { throw 'Missed a delayed helper acknowledgement' }
+                    continue
+                }
                 for ($i=0; $i -lt 80; $i++) {
                     $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
                     if ($log -match 'Dashboard listening on') { break }
@@ -256,6 +263,18 @@ with sqlite3.connect(sys.argv[1]) as db:
                     !$restored.archive_available -or $restored.dry_run) {
                     throw 'Published monitor could not reopen the upgraded data'
                 }
+                # v0.2.222 validates the staged executable while still running.
+                # Losing the credential store must stop the update before handoff.
+                $check = '--check --config "{0}" --port 0' -f "$root/config.yaml"
+                $db = "$root/config.yaml.auth.sqlite3"
+                Move-Item $db "$db.saved"
+                $probe = Start-Process $exe -ArgumentList $check -PassThru -Wait -NoNewWindow
+                if (!$probe.ExitCode -or (Test-Path $db) -or $client.HasExited) {
+                    throw 'Staged check did not protect the published monitor after credential loss'
+                }
+                Move-Item "$db.saved" $db
+                $probe = Start-Process $exe -ArgumentList $check -PassThru -Wait -NoNewWindow
+                if ($probe.ExitCode) { throw 'Restoring saved credentials did not unblock validation' }
             } finally {
                 if (!$client.HasExited) { $client.Kill(); $client.WaitForExit() }
             }

@@ -132,11 +132,14 @@ test("recovery stays visible through update checks and prevents installs", async
 test("keeping a recovered version requires confirmation of cleanup and automatic installs", async () => {
   let accept = false;
   const app = dashboard(false, () => accept);
-  const updates = { current: "0.2.3", supported: true, install_paused: true, can_resume: true, message: "" };
+  const updates = { current: "0.2.3", supported: true, install_paused: true, can_resume: true,
+    message: "Installs and history cleanup paused. Reload to show recovery controls.",
+    recovery_message: "Installs and history cleanup paused." };
   await app.login({ ...dry, updates });
   app.replies.push({ ...config, config: { ...config.config, history_days: 10, updates: {enabled:true} } });
   await app.ui.available.onclick();
   assert.equal(app.ui.keepVersion.hidden, false);
+  assert.equal(app.ui.updateMessage.textContent, updates.recovery_message);
   await app.ui.keepVersion.onclick();
   assert.equal(app.writes.length, 0);
   assert.match(app.ui.warningText.textContent, /10 days/);

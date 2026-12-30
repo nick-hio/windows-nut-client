@@ -96,7 +96,21 @@ impl Auth {
         Ok(())
     }
     pub fn check(path: &Path) -> Result<Self> {
-        storage::check(path)
+        use anyhow::Context;
+        let auth = storage::check(path)?;
+        // v0.2.222 runs the staged --check while it still owns the lock.
+        // Even passwordless monitors save an identity. Missing files are
+        // valid for a fresh setup, but must not reseed a running monitor.
+        if auth.passwordless() && !path.with_added_extension("auth.sqlite3").try_exists()? {
+            match fs::File::open(path.with_added_extension("lock")) {
+                Ok(file) => file.try_lock_shared().context(crate::Preflight(
+                    "Restore the running monitor's dashboard credentials before updating.",
+                ))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(auth)
     }
     pub fn load(path: &Path, seed: &str, updating: bool) -> Self {
         match storage::initialize(path, seed, updating) {
@@ -168,6 +182,23 @@ impl Auth {
             .iter()
             .any(|(token, at)| at.elapsed() < Duration::from_secs(43200) && equal(value, token))
     }
+}
+
+#[test]
+fn staged_check_distinguishes_fresh_setup_from_missing_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    assert!(Auth::check(&path).unwrap().passwordless());
+    let lock = fs::File::create(path.with_added_extension("lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert!(Auth::check(&path).is_err());
+    assert!(!path.with_added_extension("auth.sqlite3").exists());
+    assert!(Auth::load(&path, "", false).passwordless());
+    assert!(Auth::check(&path).unwrap().passwordless());
+    fs::remove_file(path.with_added_extension("auth.sqlite3")).unwrap();
+    assert!(Auth::check(&path).is_err());
+    drop(lock);
+    assert!(Auth::check(&path).unwrap().passwordless());
 }
 
 pub fn valid_code(path: &Path, code: &str) -> bool {

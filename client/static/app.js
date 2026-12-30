@@ -599,7 +599,7 @@ function showUpdates(info) {
   setText("version", "Version " + info.current);
   const paused = info.install_paused;
   setText("updateMessage", info.rollback && info.rollback !== info.current
-    ? "Version " + info.rollback + " rolled back. " + info.message : info.message);
+    ? "Version " + info.rollback + " rolled back. " + info.message : info.recovery_message ?? info.message);
   $("checkUpdates").disabled = info.busy || !info.supported;
   $("recoveryGuide").hidden = !paused;
   $("keepVersion").hidden = !paused || !info.can_resume;

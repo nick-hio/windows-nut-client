@@ -191,8 +191,7 @@ public class Unresponsive : ServiceBase {
     public static void Main() { ServiceBase.Run(new Unresponsive()); }
 }
 '@ -ReferencedAssemblies 'System.ServiceProcess.dll','System.dll' -OutputAssembly $hung -OutputType ConsoleApplication
-    # Simulate a newer candidate even when both executables use the same CI build.
-    $env:WNC_CANDIDATE_VERSION = '0.9999.1'
+    $builtVersion = $status.updates.current
     $cases = 'normal','missing-marker','locked-rollback','exit','hung','pending','stopping'
     if ($Published) { $cases += 'published-normal','published-missing-marker' }
     foreach ($case in $cases) {
@@ -216,6 +215,9 @@ public class Unresponsive : ServiceBase {
         # A real WNC service that cannot account for the gap must reject
         # startup. The helper supplies a fresh marker when it restores WNC.
         $blocked = $scenario -eq 'locked-rollback'
+        # Only a blocked rollback leaves the candidate running. Use its
+        # embedded version so recovery also survives an ordinary SCM start.
+        $env:WNC_CANDIDATE_VERSION = if ($blocked) { $builtVersion } else { '0.9999.1' }
         $priorLines = @(Get-Content -LiteralPath "$dir/monitor.log").Count
         if (!$blocked -and $scenario -ne 'missing-marker') { [IO.File]::WriteAllText($marker, [string]$gapStart) }
         # Deny rename while still allowing Windows to execute the helper.
@@ -238,6 +240,17 @@ public class Unresponsive : ServiceBase {
             if (!($lines -match 'Update startup rejected: Missing update gap')) { throw "Missing rejection reason ($case)" }
             if (!($status.history.update -ge $gapStart)) { throw 'Missing rollback gap' }
         } elseif ($status.history.update -notcontains $gapStart) { throw 'Update gap timestamp lost' }
+        if ($blocked) {
+            Restart-Service WindowsNUTMonitor
+            for ($i=0; $i -lt 50; $i++) {
+                try { $admin = New-Session; break } catch { Start-Sleep -Milliseconds 200 }
+            }
+            if ($i -eq 50) { throw 'Cannot sign in after restarting the blocked service' }
+            $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
+            if (!$status.updates.install_paused -or !$status.updates.can_resume) {
+                throw 'Service restart lost the rollback decision'
+            }
+        }
     }
 } finally {
     Stop-Service WindowsNUTMonitor

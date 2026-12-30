@@ -61,7 +61,10 @@ impl State {
         if self.install_paused {
             status["latest"] = serde_json::Value::Null;
             let advice = if self.can_resume {
-                "Reload if recovery controls are missing."
+                // Current dashboards already have the recovery controls.
+                status["recovery_message"] =
+                    format!("Installs and history cleanup paused. {}", self.message).into();
+                "Reload to show recovery controls."
             } else {
                 "Manual recovery required."
             };
@@ -326,6 +329,10 @@ fn old_dashboard_tabs_see_why_install_is_unavailable() {
     let status = state.status();
     assert!(status["latest"].is_null());
     let message = status["message"].as_str().unwrap();
+    let current = status["recovery_message"].as_str().unwrap();
+    assert!(
+        current.contains("paused") && !current.contains("Reload") && current.contains("0.9999.1")
+    );
     assert!(
         message.contains("paused") && message.contains("Reload") && message.contains("0.9999.1")
     );
@@ -441,7 +448,10 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                 // remove the marker on acceptance. Keep polling if it stays.
                 let rollback = path.with_added_extension("rollback");
                 drop(server);
-                for _ in 0..20 {
+                // Allow a busy helper time to clear a temporary lock.
+                // Once the dashboard reports a pause, only the operator
+                // can resume cleanup. Never prune silently behind that UI.
+                for _ in 0..50 {
                     if !rollback.try_exists().unwrap_or(true) {
                         break;
                     }
@@ -1414,7 +1424,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         use windows_sys::Win32::Foundation::{
             ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
         };
-        // Leave time for the candidate to observe acceptance within two seconds.
+        // Leave time for the candidate to observe acceptance.
         let deadline = Instant::now() + Duration::from_secs(1);
         while let Err(error) = clear_rollback(&rollback, &version) {
             let locked = matches!(
