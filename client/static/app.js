@@ -1667,6 +1667,10 @@ function renderVariables(data) {
   });
 }
 $("variableFilter").oninput = () => { if (deviceReading) renderVariables(deviceReading); };
+// Space belongs to the search field, not the enclosing disclosure.
+$("variableFilter").onkeyup = event => {
+  if (event.key === " ") event.preventDefault();
+};
 
 let diagnostics, diagnosticRequest = 0, diagnosticSource;
 function clearDiagnostics() {

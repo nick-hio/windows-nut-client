@@ -898,6 +898,7 @@ dialog::backdrop {
 @media (max-width: 970px) {
   #editor { width: 665px; }
   .rulesLayout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .rulesLayout .safety { border-bottom: 1px solid var(--border); }
   .ruleSources { border: 0; padding: 0; }
 }
 .dry {
@@ -2198,6 +2199,7 @@ details[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
 .deviceDetails summary, #readingSection summary { font-size: 19px; padding: 0; font-weight: 640; }
 #readingSection[open] summary { margin-bottom: 12px; }
 #variablePanel summary { flex-wrap: wrap; }
+#variablePanel[open] summary { margin-bottom: 8px; }
 #variableCount { color: var(--muted); font-size: 15px; font-weight: 500; }
 #navigator button:is(#older, #newer) { font-size: 25px; line-height: 1; padding: 0; width: 38px; }
 #navigator #scrub { flex: 1; width: auto; min-width: 115px; padding: 0; accent-color: var(--accent); }
