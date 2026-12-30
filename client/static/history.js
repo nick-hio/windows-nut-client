@@ -143,11 +143,23 @@ async function renderHistory(data) {
   const matches = item => item?.source === source && item.range === minutes && item.session === session;
   const layout = [$("plot").clientWidth, zone.value, localZone].join("|");
   const cached = matches(plotPage) ? plotPage : undefined;
-  if (cached?.data && cached.layout !== layout) {
+  const powerChanged = cached?.data?.state.power && cached.data.state.power !== device.state.power;
+  if (powerChanged) {
+    // Stop claiming an outage is active as soon as the live state changes.
+    cached.data = { ...cached.data, state:{} };
+    setText("plotStale", "Updating history…");
+    $("plotStale").hidden = false;
+  }
+  if (cached?.data && (powerChanged || cached.layout !== layout)) {
     drawHistory(cached.data);
     cached.layout = layout;
   }
-  if (matches(plotRequest)) return;
+  if (matches(plotRequest)) {
+    // Track transitions while the query runs, without requiring the archive
+    // to contain later samples of the same uninterrupted power state.
+    if (plotRequest.state.power !== device.state.power) plotRequest.state = device.state;
+    return;
+  }
   if (cached && performance.now() < cached.refreshAt &&
       (cached.failed || cached.data.state.power === device.state.power)) return;
   if (!cached) {
@@ -159,14 +171,12 @@ async function renderHistory(data) {
     setText("dates", "");
     draw("plot", '<p class="empty">Loading history…</p>');
   }
-  const request = plotRequest = { source, range:minutes, session };
+  const request = plotRequest = { source, range:minutes, session, state:device.state };
   const active = () => plotRequest === request && request.session === session && page === "overview";
   try {
     const response = await api("history?source=" + encodeURIComponent(source) + "&minutes=" + minutes);
     if (!active()) return;
-    // A status poll may have completed while the archive was loading.
-    const state = lastStatus.additional?.find(d => sourceName(d) === source)?.state;
-    if (!state) return;
+    const { state } = request;
     const snapshot = { history:response.history, start:response.start, generated_at_ms:response.end, state };
     drawHistory(snapshot);
     // The archive writer can trail a power change. Retry on the next poll
@@ -176,7 +186,8 @@ async function renderHistory(data) {
       : last?.power !== state.power; // Failed reads have no sample time.
     const retry = behind && cached?.data?.state.power !== state.power;
     plotPage = { ...request, data:snapshot, layout, refreshAt:retry ? 0 : performance.now() + 30000 };
-    if (behind) setText("plotStale", "History is behind the latest UPS reading.");
+    if (behind) setText("plotStale", state.sampled_at
+      ? "History is behind the latest UPS reading." : "No current UPS reading.");
     $("plotStale").hidden = !behind;
     $("allEvents").disabled = false;
   } catch {

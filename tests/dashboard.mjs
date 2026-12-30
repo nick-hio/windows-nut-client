@@ -2405,6 +2405,27 @@ test("restoring the original main and backup disables Save even with a poll over
   assert.equal(ui.editorsave.disabled, true);
 });
 
+test("rotating the main role preserves original order and secondary registration on undo", async () => {
+  const {ui, login, replies, writes} = dashboard(false, () => true);
+  await login();
+  const nut = {...main, authenticate:true, secondary:true};
+  const additional = ["B","C"].map(ups => ({...main, ups, secondary:false}));
+  const doc = {...config, config:{nut, additional, poll_seconds:5, shutdown:{battery_below:25}}};
+  replies.push(doc);
+  await ui.rules.onclick();
+  const [a,b,c] = ui.ruleDevices.children.map(row => row.lastElementChild);
+  for (const choice of [b,c,a]) {
+    choice.value = "main";
+    await choice.onchange();
+  }
+  assert.equal(ui.editorsave.disabled, true);
+  ui.battery_below.value = 30;
+  replies.push(doc, dry);
+  await ui.editorForm.onsubmit(submit);
+  assert.deepEqual(writes[0].config.nut, nut);
+  assert.deepEqual(writes[0].config.additional, additional);
+});
+
 test("a staged main reading keeps the outage active while a backup times out", async () => {
   const app = dashboard();
   const state = {power:"on_battery", sampled_at:"1970-01-01T00:00:10Z"};
@@ -2445,6 +2466,32 @@ test("Overview retries a lagging archive once per transition and marks stale rea
   assert.match(ui.events.innerHTML, /Power restored/);
 });
 
+test("slow archives keep a continuing outage active and stop showing now immediately on recovery", async () => {
+  const {ui, login, replies, poll} = dashboard();
+  const status = (power, at) => ({...dry, additional:[{...dry, ups:"rack",
+    state:{power, sampled_at:new Date(at).toISOString()}}]});
+  const old = {start:0, end:12000, history:[{at:5000, power:"online"}, {at:10000, power:"on_battery"}]};
+  await login(status("on_battery", 10000));
+  ui.plotSource.value = "rack @ office:3493";
+  let finish;
+  replies.push(new Promise(resolve => { finish = resolve; }));
+  const pending = ui.plotSource.onchange();
+  replies.push(status("on_battery", 13000));
+  await poll();
+  finish(old);
+  await pending;
+  assert.match(ui.intervals.innerHTML, /now/);
+  assert.equal(ui.plotStale.hidden, true);
+  replies.push(status("online", 16000), new Promise(resolve => { finish = resolve; }));
+  await poll();
+  assert.doesNotMatch(ui.intervals.innerHTML, /now/);
+  assert.equal(ui.plotStale.hidden, false);
+  finish({...old, end:17000, history:[...old.history, {at:16000, power:"online"}]});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.plotStale.hidden, true);
+  assert.match(ui.events.innerHTML, /Power restored/);
+});
+
 test("history uses status received mid-request and retries a missing contact-loss event", async () => {
   const {ui, login, replies, poll, reads} = dashboard();
   const status = (power, sampled_at = null) => ({...dry, additional:[{...dry, ups:"rack", state:{power, sampled_at}}]});
@@ -2464,6 +2511,7 @@ test("history uses status received mid-request and retries a missing contact-los
   await poll();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ui.plotStale.hidden, false);
+  assert.match(ui.plotStale.textContent, /No current UPS reading/);
   replies.push({...old, history:[...old.history, {at:12000, power:"unknown"}]});
   await ui.plotSource.onchange();
   assert.equal(reads.filter(path => path.startsWith("/api/history?")).length, 3);

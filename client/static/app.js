@@ -616,7 +616,7 @@ function fillSources(config) {
   function resetRanks() {
     for (const [device, rank] of previousRanks) device.backup_priority = rank;
   }
-  const rows = ruleDevices.map(nut => {
+  const rows = ruleDevices.map((nut, index) => {
     const row = document.createElement("label");
     const name = document.createElement("b");
     name.textContent = nut.ups;
@@ -629,7 +629,12 @@ function fillSources(config) {
     choice.onchange = async () => {
       if (choice.value === "main") {
         choice.value = nut.backup_priority ?? "";
-        if (!await promote(ruleDevices, ruleDevices.indexOf(nut), nut)) return;
+        // Apply only the final swap to the original list. Cycling through
+        // candidates must not reorder monitors or lose registration on undo.
+        const ordered = rows.map(row => row.nut);
+        if (!await promote(ordered, index, nut, ruleDevices[0])) return;
+        ruleDevices = ordered;
+        if (nut.original.secondary) nut.secondary = true;
         if (editing === nut) {
           resetRanks();
           delete nut.backup_priority;
@@ -1022,12 +1027,12 @@ function readTarget() {
   };
 }
 
-async function promote(devices, index, main) {
-  const registration = devices[0].secondary ? " NUT secondary registration will turn off." : "";
+async function promote(devices, index, main, previous = devices[0]) {
+  const registration = previous.secondary ? " NUT secondary registration will turn off." : "";
   if (!await confirmAction("Make " + sourceName(main) + " the main UPS?\n\n" +
-      sourceName(devices[0]) + " will become monitor-only." + registration, "Assign as Main UPS")) return false;
+      sourceName(previous) + " will become monitor-only." + registration, "Assign as Main UPS")) return false;
   delete main.backup_priority;
-  devices[0].secondary = false;
+  previous.secondary = false;
   devices[index] = devices[0];
   devices[0] = main;
   return true;
