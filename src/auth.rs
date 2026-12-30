@@ -331,7 +331,7 @@ async fn authenticate(app: Shared, input: Login, setup: Option<axum::http::Heade
         }
         if !storage::publish(&server.path, temp, true).map_err(|_| (
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Cannot save password. Check permissions, file locks and database compatibility before retrying.".into(),
+            "Cannot save password. Check permissions, file locks and database compatibility. If you used a recovery code, generate a new one.".into(),
         ))? {
             // The new verifier is on disk but a restart would see a conflict.
             server.auth = Auth {

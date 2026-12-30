@@ -1,7 +1,7 @@
 # Exercise the real restart helper with two isolated dry-run executables.
 param([Parameter(Mandatory)][string]$Binary, [string]$Previous = $Binary)
 $ErrorActionPreference = 'Stop'
-$scenarios = 'no-lock','cancel','normal','exit','hung','write-failure','lost-helper','locked-marker'
+$scenarios = 'no-lock','cancel','normal','exit','hung','write-failure','lost-helper','locked-marker','locked-exe'
 if ($Previous -ne $Binary) { $scenarios = 'normal','write-failure' }
 foreach ($scenario in $scenarios) {
     $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
@@ -71,6 +71,10 @@ with sqlite3.connect(sys.argv[1]) as db:
             [IO.File]::WriteAllText("$root/config.yaml.rollback", '0.9999.0')
             $markerLock = [IO.File]::OpenRead("$root/config.yaml.rollback")
         }
+        if ($scenario -eq 'locked-exe') {
+            [IO.File]::WriteAllText("$root/config.yaml.rollback", '0.9999.0')
+            $markerLock = [IO.File]::OpenRead($exe)
+        }
         $helper = [Diagnostics.Process]::Start($info)
         if ($scenario -in 'no-lock','locked-marker') {
             if (!$helper.WaitForExit(10000) -or !$helper.ExitCode -or $ack.WaitOne(0)) { throw 'Helper acknowledged a failed preflight' }
@@ -97,6 +101,9 @@ with sqlite3.connect(sys.argv[1]) as db:
         $parent.WaitForExit()
         if (!$helper.WaitForExit(45000) -or $helper.ExitCode) { throw "Restart helper failed (scenario=$scenario)" }
         if ((Test-Path "$root/config.yaml.rollback") -ne ($scenario -ne 'normal')) { throw "Wrong rollback decision ($scenario)" }
+        if ($scenario -eq 'locked-exe' -and [IO.File]::ReadAllText("$root/config.yaml.rollback") -ne '0.9999.0') {
+            throw 'Blocked replacement incorrectly rejected an untried release'
+        }
         if ($scenario -eq 'write-failure') {
             if (!(Test-Path "$root/config.yaml.update")) { throw 'Lost the pending update gap' }
             # The original monitor must resume even if the fault is still present.

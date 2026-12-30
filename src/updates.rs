@@ -910,6 +910,14 @@ fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Res
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Closing the commit pipe lets a late helper restore its reservation.
+    drop(child.stdin.take());
+    for _ in 0..20 {
+        if child.try_wait()?.is_some() {
+            anyhow::bail!("Update helper failed to acknowledge startup");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let _ = child.kill();
     let _ = child.wait();
     anyhow::bail!("Update helper failed to acknowledge startup")
@@ -921,25 +929,30 @@ fn prepare_helper(path: &Path, staged: tempfile::TempPath, version: &str) -> Res
 fn reserve_rollback(
     path: &Path,
     version: &str,
-    commit: impl FnOnce() -> Result<String>,
-) -> Result<String> {
+    replace: impl FnOnce() -> Result<Option<String>>,
+) -> Result<Option<String>> {
     let previous = match std::fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e).context("Cannot read rollback marker"),
     };
     crate::config::write(path, version).context("Cannot save rollback marker")?;
-    match commit() {
-        Ok(start) => Ok(start),
-        Err(error) => {
-            match previous {
-                Some(bytes) => crate::config::write_bytes(path, &bytes),
-                None => std::fs::remove_file(path).map_err(Into::into),
-            }
-            .context("Update cancelled. Cannot restore previous rollback marker")?;
-            Err(error)
+    let result = replace();
+    // Only an installed candidate can be rejected. Cancellation and a
+    // failed executable rename must both leave the prior decision intact.
+    if !matches!(result, Ok(Some(_))) {
+        let restored = match previous {
+            Some(bytes) => crate::config::write_bytes(path, &bytes),
+            None => std::fs::remove_file(path).map_err(Into::into),
+        };
+        if restored.is_err() {
+            crate::log::update(
+                path.parent().unwrap(),
+                "Cannot restore the prior rollback marker. Check the last update before retrying.",
+            );
         }
     }
+    result
 }
 
 #[test]
@@ -950,13 +963,19 @@ fn reserve_recovery_before_accepting_handoff() {
         reserve_rollback(&path, "0.2.3", || {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.3");
             ensure!(ok, "cancelled");
-            Ok("start".into())
+            Ok(Some("start".into()))
         })
     };
     assert!(reserve(false).is_err());
     assert!(!path.exists());
     std::fs::write(&path, "0.2.2").unwrap();
     assert!(reserve(false).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.2");
+    assert!(
+        reserve_rollback(&path, "0.2.3", || Ok(None))
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.2");
     reserve(true).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "0.2.3");
@@ -1012,33 +1031,36 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
     let dir = path.parent().unwrap();
     let lock = fs::File::open(path.with_added_extension("lock"))?;
     let version = std::env::var("WNC_CANDIDATE_VERSION").unwrap_or_else(|_| "unknown".into());
-    let (started, reserved) = if let Ok(ready) = std::env::var("WNC_HELPER_READY") {
-        (
-            reserve_rollback(&rollback, &version, || await_commit(&ready))?,
-            true,
-        )
-    } else {
+    let ready = std::env::var("WNC_HELPER_READY").ok();
+    if ready.is_none() {
         // Direct recovery invocations have no live parent.
         lock.lock_shared()?;
-        let start = fs::read_to_string(&marker)
-            .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis().to_string());
-        (start, crate::config::write(&rollback, &version).is_ok())
-    };
-    drop(lock);
-    // Windows releases the image a little after the configuration lock.
-    let mut replaced = false;
-    if reserved {
+    }
+    let handoff = reserve_rollback(&rollback, &version, || {
+        let start = match &ready {
+            Some(event) => await_commit(event)?,
+            None => fs::read_to_string(&marker)
+                .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis().to_string()),
+        };
+        // Windows releases the image a little after the configuration lock.
         for _ in 0..100 {
             if fs::rename(staged, &exe).is_ok() {
-                replaced = true;
-                break;
+                return Ok(Some(start));
             }
             sleep(Duration::from_millis(50));
         }
-    } else {
-        crate::log::update(dir, "Cannot save rollback marker. Skipping installation.");
-    }
-    if !replaced {
+        Ok(None)
+    });
+    drop(lock);
+    let started = match handoff {
+        Ok(started) => started,
+        Err(error) if ready.is_some() => return Err(error),
+        Err(_) => {
+            crate::log::update(dir, "Cannot save rollback marker. Skipping installation.");
+            None
+        }
+    };
+    if started.is_none() {
         let _ = fs::remove_file(staged);
         crate::log::update(
             dir,
@@ -1112,9 +1134,9 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         Ok(())
     };
     let restore = |mode| retry_restore(mode).inspect_err(report_failure);
-    if !replaced {
+    let Some(started) = started else {
         return restore(Restart::Restore);
-    }
+    };
     let ready = match launch(Restart::Candidate) {
         Ok(ready) => ready,
         // A transient SCM error can occur before the candidate even starts.
