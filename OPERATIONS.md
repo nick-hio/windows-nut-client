@@ -69,14 +69,16 @@ Filter **Variables** by name or value. Select a name to request its description.
 
 ![Devices showing identification and live readings for a simulated rack UPS](docs/devices.png)
 
-Open **Diagnostics** to see current errors, NUT server and protocol versions when available, and the latest 250 entries from the last 64 KiB of `monitor.log`. Select **Refresh** to update the log, versions and export snapshot. The log viewer masks whole fields that contain the configured NUT password or setup token. If a matching secret contains whitespace, the viewer hides the entire line. Short secrets can hide unrelated text. Logs and variables may still identify your system. **Export redacted JSON** downloads only version, time, status, numeric readings, counts and monitoring flags. It excludes raw logs, server replies, device names, addresses and credentials.
+Open **Diagnostics** to see current errors, NUT server and protocol versions when available, and the latest 250 entries from the last 64 KiB of `monitor.log`. Select **Refresh** to update the log, versions and export snapshot. The log viewer masks whole fields that contain the configured NUT password or setup token. If a matching secret contains whitespace, the viewer hides the entire line. Short secrets can hide unrelated text. Logs and variables may still identify your system. **Export redacted JSON** downloads only version, time, status, numeric readings, counts and monitoring flags. The exported `poll_seconds` is the interval the main UPS and backups use together. The export excludes raw logs, server replies, device names, addresses and credentials.
 
 ## Review power history
 
-On **Overview**, choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **24 hours**. The range applies to both panels.
+On **Overview**, select a UPS beside **Power history** and choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **24 hours**. Both panels follow the selection. **View history** opens the same UPS and time range.
+
+History for additional devices refreshes about every 30 seconds and when their power state changes. If a refresh fails, the last chart stays visible with a warning. “At least” means the first available reading was already on battery.
 
 - **Power history** plots battery charge and UPS load. Amber shows battery operation. Violet marks gaps during updates.
-- **Power events** lists the latest status changes, including when power returned. Numbers count events within the last 24 hours.
+- **Power events** lists the latest status changes, including when power returned. Event numbers count from the start of the available history window, up to 24 hours.
 
 **History** shows the **Outage timeline** and **Power history** together, even with one UPS. Each row shows one device over the same time range. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power events** by UPS or event type.
 
@@ -94,13 +96,13 @@ Change the time zone on **Overview**, or preview it in **Preferences** and selec
 
 ## Manage settings
 
-In **Devices**, select **Power hooks** to register programs for power events or edit `hooks.yaml`. For remote editing, use an encrypted tunnel. Run `.\wnc.exe --edit-hooks` on the monitor PC for a temporary code. See [power event commands](CONFIGURATION.md#power-event-commands) before enabling hooks. Service hooks run as SYSTEM.
+In **Devices**, select **Power Hooks** to register programs for power events or edit `hooks.yaml`. For remote editing, use an encrypted tunnel. Run `.\wnc.exe --edit-hooks` on the monitor PC for a temporary code. See [power event commands](CONFIGURATION.md#power-event-commands) before enabling hooks. Service hooks run as SYSTEM.
 
-In **Devices**, select **Saved configuration** next to **Add UPS** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
+In **Devices**, select **YAML Configuration** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
 
-The monitor validates each configuration save and backs up the previous file as `config.yaml.bak`. Saving connection settings, rules or app preferences through the forms removes YAML comments. Use **Edit YAML** to keep comments.
+The monitor validates each configuration save and backs up the previous file as `config.yaml.bak`. Saving connection settings, rules or app preferences through the forms writes indented YAML and removes comments. Use **Edit YAML** to keep comments.
 
-Changing the NUT connection, secondary registration, poll interval or shutdown rules resets shutdown timers. Changes to update, history, tray notification and power API preferences take effect immediately and preserve timers. Restart the monitor after editing files directly.
+Changing the main UPS connection, secondary registration, main poll interval or shutdown rules resets shutdown timers. Changes to update, history, tray notification and power API preferences take effect immediately and preserve timers. Restart the monitor after editing files directly.
 
 ## Read UPS power from another app
 
@@ -146,7 +148,7 @@ try {
 
 Missing, nonnumeric and out-of-range metrics return null independently. A duplicate recognized field invalidates the sample. The public endpoint omits shutdown rules, decisions and credentials.
 
-At startup or after a failed poll, the API returns HTTP 200 with `unknown` and null readings. The same applies to samples older than `poll_seconds + 8` seconds.
+At startup or after a failed poll, the API returns HTTP 200 with `unknown` and null readings. The same applies to samples older than the main UPS poll interval plus 8 seconds.
 
 Treat connection failures as unknown too. Check the UTC `sampled_at` for a shorter freshness limit.
 

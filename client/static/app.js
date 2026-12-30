@@ -205,7 +205,11 @@ function upsButton(nut, label, action) {
 
 function roleName(nut, additional) {
   if (!additional) return "Main UPS";
-  return nut.backup_priority ? "Backup " + nut.backup_priority : "Monitor only";
+  return nut.backup_priority ? "Backup " + nut.backup_priority : "Monitor Only";
+}
+function roleBadge(element, nut, index) {
+  element.className = "upsRole " + (!index ? "mainRole" : nut.backup_priority ? "backupRole" : "monitorRole");
+  element.textContent = roleName(nut, index);
 }
 function deviceRoles(devices) {
   return JSON.stringify(devices.map(n => [sourceName(n), n.backup_priority]));
@@ -216,8 +220,6 @@ function showMonitors(data) {
   $("addMonitor").disabled = extra.length >= 15;
   const list = $("monitorList");
   const sources = deviceRoles(extra);
-  const backups = extra.some(n => n.backup_priority);
-  setText("otherDevices", backups ? "Other UPS devices" : "Monitor only");
   if (list.sources !== sources) {
     list.sources = sources;
     list.replaceChildren();
@@ -227,9 +229,11 @@ function showMonitors(data) {
       const device = upsButton(nut, "Inspect", () => openView("device", source));
       device.className = "pointer upsLink";
       const address = document.createElement("span");
-      address.textContent = (backups ? roleName(nut, true) + " · " : "") + endpoint(nut);
+      const role = document.createElement("span");
+      roleBadge(role, nut, true);
+      address.textContent = endpoint(nut);
       address.className = "source";
-      device.append(nut.ups, address);
+      device.append(nut.ups, role, address);
       const history = upsButton(nut, "History for", () => openView("archive", source));
       history.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>History';
       const settings = upsButton(nut, "Edit", () => openView("device", source, {focusConnection:true}));
@@ -280,7 +284,6 @@ function show(data, requestedAt) {
   const state = data.state;
   for (const id of ["primaryName", "pcName"]) setText(id, data.ups);
   for (const id of ["source", "pcEndpoint"]) setText(id, endpoint(data));
-  setText("plotSource", data.additional?.length ? "· " + data.ups : "");
   showMonitors(data);
   $("activeBackup").hidden = !data.active_backup && !data.checking_backup;
   $("activeBackup").disabled = !data.active_backup;
@@ -406,6 +409,8 @@ async function refresh() {
   } catch {
     if (request !== statusRequest) return;
     session++;
+    plotRequest = plotPage = plotDevices = undefined;
+    $("plotSource").value = "";
     if (page === "archive") cancelArchive();
     clearDiagnostics();
     clearDeviceReading();
@@ -598,7 +603,69 @@ function units(key, value) {
   if (minuteRules.includes(key) && (value == null || value % 60 === 0)) return [60, "min"];
   return [1, "sec"];
 }
+let ruleDevices;
+
+function fillSources(config) {
+  const list = $("ruleDevices");
+  list.replaceChildren();
+  // Keep the rows in place when devices exchange roles.
+  ruleDevices = [config.nut, ...(config.additional ?? [])].map(original => ({...original, original}));
+  // Repeated selections on one row replace that row's previous choice.
+  // Switching rows commits the visible order as the next starting point.
+  let editing, previousRanks;
+  function resetRanks() {
+    for (const [device, rank] of previousRanks) device.backup_priority = rank;
+  }
+  const rows = ruleDevices.map((nut, index) => {
+    const row = document.createElement("label");
+    const name = document.createElement("b");
+    name.textContent = nut.ups;
+    const address = document.createElement("span");
+    address.className = "source";
+    address.textContent = endpoint(nut);
+    const choice = document.createElement("select");
+    choice.className = "pointer";
+    choice.setAttribute("aria-label", "Power source for " + sourceName(nut));
+    choice.onchange = async () => {
+      if (choice.value === "main") {
+        choice.value = nut.backup_priority ?? "";
+        // Apply only the final swap to the original list. Cycling through
+        // candidates must not reorder monitors or lose registration on undo.
+        const ordered = rows.map(row => row.nut);
+        if (!await promote(ordered, index, nut, ruleDevices[0])) return;
+        ruleDevices = ordered;
+        if (nut.original.secondary) nut.secondary = true;
+        if (editing === nut) {
+          resetRanks();
+          delete nut.backup_priority;
+        }
+        editing = undefined;
+      } else {
+        if (editing !== nut) {
+          editing = nut;
+          previousRanks = new Map(ruleDevices.map(device => [device, device.backup_priority]));
+        } else resetRanks();
+        setPriority(ruleDevices, nut, Number(choice.value) || undefined);
+      }
+      sync();
+      updateDirty("editor");
+    };
+    row.append(name, address, choice);
+    list.append(row);
+    return { nut, choice };
+  });
+  function sync() {
+    $("contact_loss_seconds").min = 2 * (ruleDevices[0].poll_seconds ?? config.poll_seconds);
+    for (const {nut, choice} of rows) {
+      choice.disabled = nut === ruleDevices[0];
+      priorityOptions(choice, ruleDevices, nut, true);
+    }
+  }
+  sync();
+}
+
 function fillRules(config) {
+  fillSources(config);
   const rules = config.shutdown;
   $("powerAction").value = rules.action ?? "shutdown";
   $("powerAction").onchange = () => {
@@ -623,7 +690,7 @@ function fillRules(config) {
         input.max = suffix.value === "min" ? 10080 : 604800;
       };
     } else suffix.textContent = unit;
-    input.min = key === "contact_loss_seconds" ? 2 * config.poll_seconds : 0;
+    if (key !== "contact_loss_seconds") input.min = 0;
     input.max = key === "battery_below" ? 100 : 604800 / scale;
     input.value = value == null ? "" : value / scale;
     if (key === "delay_seconds") continue;
@@ -666,11 +733,10 @@ function fillPage(doc, index = 0) {
   resetProbe();
   if (page === "device") {
     connections = [doc.config.nut, ...(doc.config.additional ?? [])].map(original => ({...original, original}));
-    $("poll_seconds").value = doc.config.poll_seconds;
     if (typeof index === "string") {
       const target = connections.findIndex(nut => sourceName(nut) === index);
       editTarget(Math.max(0, target));
-      if (target < 0 && index !== "add") $("notice").textContent = "UPS no longer configured.";
+      if (target < 0) $("notice").textContent = "UPS no longer configured.";
     } else editTarget(connections[index] ? index : 0);
     $("preview").replaceChildren();
     for (const [index, line] of doc.yaml.trimEnd().split("\n").entries()) {
@@ -684,7 +750,6 @@ function fillPage(doc, index = 0) {
       $("preview").append(row);
     }
     trackChanges("connection");
-    if (index === "add") $("addUps").onclick();
   } else if (page === "archive") {
     $("history_days").value = doc.config.history_days || "";
     $("retentionMessage").textContent = "Leave blank to keep all history.";
@@ -731,7 +796,7 @@ function setPage(next) {
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 }
 setPage("overview");
-async function openView(next, source, {end, range, focusConnection} = {}) {
+async function openView(next, source, {end, range, focusConnection, filterEvents} = {}) {
   if (saving || modal) return;
   const current = session,
     request = ++editorRequest;
@@ -740,38 +805,44 @@ async function openView(next, source, {end, range, focusConnection} = {}) {
     if (current !== session || request !== editorRequest || $("warningDialog").onclose) return;
     if (dirty && !await confirmAction("Discard unsaved changes?", "Discard")) return;
     if (current !== session || request !== editorRequest) return;
-    if (next === "editor" || next === "raw") {
-      if (next === "editor" || dirty) fillPage(doc, savedSelection());
+    if (next === "editor" || next === "raw" || next === "shared") {
+      if (next !== "raw" || dirty) fillPage(doc, savedSelection());
       modal = next;
       if (next === "editor") fillRules(doc.config);
+      else if (next === "shared") $("sharedPoll").value = doc.config.poll_seconds;
       else $("yaml").value = doc.yaml;
       trackChanges(next);
       $(modal + "Problem").textContent = "";
       $(modal).showModal();
     } else {
       if (next === "device") {
-        $("connectionPanel").open = true;
         $("deviceSearch").value = "";
         $("deviceSearch").oninput();
       }
       setPage(next);
-      fillPage(doc, next === "device" ? source : undefined);
-      if (next === "device" && focusConnection && source !== "add") $("host").focus();
-      if (next === "device" && !focusConnection) await refresh();
+      const adding = next === "device" && source === "add";
+      fillPage(doc, next === "device" && !adding ? source : undefined);
+      if (adding) $("addUps").onclick();
+      else if (next === "device" && focusConnection && (!source || savedSelection() === source)) openConnection();
+      else if (next === "device") await refresh();
       if (next === "diagnostics") await loadDiagnostics();
-      if (next === "archive") await loadArchive(end, source, range);
+      if (next === "archive") await loadArchive(end, source, range, filterEvents);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
   }
 }
 $("diagnosticsNav").onclick = () => openView("diagnostics");
-$("deviceNav").onclick = $("primaryDevice").onclick = $("pcSource").onclick = () => openView("device");
+$("deviceNav").onclick = () => openView("device");
+$("primaryDevice").onclick = $("pcSource").onclick = () => openView("device", sourceName(lastStatus));
 $("editPrimary").onclick = () => openView("device", sourceName(lastStatus), {focusConnection:true});
 $("addMonitor").onclick = () => openView("device", "add", {focusConnection:true});
 $("historyNav").onclick = () => openView("archive");
+$("plotSource").onchange = () => renderHistory(lastStatus);
 $("allEvents").onclick = async () => {
-  await openView("archive", sourceName(lastStatus), { end: lastStatus.generated_at_ms, range: minutes });
+  await openView("archive", $("plotSource").value, {
+    end: plotPage?.data?.generated_at_ms ?? lastStatus.generated_at_ms, range: minutes, filterEvents: true,
+  });
   if (page === "archive") {
     $("eventSection").focus();
     $("eventSection").scrollIntoView();
@@ -780,6 +851,7 @@ $("allEvents").onclick = async () => {
 $("home").onclick = () => openView("overview");
 $("preferences").onclick = () => openView("prefs");
 $("rules").onclick = () => openView("editor");
+$("openShared").onclick = () => openView("shared");
 $("editYaml").onclick = () => openView("raw");
 $("copy").onclick = async () => {
   try {
@@ -795,9 +867,6 @@ let connections, targetIndex;
 function savedSelection() {
   const original = page === "device" && connections?.[targetIndex]?.original;
   return original?.ups ? sourceName(original) : 0;
-}
-for (const field of document.querySelectorAll("#connectionForm input")) {
-  field.oninvalid = () => { $("connectionPanel").open = true; };
 }
 $("showConfig").onclick = () => {
   const preview = $("savedConfig");
@@ -841,19 +910,25 @@ for (const button of document.querySelectorAll(".info")) {
     else hideHelp();
   };
 }
-document.onkeydown = event => { if (event.key === "Escape") hideHelp(); };
-document.onscroll = positionHelp;
+document.onkeydown = event => {
+  if (event.key !== "Escape" || !helpButton || event.defaultPrevented) return;
+  if (help.matches(":popover-open")) event.preventDefault();
+  hideHelp();
+};
+document.onscroll = $("connection").onscroll = $("editor").onscroll = positionHelp;
 
 function editTarget(index) {
   resetProbe();
   targetIndex = index;
   $("addUps").disabled = connections.length >= 16;
-  $("removeUps").hidden = index === 0;
+  $("removeUps").hidden = index === 0 || !connections[index].original.ups;
   $("secondaryRow").hidden = index !== 0;
   $("makeMain").hidden = $("backupPriority").hidden = index === 0;
   $("powerRole").hidden = index === 0;
-  priorityOptions();
   const nut = connections[index];
+  $("poll_seconds").value = nut.poll_seconds ?? "";
+  $("poll_seconds").placeholder = edit.config.poll_seconds;
+  priorityOptions($("backupPriority"), connections, nut);
   for (const key of ["host", "port", "ups"]) $(key).value = nut[key];
   $("nutUsername").value = nut.username ?? "";
   $("nutPassword").value = "";
@@ -865,19 +940,25 @@ function editTarget(index) {
 
 // Offer occupied positions for reordering, plus the next available slot.
 // Keep sparse priorities from hand-edited YAML selectable.
-function priorityOptions() {
-  const priority = $("backupPriority");
-  const current = connections[targetIndex].backup_priority;
-  const ranks = new Set(connections.map(n => n.backup_priority).filter(Boolean));
+function priorityOptions(priority, devices, selected, includeMain = false) {
+  const current = selected.backup_priority;
+  const ranks = new Set(devices.map(n => n.backup_priority).filter(Boolean));
   let next = 1;
   while (ranks.has(next)) next++;
   if (next <= 15 && (!current || next < Math.max(...ranks))) ranks.add(next);
-  const original = connections[targetIndex].original;
+  const original = selected.original;
   if (original?.backup_priority) ranks.add(original.backup_priority);
   priority.replaceChildren();
-  priority.add(new Option("Monitor only", ""));
+  if (includeMain) {
+    priority.add(new Option("Main UPS", "main"));
+    if (selected === devices[0]) {
+      priority.value = "main";
+      return;
+    }
+  }
+  priority.add(new Option("Monitor Only", ""));
   for (const rank of [...ranks].sort((a, b) => a - b)) {
-    const other = connections.find(n => n.backup_priority === rank);
+    const other = devices.find(n => n.backup_priority === rank);
     const label = other && rank !== current ? " · " + other.ups : "";
     priority.add(new Option("Backup " + rank + label, String(rank)));
   }
@@ -940,37 +1021,41 @@ function readTarget() {
     username,
     credential: username ? draft.credential : undefined,
     pendingPassword,
+    poll_seconds: $("poll_seconds").value === "" ? undefined : $("poll_seconds").valueAsNumber,
     backup_priority: draft.backup_priority,
     secondary: targetIndex === 0 && $("secondary").checked,
   };
 }
 
+async function promote(devices, index, main, previous = devices[0]) {
+  const registration = previous.secondary ? " NUT secondary registration will turn off." : "";
+  if (!await confirmAction("Make " + sourceName(main) + " the main UPS?\n\n" +
+      sourceName(previous) + " will become monitor-only." + registration, "Assign as Main UPS")) return false;
+  delete main.backup_priority;
+  previous.secondary = false;
+  devices[index] = devices[0];
+  devices[0] = main;
+  return true;
+}
+
 $("makeMain").onclick = async () => {
   if (!targetIndex || saving || !$("connectionForm").reportValidity()) return;
-  const main = readTarget();
-  const registration = connections[0].secondary ? " NUT secondary registration will turn off." : "";
-  if (!await confirmAction("Make " + sourceName(main) + " the main UPS?\n\n" +
-      sourceName(connections[0]) + " will become monitor-only." + registration, "Make main UPS")) return;
-  delete main.backup_priority;
-  connections[0].secondary = false;
-  connections[targetIndex] = connections[0];
-  connections[0] = main;
+  if (!await promote(connections, targetIndex, readTarget())) return;
+  restorePriorities();
   editTarget(0);
   updateDirty("connection");
   $("host").focus();
 };
-$("backupPriority").onchange = () => {
-  if (!targetIndex || saving) return;
-  const selected = connections[targetIndex];
-  const rank = Number($("backupPriority").value) || undefined;
-  const other = rank && connections.find(n => n.backup_priority === rank);
+
+function setPriority(devices, selected, rank) {
+  const other = rank && devices.find(n => n.backup_priority === rank);
   if (other && other !== selected) {
     if (selected.backup_priority) {
       other.backup_priority = selected.backup_priority;
     } else {
       // Insert a new backup without changing the order of existing feeds.
       // Shift toward the previous free slot if the last ranks are full.
-      const slots = new Map(connections.map(n => [n.backup_priority, n]));
+      const slots = new Map(devices.map(n => [n.backup_priority, n]));
       let free = rank;
       while (slots.has(free)) free++;
       if (free > 15) {
@@ -982,35 +1067,57 @@ $("backupPriority").onchange = () => {
     }
   }
   selected.backup_priority = rank;
-  priorityOptions();
+}
+
+// Connection edits only one UPS. Replay the final choice against saved
+// ranks, so browsing options cannot reorder the other devices.
+function restorePriorities() {
+  for (const nut of connections) nut.backup_priority = nut.original.backup_priority;
+  delete connections[0].backup_priority;
+}
+
+$("backupPriority").onchange = () => {
+  if (!targetIndex || saving) return;
+  restorePriorities();
+  setPriority(connections, connections[targetIndex], Number($("backupPriority").value) || undefined);
   showDevice(lastStatus);
   updateDirty("connection");
 };
 
+let previousSelection;
+function openConnection(adding = false) {
+  editorRequest++;
+  previousSelection = savedSelection();
+  modal = "connection";
+  $("connectionTitle").textContent = adding ? "Add UPS" : "Connection · " + connections[targetIndex].ups;
+  $("connectionsave").textContent = adding ? "Add UPS" : "Save changes";
+  $("connectionProblem").textContent = "";
+  if (adding) {
+    const {host, port} = connections[targetIndex];
+    const original = {host, port, ups: "", authenticate: false, secondary: false};
+    connections.push({...original, original});
+    editTarget(connections.length - 1);
+    updateDirty("connection");
+  }
+  $("connection").showModal();
+  $(adding ? "ups" : "host").focus();
+}
+$("deviceConnection").onclick = () => openConnection();
 $("addUps").onclick = () => {
   if (saving) return;
   if (connections.length >= 16) {
     $("notice").textContent = "You can monitor up to 16 UPS devices.";
     return;
   }
-  if (!$("connectionForm").reportValidity()) return;
-  connections[targetIndex] = readTarget();
-  const {host, port} = connections[targetIndex];
-  const original = { host, port, ups: "", authenticate: false, secondary: false };
-  connections.push({...original, original});
-  $("deviceSearch").value = "";
-  $("connectionPanel").open = true;
-  editTarget(connections.length - 1);
-  updateDirty("connection");
-  $("ups").focus();
+  openConnection(true);
 };
-$("removeUps").onclick = () => {
-  if (!targetIndex) return;
-  connections.splice(targetIndex, 1);
-  editTarget(0);
-  updateDirty("connection");
-  ($("connectionsave").disabled ? $("addUps") : $("connectionsave")).focus();
-  if (!$("deviceHistory").disabled && !lastStatus.variables) return refresh();
+$("removeUps").onclick = async () => {
+  if (!targetIndex || saving) return;
+  const {revision, config} = structuredClone(edit);
+  const [removed] = config.additional.splice(targetIndex - 1, 1);
+  const warning = dirty ? " Unsaved changes will be discarded." : "";
+  if (await confirmAction("Remove " + sourceName(removed) + "? Its history will be kept." + warning, "Remove UPS"))
+    await save("connection", {revision, config}, 0);
 };
 
 // Probe only the visible draft. An incomplete or duplicate name in another
@@ -1019,6 +1126,10 @@ function probeDraft() {
   const { revision, config } = structuredClone(edit);
   updateAuthentication();
   config.nut = readTarget();
+  // A probe temporarily treats this device as main. Its poll interval
+  // need not satisfy shutdown rules for a different UPS.
+  delete config.nut.poll_seconds;
+  config.poll_seconds = edit.config.nut.poll_seconds ?? config.poll_seconds;
   delete config.nut.backup_priority;
   config.additional = [];
   return connectionRequest(revision, config, targetIndex !== 0);
@@ -1117,6 +1228,7 @@ function draft(kind) {
   const { revision, config } = structuredClone(edit);
   if (kind === "raw") return { revision, yaml: $("yaml").value };
   if (kind === "editor") {
+    [config.nut, ...config.additional] = ruleDevices.map(({original, ...nut}) => nut);
     if ("action" in config.shutdown) config.shutdown.action = $("powerAction").value;
     if ("reason" in config.shutdown) config.shutdown.reason = $("reason").value || null;
     for (const key of ["dry_run", "force"]) config.shutdown[key] = $(key).checked;
@@ -1124,6 +1236,8 @@ function draft(kind) {
       const scale = $(key + "Unit").value === "min" ? 60 : 1;
       config.shutdown[key] = $(key).disabled ? null : $(key).valueAsNumber * scale;
     }
+  } else if (kind === "shared") {
+    config.poll_seconds = $("sharedPoll").valueAsNumber;
   } else if (kind === "retention") {
     config.history_days = $("history_days").valueAsNumber || 0;
   } else if (kind === "prefs") {
@@ -1138,7 +1252,6 @@ function draft(kind) {
     const devices = connections.with(targetIndex, readTarget());
     config.nut = devices[0];
     config.additional = devices.slice(1);
-    config.poll_seconds = $("poll_seconds").valueAsNumber;
     return connectionRequest(revision, config);
   }
   return { revision, config };
@@ -1147,7 +1260,7 @@ function draft(kind) {
 // connection probes and display units have no effect on saved settings.
 function deviceValues(nut) {
   return [nut.host, nut.port, nut.ups, !!nut.authenticate, nut.username, nut.credential,
-    nut.pendingPassword, nut.backup_priority, !!nut.secondary];
+    nut.pendingPassword, nut.poll_seconds, nut.backup_priority, !!nut.secondary];
 }
 function untouchedAddition(nut) {
   // Only the last additional row can be dismissed without validation.
@@ -1161,14 +1274,16 @@ function formValues(kind) {
     const devices = connections.with(targetIndex, readTarget());
     // Opening Add UPS alone does not change the saved configuration.
     if (untouchedAddition(devices[targetIndex])) devices.pop();
-    return JSON.stringify([$("poll_seconds").valueAsNumber, ...devices.map(deviceValues)]);
+    return JSON.stringify(devices.map(deviceValues));
   }
+  if (kind === "shared") return $("sharedPoll").valueAsNumber;
   if (kind === "raw") return $("yaml").value;
   if (kind === "prefs") return JSON.stringify([draft(kind).config, $("prefZone").value]);
   if (kind === "retention") return $("history_days").valueAsNumber || 0;
   // An enabled but empty numeric field serializes to null like a disabled
   // rule. Keep the switch state so Save can show the required-field error.
-  return JSON.stringify([draft(kind).config.shutdown, criteria.map(key => $(key).disabled)]);
+  return JSON.stringify([draft(kind).config.shutdown, ruleDevices.map(deviceValues),
+    criteria.map(key => $(key).disabled)]);
 }
 
 function trackChanges(kind) {
@@ -1179,22 +1294,23 @@ function trackChanges(kind) {
 function updateDirty(kind) {
   const changed = formValues(kind) !== $(kind + "Form").initial;
   $(kind + "save").disabled = saving || !changed;
-  if (kind !== "editor" && kind !== "raw") dirty = changed;
+  if (kind === "connection" || kind === "prefs" || kind === "retention") dirty = changed;
   return changed;
 }
 
 function dismiss() {
   if (saving) return;
+  hideHelp();
   $(modal).close();
   modal = undefined;
 }
-for (const kind of ["connection", "prefs", "editor", "raw"]) {
+for (const kind of ["connection", "prefs", "editor", "raw", "shared"]) {
   $(kind + "Form").onsubmit = (event) => {
     event.preventDefault();
     if (!saving && updateDirty(kind)) return save(kind);
   };
   $(kind + "Form").onchange = () => updateDirty(kind);
-  if (kind === "connection" || kind === "prefs") {
+  if (kind === "connection") {
     $(kind + "Form").oninput = (event) => {
       if (event?.target === $("devices")) return;
       if (event?.target === $("host") || event?.target === $("port")) {
@@ -1206,24 +1322,29 @@ for (const kind of ["connection", "prefs", "editor", "raw"]) {
         delete connections[targetIndex].pendingPassword;
       }
       if ([$("ups"), $("nutPassword"), $("nutUsername")].includes(event?.target)) updateAuthentication();
-      if (kind === "connection" && lastStatus) showDevice(lastStatus);
+      if (lastStatus) showDevice(lastStatus);
       updateDirty(kind);
       resetProbe();
     };
-    $(kind + "cancel").onclick = () => {
-      if (!saving) fillPage(edit, savedSelection());
-    };
   } else {
     $(kind + "Form").oninput = () => updateDirty(kind);
-    $(kind + "cancel").onclick = $(kind + "Close").onclick = dismiss;
+  }
+  const cancel = () => {
+    if (saving) return;
+    if (kind !== "prefs") dismiss();
+    if (kind === "connection") fillPage(edit, previousSelection);
+    if (kind === "prefs") fillPage(edit, savedSelection());
+  };
+  $(kind + "cancel").onclick = cancel;
+  if (kind !== "prefs") {
+    $(kind + "Close").onclick = cancel;
     $(kind).oncancel = (event) => {
       event.preventDefault();
-      dismiss();
+      cancel();
     };
   }
 }
-async function save(kind) {
-  const body = draft(kind);
+async function save(kind, body = draft(kind), selection = kind === "connection" ? targetIndex : savedSelection()) {
   const problem = $(modal ? modal + "Problem" : "notice");
   problem.textContent = "";
   editorRequest++;
@@ -1252,7 +1373,8 @@ async function save(kind) {
     zone.onchange();
   }
   if (modal) dismiss();
-  fillPage(saved ?? edit, kind === "connection" ? targetIndex : savedSelection());
+  if (kind === "connection") $("deviceSearch").value = "";
+  fillPage(saved ?? edit, selection);
   $("notice").textContent = "Changes saved";
   // A status request can disconnect while the save is committing.
   // Retire the saved draft even if the next sign-in is still pending.
@@ -1309,7 +1431,8 @@ $("deviceSearch").oninput = () => {
 
 function showDirectory(drafts, readings) {
   const picker = $("devicePicker");
-  $("directory").hidden = drafts.length < 2;
+  $("deviceSearch").hidden = drafts.length < 2;
+  if ($("deviceSearch").hidden) $("deviceSearch").value = "";
   if (picker.children.length !== drafts.length) {
     picker.replaceChildren();
     drafts.forEach((nut, i) => {
@@ -1317,7 +1440,6 @@ function showDirectory(drafts, readings) {
         if (saving || i === targetIndex) return;
         const current = readTarget();
         if (untouchedAddition(current)) {
-          if (!$("poll_seconds").reportValidity()) return;
           connections.pop();
         } else {
           if (!$("connectionForm").reportValidity()) return;
@@ -1349,7 +1471,7 @@ function showDirectory(drafts, readings) {
     button.setAttribute("aria-label", roleName(nut, i) + " " + button.title);
     const [title, address, status, charge] = button.children;
     title.children[0].textContent = nut.ups || "New UPS";
-    title.children[1].textContent = roleName(nut, i);
+    roleBadge(title.children[1], nut, i);
     address.textContent = endpoint(nut);
     const live = readings[i];
     if (live) showPower(status.children[0], live);
@@ -1388,13 +1510,6 @@ async function refreshDevices(request) {
 function showDevice(primary) {
   const drafts = connections.with(targetIndex, readTarget());
   const live = [primary, ...(primary.additional ?? [])];
-  // Removing and re-adding a UPS can restore the exact saved list. Rebind
-  // all rows together so a duplicate name alone never borrows a reading.
-  const saved = [edit.config.nut, ...(edit.config.additional ?? [])];
-  if (drafts.length === saved.length && drafts.some((nut, i) => nut.original !== saved[i]) &&
-      JSON.stringify(drafts.map(deviceValues)) === JSON.stringify(saved.map(deviceValues))) {
-    drafts.forEach((nut, i) => { connections[i].original = nut.original = saved[i]; });
-  }
   // Never pair a draft with a reading from another endpoint or login.
   const readings = drafts.map((nut, i) => {
     const original = nut.original;
@@ -1408,14 +1523,14 @@ function showDevice(primary) {
   const selected = targetIndex !== 0;
   const source = sourceName(nut);
   const data = readings[targetIndex];
-  // Keep fetching the saved UPS while its draft address is incomplete.
-  selectedDevice = selected ? savedSelection() : "";
+  // Keep polling the device behind the dialog, even while adding a new
+  // UPS or promoting an unsaved draft. Cancel can then restore its details.
+  if (modal !== "connection") selectedDevice = selected ? savedSelection() : "";
   $("deviceHistory").disabled = !data;
   setText("deviceName", nut.ups || "New UPS");
-  setText("deviceRole", roleName(nut, selected));
+  roleBadge($("deviceRole"), nut, selected);
   setText("deviceSource", endpoint(nut));
   setText("connectionStats", data?.state.sampled_at && !data.nut_error ? summary(data.state) : "");
-  // Keep the form in place when an edit detaches it from live readings.
   const [battery, duration, percent] = metrics(data?.state ?? {});
   facts("deviceMetrics", [["Battery charge", battery], ["Runtime", duration], ["UPS load", percent]]);
   for (const id of ["devicePower", "infoPanel", "electricalPanel", "variablePanel"]) $(id).hidden = !data;

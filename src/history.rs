@@ -35,6 +35,7 @@ pub struct History {
     latest: Option<Point>,
     archive: Option<Archive>,
     monitor_only: bool,
+    previous_interval: u64,
     sequence: u64,
     run: Run,
 }
@@ -110,9 +111,13 @@ impl History {
     }
     pub fn record(&mut self, at: i64, sample: &Sample, poll_seconds: u64) {
         self.sequence = self.sequence.wrapping_add(1);
+        // A quicker schedule can take effect partway through the old wait.
+        // Only the first sample after the change spans both intervals.
+        let interval = poll_seconds.max(self.previous_interval);
+        self.previous_interval = poll_seconds;
         let previous = self.latest.as_ref().or(self.points.back());
         let gap = previous.map_or(self.archive.is_some(), |p| {
-            at - p.at > (poll_seconds as i64 + 8) * 1000
+            at - p.at > (interval as i64 + 8) * 1000
         });
         let point = Point {
             at,
@@ -229,6 +234,17 @@ impl History {
             keep: from.map(|from| (recovered.map_or(start, |p| start.min(p.at)), from)),
         }
     }
+}
+
+#[test]
+fn a_shorter_interval_allows_the_previous_wait_once() {
+    let mut history = History::default();
+    let sample = Sample::default();
+    history.record(0, &sample, 60);
+    history.record(40_000, &sample, 3);
+    assert!(!history.snapshot().last().unwrap().gap);
+    history.record(80_000, &sample, 3);
+    assert!(history.snapshot().last().unwrap().gap);
 }
 
 #[test]

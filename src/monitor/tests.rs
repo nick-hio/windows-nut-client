@@ -3908,3 +3908,29 @@ async fn replacing_an_online_feed_does_not_announce_an_unconfirmed_emergency() {
         }
     }
 }
+
+#[test]
+fn protected_feeds_share_the_fastest_interval_and_ignore_independent_monitors() {
+    let mut config = example();
+    config.nut.poll_seconds = Some(12);
+    let mut live = Live::default();
+    let observer = |rank, interval| Observer {
+        nut: Nut {
+            backup_priority: rank,
+            ..config.nut.clone()
+        },
+        interval,
+        live: Arc::default(),
+        task: None,
+    };
+    live.set_backups(&[
+        observer(None, 1),
+        observer(Some(1), 20),
+        observer(Some(2), 3),
+    ]);
+    assert_eq!(live.poll_interval(&config), 3);
+    live.set_backups(&[observer(Some(1), 20)]);
+    assert_eq!(live.poll_interval(&config), 12);
+    live.set_backups(&[]);
+    assert_eq!(live.poll_interval(&config), 12);
+}

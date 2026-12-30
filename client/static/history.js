@@ -1,6 +1,6 @@
 // A gap ends the observed interval. Only a confirmed return to mains
 // counts as restoration, never loss of contact or an ambiguous status.
-function historyWindow(history, start, end, currentPower) {
+function historyWindow(history, start, end, currentPower, sampledAt) {
   const points = [],
     events = [],
     intervals = [];
@@ -19,16 +19,21 @@ function historyWindow(history, start, end, currentPower) {
       events.push({ ...point, restored });
     }
     if (onBattery && !outage) {
-      outage = { start: point.at };
+      // A gap, lost contact or the first available sample can hide the start.
+      outage = { start: point.at, partial: !previous || previous.power === "unknown" || !!point.gap };
       intervals.push(outage);
     }
     if (outage) {
+      if (restored) outage.restored = true;
       if (onBattery || restored) outage.end = point.at;
       if (!onBattery) outage = undefined;
     }
     previous = point;
   }
-  if (outage && ["on_battery", "low_battery"].includes(currentPower)) {
+  // A pre-window sample or a lagging archive cannot establish continuity
+  // with the live reading. WNC reports its sample timestamp to the second.
+  if (outage && outage.end >= start && (!sampledAt || outage.end >= Date.parse(sampledAt)) &&
+      ["on_battery", "low_battery"].includes(currentPower)) {
     outage.end = end;
     outage.active = true;
   }
@@ -104,16 +109,112 @@ function draw(id, html) {
   if (drawn[id] !== html) $(id).innerHTML = drawn[id] = html;
 }
 
-let minutes = 60;
-function renderHistory(data) {
-  if (document.hidden) return; // Drawn when the page is visible again.
+let minutes = 60, plotDevices, plotMain, plotPage, plotRequest;
+async function renderHistory(data) {
+  if (document.hidden) return;
+  const devices = [data, ...(data.additional ?? [])];
+  const select = $("plotSource");
+  const key = deviceRoles(devices);
+  if (key !== plotDevices) {
+    plotDevices = key;
+    const selected = select.value === plotMain ? "" : select.value;
+    plotMain = sourceName(data);
+    select.replaceChildren();
+    for (const device of devices) {
+      const duplicate = devices.some(d => d !== device && d.ups === device.ups);
+      select.add(new Option(duplicate ? sourceName(device) : device.ups, sourceName(device)));
+    }
+    select.value = devices.some(d => sourceName(d) === selected) ? selected : plotMain;
+    $("plotPicker").hidden = devices.length < 2;
+  }
+  for (const m of [15, 60, 360, 720, 1440]) $("range" + m).setAttribute("aria-pressed", m === minutes);
+  const source = select.value;
+  if (source === plotMain) {
+    plotRequest = plotPage = undefined;
+    $("plotStale").hidden = true;
+    $("allEvents").disabled = false;
+    drawHistory(data);
+    return;
+  }
+
+  // Keep just the selected archive window. It can contain a full day of
+  // one-second samples, so avoid fetching and drawing it on each status poll.
+  const device = devices.find(d => sourceName(d) === source);
+  const matches = item => item?.source === source && item.range === minutes && item.session === session;
+  const layout = [$("plot").clientWidth, zone.value, localZone].join("|");
+  const cached = matches(plotPage) ? plotPage : undefined;
+  const powerChanged = cached?.data?.state.power && cached.data.state.power !== device.state.power;
+  if (powerChanged) {
+    // Stop claiming an outage is active as soon as the live state changes.
+    cached.data = { ...cached.data, state:{} };
+    setText("plotStale", "Updating history…");
+    $("plotStale").hidden = false;
+  }
+  if (cached?.data && (powerChanged || cached.layout !== layout)) {
+    drawHistory(cached.data);
+    cached.layout = layout;
+  }
+  if (matches(plotRequest)) {
+    // Track transitions while the query runs, without requiring the archive
+    // to contain later samples of the same uninterrupted power state.
+    if (plotRequest.state.power !== device.state.power) plotRequest.state = device.state;
+    return;
+  }
+  if (cached && performance.now() < cached.refreshAt &&
+      (cached.failed || cached.data.state.power === device.state.power)) return;
+  if (!cached) {
+    plotPage = undefined;
+    $("plotStale").hidden = true;
+    $("allEvents").disabled = true;
+    draw("intervals", "");
+    draw("events", "");
+    setText("dates", "");
+    draw("plot", '<p class="empty">Loading history…</p>');
+  }
+  const request = plotRequest = { source, range:minutes, session, state:device.state };
+  const active = () => plotRequest === request && request.session === session && page === "overview";
+  try {
+    const response = await api("history?source=" + encodeURIComponent(source) + "&minutes=" + minutes);
+    if (!active()) return;
+    const { state } = request;
+    const snapshot = { history:response.history, start:response.start, generated_at_ms:response.end, state };
+    drawHistory(snapshot);
+    // The archive writer can trail a power change. Retry on the next poll
+    // once, then resume normal refreshes even if storage is still behind.
+    const last = response.history.at(-1);
+    const behind = state.sampled_at ? !last || last.at < Date.parse(state.sampled_at)
+      : last?.power !== state.power; // Failed reads have no sample time.
+    const retry = behind && cached?.data?.state.power !== state.power;
+    plotPage = { ...request, data:snapshot, layout, refreshAt:retry ? 0 : performance.now() + 30000 };
+    if (behind) setText("plotStale", state.sampled_at
+      ? "History is behind the latest UPS reading." : "No current UPS reading.");
+    $("plotStale").hidden = !behind;
+    $("allEvents").disabled = false;
+  } catch {
+    if (!active()) return;
+    plotPage = { ...request, ...cached, failed:true, refreshAt:performance.now() + 30000 };
+    if (cached?.data) {
+      setText("plotStale", "History refresh failed. Showing the last available readings.");
+      $("plotStale").hidden = false;
+      // A stale snapshot cannot confirm that an outage is still active.
+      plotPage.data = { ...cached.data, state:{} };
+      drawHistory(plotPage.data);
+    } else draw("plot", '<p class="empty">History unavailable</p>');
+  } finally {
+    if (plotRequest === request) plotRequest = undefined;
+  }
+}
+
+function drawHistory(data) {
   const end = data.generated_at_ms,
     start = end - minutes * 60000;
-  const daily = historyWindow(data.history, end - 86400000, end, data.state.power);
+  // Only archived devices need a timestamp check. The main UPS can report
+  // a live reading before its history is committed while backups reply.
+  const sampledAt = data.start == null ? undefined : data.state.sampled_at;
+  const daily = historyWindow(data.history, data.start ?? end - 86400000, end, data.state.power, sampledAt);
   const points = daily.points.filter((p) => p.at >= start);
   const events = daily.events.filter((e) => e.at >= start);
   const intervals = daily.intervals.filter((i) => i.end >= start);
-  for (const m of [15, 60, 360, 720, 1440]) $("range" + m).setAttribute("aria-pressed", m === minutes);
   const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
   const day = formatter({ dateStyle: "medium" }).format;
   const multipleDays = events.length && day(events[0].at) !== day(events.at(-1).at);
@@ -125,8 +226,12 @@ function renderHistory(data) {
   draw("intervals", intervals
     .slice(-3)
     .map((i) => {
-      const seconds = Math.round((i.end - i.start) / 1000);
+      const seconds = Math.floor((i.end - i.start) / 1000);
       const duration = seconds >= 60 ? Math.floor(seconds / 60) + " min" : seconds + " sec";
+      if (i.partial) {
+        const when = i.active ? "now" : (i.restored ? "until " : "at ") + time(i.end);
+        return `<span class="event">${icon("battery-medium")} On battery ${when}${seconds ? " · at least " + duration : ""}</span>`;
+      }
       return `<span class="event">${icon("battery-medium")} On battery ${time(i.start)}${i.active ? " – now" : seconds ? " – " + time(i.end) : ""}${seconds ? " · " + duration : ""}</span>`;
     })
     .join(""));
@@ -140,10 +245,12 @@ function eventRows(events, count, multipleDays, names = []) {
   const clock = formatter(clockOptions).format;
   const icon = (name) => `<svg aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`;
   return events.map((e, index) => {
+        const battery = e.battery == null ? "" : icon(e.battery >= 75 ? "battery-full" :
+          e.battery >= 35 ? "battery-medium" : e.battery > 0 ? "battery-low" : "battery-empty");
         const name = e.restored ? "Power restored" : labels[e.power];
         return `<div class="entry"><span class="square ${e.power === "online" ? "" : "alert"}">${icon(e.power === "online" ? "plug-zap" : "battery-medium")}</span>
       <div><span class="ordinal">${escaped[e.device] ?? "#" + (count-index)}</span><b>${name}</b><time>${multipleDays ? day(e.at) + " · " : ""}${clock(e.at)}</time></div>
-      <span class="change">${icon("battery-full")}${e.battery == null ? "—" : e.battery + "%"}</span></div>`;
+      <span class="change">${battery}${e.battery == null ? "—" : e.battery + "%"}</span></div>`;
       })
       .join("") || '<p class="empty">No power events in this range</p>';
 }
@@ -265,9 +372,9 @@ function renderTimeline(pages, names, end, select, current) {
   refreshTimelineStatus(lastStatus);
 }
 
-function archiveEvents(events, names, sources) {
+function archiveEvents(events, names, sources, initialSource) {
   const device = $("eventDevice"), type = $("eventType");
-  const selected = device.value, label = type.value;
+  const selected = initialSource ?? device.value, label = type.value;
   device.hidden = names.length < 2;
   device.replaceChildren();
   device.add(new Option("All devices", ""));
@@ -390,7 +497,7 @@ function cancelArchive() {
   finishArchive();
 }
 
-async function loadArchive(end, source, range = 60) {
+async function loadArchive(end, source, range = 60, filterEvents = false) {
   const current = session, request = ++archiveRequest;
   pendingArchive = {end, source, range};
   updateNavigation?.(pendingArchive);
@@ -449,7 +556,7 @@ async function loadArchive(end, source, range = 60) {
       const window = p === data ? selected : historyWindow(p.history, p.start, p.end);
       return window.events.map(e => ({ ...e, device }));
     });
-    archiveEvents(events.sort((a, b) => b.at - a.at), names, sources);
+    archiveEvents(events.sort((a, b) => b.at - a.at), names, sources, filterEvents ? data.source : undefined);
     const { points, intervals } = selected;
     const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
     redrawArchive = () => {

@@ -129,7 +129,7 @@ fn report(config: &Config, live: &Live) -> Value {
         "power":sample.power, "battery_percent":sample.battery_percent,
         "runtime_seconds":sample.runtime_seconds, "load_percent":sample.load_percent,
         "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,
-        "poll_seconds":config.poll_seconds, "secondary":config.nut.secondary,
+        "poll_seconds":live.poll_interval(config), "secondary":config.nut.secondary,
         "registered":live.registration==crate::secondary::REGISTERED,
         "dry_run":config.shutdown.dry_run, "ordinary_action":config.shutdown.action,
         "decision":live.decision(config), "read_error":sample.power == nut::Power::Unknown && live.read_error(config).is_some(),

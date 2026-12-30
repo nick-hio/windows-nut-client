@@ -39,7 +39,7 @@ Commands without a prefix affect `office`, the initial main UPS. Prefix a comman
 | `outage` | Run the automatic discharge and recharge sequence |
 | `status` | Print the latest WNC status and recorded requests as one JSON line |
 
-To test backup power, set `network` to **Backup 1** in **Devices** and save. Send `low`. The **Protection** panel should show the online backup and stay idle. Send `network battery` to let the original low battery trigger a dry run. Send `office online` and `network online` to restore both feeds.
+To test backup power, set `network` to **Backup 1** in **Devices** and save. Send `low`. The sidebar should show the online backup and stay idle. Send `network battery` to let the original low battery trigger a dry run. Send `office online` and `network online` to restore both feeds.
 
 Fixed readings accept optional integer charge, runtime and load values in that order. Each command starts from its preset. Use `--state countdown` to start in a specific state.
 
@@ -74,4 +74,4 @@ python dev/simulate.py --screenshots target/screenshots
 python dev/simulate.py --state countdown --screenshots target/countdown
 ```
 
-This opens the dashboard in a clean browser, selects the rack UPS and tests its connection. It writes or replaces `overview.png`, `rules.png`, `devices.png`, `history.png` and `connection.png` in the selected folder, then exits. Review them before copying them into `docs`. Times use UTC. Timestamps and ports vary between runs.
+This opens the dashboard in a clean browser. In the default online state it assigns `network` as **Backup 1** in **Edit rules**. It tests the rack connection and opens **Add UPS** without saving. It writes or replaces `overview.png`, `rack-history.png`, `shared-settings.png`, `yaml.png`, `rules.png`, `devices.png`, `history.png`, `connection.png` and `add-ups.png` in the selected folder, then exits. Review them before copying them into `docs`. Times use UTC. Timestamps and ports vary between runs.

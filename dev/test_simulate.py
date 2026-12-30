@@ -325,6 +325,9 @@ class SimulationTest(unittest.TestCase):
             wait_for("on_battery", "idle", "rack")
             nut.change(["disconnected"])
             wait_for("unknown", "idle", "rack")
+            # Pinning inherited intervals must preserve the confirmed outage.
+            doc["config"]["nut"]["poll_seconds"] = doc["config"]["poll_seconds"]
+            doc["config"]["additional"][0]["poll_seconds"] = doc["config"]["poll_seconds"]
             doc["config"]["additional"].reverse()
             doc = api(port, "config", token, dict(revision=doc["revision"], config=doc["config"]))
             wait_for("unknown", "idle", "rack")

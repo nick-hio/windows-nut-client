@@ -549,6 +549,7 @@ pub struct Live {
     pub hooks: Hooks,
     pub on_backup: bool,
     backups: Arc<[Backup]>,
+    backup_interval: Option<u64>,
     feeds_changed: bool,
     checking_feeds: Option<Arc<tokio::sync::Notify>>,
     pending_sample: Option<PendingSample>,
@@ -572,7 +573,7 @@ pub struct Live {
 }
 
 fn fresh(at: SystemTime, observed: Instant, config: &Config) -> bool {
-    within_limit(at, observed, config.poll_seconds + 8)
+    within_limit(at, observed, config.main_interval() + 8)
 }
 
 fn within_limit(at: SystemTime, observed: Instant, seconds: u64) -> bool {
@@ -616,6 +617,11 @@ impl Live {
     }
 
     pub fn set_backups(&mut self, observers: &[Observer]) {
+        self.backup_interval = observers
+            .iter()
+            .filter(|o| o.nut.backup_priority.is_some())
+            .map(|o| o.interval)
+            .min();
         self.backups = observers
             .iter()
             .filter(|o| o.nut.backup_priority.is_some())
@@ -626,6 +632,16 @@ impl Live {
         self.feeds_changed = true;
         self.checking_feeds.get_or_insert_default();
         self.wake.notify_one();
+    }
+
+    // A shutdown decision needs a fresh reading from every feed. Poll them
+    // together at the shortest interval. The main timeout must remain safe
+    // even if all backups are removed during an outage.
+    pub(crate) fn poll_interval(&self, config: &Config) -> u64 {
+        self.backup_interval
+            .map_or(config.main_interval(), |seconds| {
+                seconds.min(config.main_interval())
+            })
     }
 
     pub fn checking_feeds(&self) -> bool {
@@ -646,7 +662,7 @@ impl Live {
         } else {
             0
         };
-        within_limit(r.acquired, r.observed, config.poll_seconds + 8 + extra)
+        within_limit(r.acquired, r.observed, config.main_interval() + 8 + extra)
     }
 
     fn still_qualifies(&self, config: &Config, level: Urgency) -> bool {
@@ -669,7 +685,15 @@ impl Live {
     }
 
     pub fn current(&self, config: &Config) -> Sample {
-        if self.fresh(config) {
+        self.current_at(config.main_interval())
+    }
+
+    pub fn current_at(&self, seconds: u64) -> Sample {
+        if self
+            .checked
+            .zip(self.observed)
+            .is_some_and(|(wall, at)| within_limit(wall, at, seconds + 8))
+        {
             self.sample.clone()
         } else {
             Sample::default()
@@ -989,14 +1013,14 @@ pub(crate) async fn after_feeds<T>(
 async fn protected_read(config: &Config, secrets: &Arc<Secrets>, live: &Mutex<Live>) -> Poll {
     let started = SystemTime::now();
     let start = Instant::now();
-    let backups = {
+    let (backups, interval) = {
         let mut state = live.lock().unwrap();
         state.feed_poll_started = (!state.backups.is_empty()).then_some(start);
         state.feeds_changed = false;
         if !state.backups.is_empty() {
             state.checking_feeds.get_or_insert_default();
         }
-        state.backups.clone()
+        (state.backups.clone(), state.poll_interval(config))
     };
     if backups.is_empty() {
         return read(&config.nut, secrets).await.into();
@@ -1009,7 +1033,7 @@ async fn protected_read(config: &Config, secrets: &Arc<Secrets>, live: &Mutex<Li
             secrets.clone(),
             // History can span the previous poll's slowest feed and
             // this device's own timeout. Freshness limits stay unchanged.
-            config.poll_seconds + READ_TIMEOUT.as_secs(),
+            interval + READ_TIMEOUT.as_secs(),
         );
         checks.spawn(async move {
             observe_device(&nut, &secrets, &state, interval)
@@ -1146,7 +1170,7 @@ async fn drive<R, D>(
             }
         };
         let poll_result = reading.into();
-        wait = Duration::from_secs(config.poll_seconds);
+        wait = Duration::from_secs(live.lock().unwrap().poll_interval(config));
         if poll_result
             .reading
             .as_ref()
@@ -1312,7 +1336,7 @@ impl Rule {
         // Bridge intermittent outages for one minute or three slow poll
         // intervals, whichever is longer. Never extend telemetry freshness.
         // Contact loss has its own timer based on the last confirmed outage.
-        let continuity = Duration::from_secs(60.max(3 * (config.poll_seconds + 8)));
+        let continuity = Duration::from_secs(60.max(3 * (config.main_interval() + 8)));
         // A failed poll can finish on wake before the suspend helper.
         // Defer the loss deadline until we know whether sleep succeeded.
         self.check_resume(&mut state, config, now, wake_time);
@@ -1512,7 +1536,7 @@ impl Rule {
             state.hooks.fire(dir, Event::Pending);
         }
         state.decision = decision;
-        let history_interval = config.poll_seconds
+        let history_interval = state.poll_interval(config)
             + if checked_backups {
                 READ_TIMEOUT.as_secs()
             } else {

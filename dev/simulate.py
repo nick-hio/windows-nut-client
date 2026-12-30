@@ -309,7 +309,7 @@ def dashboard_status(port, token):
     return status, token
 
 
-def screenshots(url, output, sync_playwright):
+def screenshots(url, output, sync_playwright, show_backup):
     output.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -327,22 +327,54 @@ def screenshots(url, output, sync_playwright):
                 target.screenshot(path=path, animations="disabled")
             print(path, flush=True)
 
+        if show_backup:
+            page.locator("#rules").click()
+            page.get_by_label("Power source for network", exact=False).select_option("1")
+            page.locator("#editorsave").click()
+            page.locator("#monitorList").get_by_text("Backup 1").wait_for()
+            page.reload()
+
         page.locator("#intervals .event").first.wait_for()
         page.locator("#monitorList .monitorStats:visible").nth(len(DEVICES) - 2).wait_for()
         capture("overview")
+        page.locator("#plotSourceButton").click()
+        page.get_by_role("option", name="rack", exact=True).click()
+        page.locator("#plot svg").wait_for()
+        capture("rack-history")
+        page.locator("#plotSourceButton").click()
+        page.get_by_role("option", name="office", exact=True).click()
         page.locator("#rules").click()
         capture("rules", page.locator("#editor"))
         page.locator("#editorClose").click()
         page.locator("#deviceNav").click()
         page.locator("#devicePicker button").filter(has_text="rack").click()
         page.locator("#identity").get_by_text("DEMO-RACK").wait_for()
+        page.locator("#openShared").click()
+        capture("shared-settings", page.locator("#shared"))
+        page.locator("#sharedClose").click()
+        page.locator("#deviceConnection").click()
         page.locator("#test").click()
         page.locator("#result.success").wait_for()
-        capture("connection")
-        page.locator("#connectionPanel summary").click()
+        capture("connection", page.locator("#connection"))
+        page.locator("#connectionClose").click()
+        page.locator("#addUps").click()
+        capture("add-ups", page.locator("#connection"))
+        # Escape inside a popover must leave the modal and its draft intact.
+        page.locator("#poll_seconds").fill("7")
+        page.locator("#backupPriorityButton").click()
+        page.locator("#backupPriorityOptions").wait_for()
+        page.keyboard.press("Escape")
+        page.locator("#backupPriorityOptions").wait_for(state="hidden")
+        if not page.locator("#connection").is_visible() or page.locator("#poll_seconds").input_value() != "7":
+            raise RuntimeError("Closing the power source menu discarded the Add UPS draft")
+        page.locator("#connectioncancel").click()
         page.locator("#electricalPanel summary").click()
         page.locator("#variablePanel summary").click()
         capture("devices")
+        page.locator("#showConfig").click()
+        page.locator("#editYaml").click()
+        capture("yaml", page.locator("#raw"))
+        page.locator("#rawClose").click()
         page.set_viewport_size({"width": 1360, "height": 1250})
         page.locator("#historyNav").click()
         page.locator("#lanes .timelineRow").last.wait_for()
@@ -369,7 +401,7 @@ def main():
             token = api(port, "login", body={})["token"]
         print(f"Dashboard: {url}\nNUT: {HOST}:{nut.server_address[1]}\nTemporary files: {directory}", flush=True)
         if args.screenshots:
-            screenshots(url, args.screenshots, sync_playwright)
+            screenshots(url, args.screenshots, sync_playwright, show_backup=args.state == "online")
             return
         print(HELP, flush=True)
         received_command = False
