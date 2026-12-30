@@ -627,7 +627,7 @@
             <p class="hint" id="inheritPoll">Leave blank to use the shared poll interval.</p>
             <div class="formrow">
               <label class="row" for="poll_seconds">Poll interval (seconds)</label>
-              <button type="button" class="pointer info" id="pollInfo" aria-label="The main UPS and backups use the shortest interval in their group. The “Lost contact on battery” timeout must be at least twice this interval.">i</button>
+              <button type="button" class="pointer info" id="pollInfo" aria-label="The main UPS and backups use the shortest interval in their group. The “Lost contact on battery” timeout must be at least twice the main UPS interval.">i</button>
               <input id="poll_seconds" aria-describedby="inheritPoll pollInfo" type="number" min="1" max="60" />
             </div>
           </div>
