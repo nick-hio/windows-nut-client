@@ -365,7 +365,6 @@ function intervalAt(segments, at) {
 function timelineHover(bar, segments, start, end) {
   const tip = $("timelineTip");
   const time = formatter(clockOptions).format;
-  let current;
   // Touch sends pointerleave on release. Keep the interval visible until
   // the next tap, scroll or navigation.
   const hide = () => { tip.hidden = true; };
@@ -378,8 +377,8 @@ function timelineHover(bar, segments, start, end) {
     const at = start + (end - start) * (event.clientX - rect.left) / rect.width;
     const segment = intervalAt(segments, at);
     if (!segment) return hide();
-    if (current !== segment || tip.hidden) {
-      current = segment;
+    if (tip.segment !== segment) {
+      tip.segment = segment;
       tip.textContent = labels[segment.power] + "\n" + time(segment.start) + " – " + time(segment.end);
     }
     tip.hidden = false;

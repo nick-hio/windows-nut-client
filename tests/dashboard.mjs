@@ -611,7 +611,7 @@ test("History shows the configured limit and saves a blank field as unlimited", 
   await app.login();
   const data = { source: "A @ office:3493", sources: ["A @ office:3493"], history: [], start: 0, end: 1000 };
   const settings = (history_days) => ({ ...config, config: { ...config.config, history_days } });
-  app.replies.push(settings(90), data);
+  app.replies.push(data);
   await app.ui.historyNav.onclick();
   assert.equal(app.ui.retention.open, false);
   app.replies.push(settings(90), settings(90));
@@ -636,7 +636,7 @@ test("a failed UPS selection keeps the label paired with the visible history", a
   const app = dashboard();
   await app.login();
   const data = { source: "A @ office:3493", sources: ["A @ office:3493", "B"], history: [{at:1, power:"online",battery:77,load:15}], start:0, end:1000 };
-  app.replies.push(config, data);
+  app.replies.push(data);
   await app.ui.historyNav.onclick();
   const { sourceFilter, readings } = app.ui;
   assert.equal(sourceFilter.value, "A @ office:3493");
@@ -1117,7 +1117,7 @@ test("timeline aligns devices, filters events and ignores late replies after dri
     source: nut.ups + " @ office:3493", sources: [], start: 0, end: 3600000,
     history: [{ at: 0, power: "online" }, { at, power: "on_battery" }, { at: 3600000, power: "on_battery" }],
   });
-  replies.push(config, archive(tower, 600000), archive(rack, 1200000));
+  replies.push(archive(tower, 600000), archive(rack, 1200000));
   await ui.historyNav.onclick();
   assert.equal(ui.timeline.hidden, false);
   assert.match(reads.at(-1), /end=3600000&source=rack%3Cb%3E%20%40%20office%3A3493&timeline=60/);
@@ -1133,7 +1133,15 @@ test("timeline aligns devices, filters events and ignores late replies after dri
   assert.equal(ui.timelineTip.hidden, false);
   bar.onpointerleave({pointerType:"mouse"});
   assert.equal(ui.timelineTip.hidden, true);
-  bar.onpointerdown({pointerType:"touch", clientX:50});
+  const other = ui.lanes.children[0].children[1];
+  other.getBoundingClientRect = bar.getBoundingClientRect;
+  const tap = {pointerType:"touch", clientX:25};
+  bar.onpointerdown(tap);
+  assert.match(ui.timelineTip.textContent, /Online/);
+  other.onpointerdown(tap);
+  assert.match(ui.timelineTip.textContent, /On battery/);
+  bar.onpointerdown(tap);
+  assert.match(ui.timelineTip.textContent, /Online/);
   bar.onpointerleave({pointerType:"touch"});
   assert.equal(ui.timelineTip.hidden, false);
   app.document.onpointerdown({target:{closest:() => null}});
@@ -1169,7 +1177,7 @@ test("History pages events and readings independently and resets on filter chang
   const history = Array.from({length:31}, (_, i) => ({
     at:end-(30-i)*60000, power:i%2 ? "on_battery" : "online", battery:i,
   }));
-  replies.push(config, {source:"A @ office:3493", sources:[], history, start:end-3600000, end});
+  replies.push({source:"A @ office:3493", sources:[], history, start:end-3600000, end});
   await ui.historyNav.onclick();
   ui.rowsSize.value = "25";
   ui.rowsSize.onchange();
@@ -1809,7 +1817,7 @@ test("the first occurrence of a fall-back minute can precede an earlier clock cu
   await app.login({...dry, generated_at_ms:end});
   ui.timezone.value = "America/New_York";
   const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
-  replies.push(config, data);
+  replies.push(data);
   await ui.historyNav.onclick();
   assert.equal(ui.jump.value, "2026-11-01T01:15");
   const count = reads.length;
@@ -1832,7 +1840,7 @@ test("time navigation keeps one UPS chart and timeline together and previews wit
   await app.login({...dry, generated_at_ms:end});
   ui.timezone.value = "America/New_York";
   const data = {source:"A @ office:3493", sources:[], history:[{at:end, power:"online", battery:60}], start:end-3600000, end};
-  replies.push(config, data);
+  replies.push(data);
   await ui.historyNav.onclick();
   assert.equal(ui.timeline.hidden, false);
   assert.equal(ui.lanes.children.length, 1);
@@ -1872,7 +1880,7 @@ test("View history preserves the Overview window including older restorations", 
   ui.range360.onclick();
   assert.match(ui.events.innerHTML, /Power restored/);
   ui.eventSection.scrollIntoView = () => {};
-  replies.push(config, {source:"A @ office:3493", sources:[], start:0, end, history});
+  replies.push({source:"A @ office:3493", sources:[], start:0, end, history});
   await ui.allEvents.onclick();
   assert.match(reads.at(-1), /end=21600000&source=.*&minutes=360/);
   assert.match(ui.archiveEvents.innerHTML, /Power restored/);
@@ -1889,7 +1897,7 @@ test("a capped range preserves a chosen start until Now or an arrow changes the 
   ui.timezone.value = "UTC";
   const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
   const chosen = {...data, start:end-7200000, end:end-3600000, older:end-7800000};
-  replies.push(config, data, chosen, {...data, start:end-21600000}, chosen);
+  replies.push(data, chosen, {...data, start:end-21600000}, chosen);
   await ui.historyNav.onclick();
   ui.jump.value = "2026-12-30T10:00";
   await ui.jump.onchange();
@@ -1967,7 +1975,7 @@ test("live ranges stay live and rapid slider changes accumulate until a response
   await app.login({...dry, generated_at_ms:end});
   ui.timezone.value = "UTC";
   const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
-  replies.push(config, data, {...data, start:end-21600000});
+  replies.push(data, {...data, start:end-21600000});
   await ui.historyNav.onclick();
   await ui.timeline360.onclick();
   assert.doesNotMatch(reads.at(-1), /end=/);
@@ -2012,7 +2020,7 @@ test("a saved source can jump over long gaps while other UPS devices keep report
   const end = 31 * 86400000;
   const live = {source:"A @ office:3493", sources:["retired"], history:[], end, start:end-3600000, older:end-3600001};
   const retired = {...live, source:"retired", older:86400000};
-  replies.push(config, live, retired, live);
+  replies.push(live, retired, live);
   await ui.historyNav.onclick();
   ui.sourceFilter.value = "retired";
   await ui.sourceFilter.onchange();
@@ -2065,7 +2073,7 @@ test("History applies typed dates once and redraws at the new width after reconn
   ui.timezone.value = "UTC";
   const data = {source:"A @ office:3493", sources:[], history:[{at:end, power:"online", battery:60}], start:end-3600000, end};
   ui.archivePlot.clientWidth = 910;
-  replies.push(config, data);
+  replies.push(data);
   await ui.historyNav.onclick();
   const count = reads.length;
   ui.jump.onkeydown({key:"1"});
@@ -2136,7 +2144,7 @@ test("clicking a range as a typed date loses focus preserves both changes", asyn
   await app.login({...dry, generated_at_ms:end});
   ui.timezone.value = "UTC";
   const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
-  replies.push(config, data);
+  replies.push(data);
   await ui.historyNav.onclick();
   ui.jump.onkeydown({key:"1"});
   ui.jump.value = "2026-12-29T09:45";
@@ -2181,7 +2189,7 @@ test("History extends date and time limits past midnight without moving the sele
   await app.login({...dry, generated_at_ms:end});
   ui.timezone.value = "UTC";
   const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
-  replies.push(config, data);
+  replies.push(data);
   await ui.historyNav.onclick();
   assert.equal(ui.jump.max, "2026-12-29T21:00");
   const period = ui.period.textContent;
@@ -2205,11 +2213,11 @@ test("a range click during History reentry keeps the newly requested UPS", async
   await app.login({...dry, additional:[{...dry, ups:"rack"}]});
   const data = {source:"A @ office:3493", sources:[], history:[], start:0, end:3600000};
   const rack = {...data, source:"rack @ office:3493"};
-  replies.push(config, data, rack);
+  replies.push(data, rack);
   await ui.historyNav.onclick();
   await ui.home.onclick();
   let release;
-  replies.push(config, new Promise(resolve => { release = resolve; }));
+  replies.push(new Promise(resolve => { release = resolve; }));
   const opening = ui.monitorList.children[0].children[4].children[0].onclick();
   await new Promise(resolve => setImmediate(resolve));
   assert.match(reads.at(-1), /source=rack.*minutes=60/);
@@ -2293,7 +2301,7 @@ test("date steps build on the pending date and roll back if navigation fails", a
   await app.login({...dry, generated_at_ms:end});
   ui.timezone.value = "UTC";
   const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
-  replies.push(config, data);
+  replies.push(data);
   await ui.historyNav.onclick();
   let release;
   replies.push(new Promise(resolve => { release = resolve; }));
@@ -2316,7 +2324,7 @@ test("History holds relative jumps until the requested readings arrive and reset
   await app.login(status);
   ui.timezone.value = "UTC";
   const data = {source:"A @ office:3493", sources:["rack"], history:[], start:end-3600000, end, older:end-3600001};
-  replies.push(config, data);
+  replies.push(data);
   await ui.historyNav.onclick();
   assert.equal(ui.older.disabled, false);
   let release;
@@ -2398,7 +2406,7 @@ test("overview source changes keep events, chart and archive together and reject
   for (const level of ["empty","low","medium","full"]) assert.match(ui.events.innerHTML, new RegExp("battery-" + level));
   assert.equal(ui.allEvents.disabled, false);
   ui.eventSection.scrollIntoView = () => {};
-  replies.push(config, {source, end:5, start:0, sources:[], history},
+  replies.push({source, end:5, start:0, sources:[], history},
     {source:"A @ office:3493", end:5, start:0, history:[]});
   await ui.allEvents.onclick();
   assert.equal(ui.sourceFilter.value, source);

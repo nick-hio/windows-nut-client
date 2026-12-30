@@ -117,6 +117,7 @@ for (const m of [15, 60, 360, 720, 1440]) {
 // Let the SVG scale during a resize. Rebuild it once at the final width.
 let resizeTimer;
 window.onresize = () => {
+  $("timelineTip").hidden = true;
   positionHelp();
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(redrawCharts, 100);
@@ -823,7 +824,7 @@ async function openView(next, source, {end, range, focusConnection, filterEvents
   const current = session,
     request = ++editorRequest;
   try {
-    const doc = ["overview", "diagnostics"].includes(next) ? null : next === "raw" ? edit : await api("config");
+    const doc = ["overview", "diagnostics", "archive"].includes(next) ? null : next === "raw" ? edit : await api("config");
     if (current !== session || request !== editorRequest || $("warningDialog").onclose) return;
     if (dirty && !await confirmAction("Discard unsaved changes?", "Discard")) return;
     if (current !== session || request !== editorRequest) return;
