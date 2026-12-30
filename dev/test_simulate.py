@@ -118,8 +118,11 @@ class SimulationTest(unittest.TestCase):
     def test_missing_device_password_keeps_main_running(self):
         def missing_login(directory, port):
             path = directory / "config.yaml"
-            raw = path.read_text().replace("additional: [{", 'additional: [{authenticate: true, '
-                                           'username: demo, credential: "' + "a" * 64 + '", ')
+            raw = path.read_text().replace("    ups: rack\n", f"""    ups: rack
+    authenticate: true
+    username: demo
+    credential: "{'a' * 64}"
+""")
             path.write_text(raw)
 
         with patch("simulate.seed_history", missing_login), simulation() as (_, directory, port, process):
@@ -556,10 +559,13 @@ class SimulationTest(unittest.TestCase):
                 self.fail(f"Last state: {status['state']}, action: {status['action']}")
 
             doc = api(port, "config", token)
+            self.assertIn("nut:\n  host:", doc["yaml"])
+            self.assertIn("additional:\n  - host:", doc["yaml"])
             doc["config"]["nut"].update(authenticate=True, secondary=True)
             edit = {"revision": doc["revision"], "config": doc["config"]}
             self.assertEqual(set(api(port, "discover", token, edit)), set(DEVICES))
-            api(port, "config", token, edit)
+            saved = api(port, "config", token, edit)
+            self.assertIn("additional:\n  - host:", saved["yaml"])
             self.assertEqual(api(port, "description", token, "battery.charge"), "Battery charge (%)")
             nut.change(["rack", "fsd"])
             status = wait_for(lambda s: s["registration"] == "Registered"

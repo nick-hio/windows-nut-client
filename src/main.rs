@@ -446,7 +446,9 @@ impl Edit {
         let raw = match (&self.yaml, &self.config) {
             (Some(raw), _) => config::normalize(raw),
             (_, Some(config)) => {
-                serde_saphyr::to_string(config).map_err(|e| invalid(e.to_string()))?
+                let options = serde_saphyr::ser_options! { compact_list_indent: false };
+                serde_saphyr::to_string_with_options(config, options)
+                    .map_err(|e| invalid(e.to_string()))?
             }
             _ => return Err(invalid("Provide a configuration".into())),
         };

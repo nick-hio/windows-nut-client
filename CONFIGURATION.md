@@ -58,11 +58,18 @@ Windows encrypts the password file (`config.yaml.nut-credentials` by default) wi
 Keep the main UPS under `nut`. Add other devices under `additional`. Each combination of UPS name, host and port must be unique. The same UPS name can appear on different servers.
 
 ```yaml
-nut: {host: office.local, ups: workstation}
+nut:
+  host: office.local
+  ups: workstation
 additional:
-  - {host: office.local, ups: rack, backup_priority: 1}
-  - {host: storage.local, port: 3494, ups: rack}
-shutdown: {dry_run: true}
+  - host: office.local
+    ups: rack
+    backup_priority: 1
+  - host: storage.local
+    port: 3494
+    ups: rack
+shutdown:
+  dry_run: true
 ```
 
 Only choose backups that can power this machine independently. WNC cannot detect the wiring. It reads the main UPS and all selected backups in parallel before deciding whether to act. This can add up to one five-second timeout to a poll. If a shutdown hook finishes during that poll, WNC waits for the updated decision before sending a command. Monitor-only devices poll separately and never affect power actions.

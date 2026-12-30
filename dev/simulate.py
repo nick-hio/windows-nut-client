@@ -247,10 +247,14 @@ def simulation(state="online", record=False):
         binary = shutil.copy2(executable, directory)
         port = nut.server_address[1]
         config = directory / "config.yaml"
-        devices = [f"{{host: {HOST}, port: {port}, ups: {name}}}" for name in DEVICES]
-        config.write_text(f"""nut: {devices[0]}
-additional: [{", ".join(devices[1:])}]
-poll_seconds: 1
+        main, *additional = DEVICES
+        monitors = "".join(f"  - host: {HOST}\n    port: {port}\n    ups: {name}\n" for name in additional)
+        config.write_text(f"""nut:
+  host: {HOST}
+  port: {port}
+  ups: {main}
+additional:
+{monitors}poll_seconds: 1
 history_days: 90
 shutdown:
   dry_run: {str(not record).lower()}
