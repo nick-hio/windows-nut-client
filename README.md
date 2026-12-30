@@ -1,4 +1,7 @@
-# Windows NUT Client
+<h1 align="center">
+  <img src="docs/wnc.png" alt="" width="88" height="88"><br>
+  Windows NUT Client
+</h1>
 
 Monitor multiple UPS devices through Network UPS Tools (NUT). Each Windows PC can use its own shutdown rules, even when several PCs share one UPS. Each client controls only its own PC.
 
