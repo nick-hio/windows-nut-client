@@ -1238,15 +1238,14 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
                             return Err(error);
                         }
                         // Nobody is left to restore the old process. Keep polling,
-                        // but leave retention suspended until a normal restart.
+                        // but leave retention suspended until manual verification.
                         log::record(dir, "Update helper disappeared. Monitoring continues. Verify the installation and follow the rollback marker steps in OPERATIONS.md.");
                         let mut state = server.lock().await;
+                        state.updates.helper_lost(path);
                         // Never reseed or downgrade credentials after binding the listener.
                         if state.auth.publish_pending(path).is_err() {
                             log::record(dir, "Dashboard locked. Restart WNC to retry credential storage.");
                         }
-                        state.updates.busy = false;
-                        state.updates.install_paused = true;
                     }
                     updates::start(server.clone());
                 }

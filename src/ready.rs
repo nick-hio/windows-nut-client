@@ -9,8 +9,9 @@ use windows_sys::Win32::{
     },
 };
 
-// Keep the bare Global\WNC-Ready-<nonce> form for candidates. Released
-// helpers already use it. Only installs and restores have named prefixes.
+// v0.2.222 uses a bare Global\WNC-Ready-<nonce> and needs Windows service
+// recovery as a fallback. New helpers can restart after blocked rollback.
+const CANDIDATE_EVENT: &str = r"Global\WNC-Ready-Candidate-";
 pub const RESTORE_EVENT: &str = r"Global\WNC-Ready-Restore-";
 pub const BLOCKED_EVENT: &str = r"Global\WNC-Ready-Restore-Blocked-";
 
@@ -43,13 +44,16 @@ impl Ready {
         Self::for_restart(Restart::Candidate)
     }
     pub fn for_restart(mode: Restart) -> Result<Self> {
-        let mut nonce = [0; 16];
-        getrandom::fill(&mut nonce)?;
         let prefix = match mode {
-            Restart::Candidate => r"Global\WNC-Ready-",
+            Restart::Candidate => CANDIDATE_EVENT,
             Restart::Restore => RESTORE_EVENT,
             Restart::Blocked => BLOCKED_EVENT,
         };
+        Self::with_prefix(prefix)
+    }
+    fn with_prefix(prefix: &str) -> Result<Self> {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce)?;
         let name = format!("{prefix}{:032x}", u128::from_le_bytes(nonce));
         // SAFETY: null selects the default ACL. The UTF-16 name is NUL terminated.
         let handle = owned(unsafe { CreateEventW(std::ptr::null(), 1, 0, wide(&name).as_ptr()) })?;
@@ -127,7 +131,7 @@ impl Ready {
         use windows_sys::Win32::{
             Foundation::WAIT_TIMEOUT, System::Threading::SYNCHRONIZATION_SYNCHRONIZE,
         };
-        if !Self::is_candidate(name) {
+        if !name.starts_with(CANDIDATE_EVENT) {
             return false;
         }
         // SAFETY: the name is NUL terminated and the handle outlives the wait.
@@ -162,6 +166,10 @@ fn readiness_is_specific_to_one_launch() {
     let first = Ready::create().unwrap();
     let other = Ready::create().unwrap();
     assert!(!first.signalled());
+    let legacy = Ready::with_prefix(r"Global\WNC-Ready-").unwrap();
+    assert!(Ready::is_candidate(&legacy.name));
+    assert!(!Ready::awaiting_candidate(&legacy.name));
+    assert!(Ready::is_candidate(&first.name));
     assert!(Ready::awaiting_candidate(&first.name));
     assert!(!Ready::awaiting_candidate(
         &Ready::for_restart(Restart::Restore).unwrap().name

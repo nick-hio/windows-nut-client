@@ -44,18 +44,31 @@ with sqlite3.connect(sys.argv[1]) as db:
             # No process owns the event any more. A healthy candidate is the
             # only monitor left and must keep serving the dashboard.
             [IO.File]::WriteAllText("$root/config.yaml.update", [string]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 5000))
-            $client = Start-Process $exe -ArgumentList "--no-window --port 0 --ready-event $eventName" -PassThru
-            for ($i=0; $i -lt 150; $i++) {
-                if ($client.HasExited) { throw 'Monitor exited with the helper' }
-                $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
-                if ($log -match 'Dashboard listening on (http://127\.0\.0\.1:\d+)/') { break }
-                Start-Sleep -Milliseconds 100
+            $launch = "--no-window --port 0 --ready-event $eventName"
+            foreach ($attempt in 1,2) {
+                $client = Start-Process $exe -ArgumentList $launch -PassThru
+                for ($i=0; $i -lt 150; $i++) {
+                    if ($client.HasExited) { throw 'Monitor exited with the helper' }
+                    $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
+                    if ($log -match 'Dashboard listening on (http://127\.0\.0\.1:\d+)/') { break }
+                    Start-Sleep -Milliseconds 100
+                }
+                if ($i -eq 150) { throw 'Missing helper recovery failed' }
+                $base = $Matches[1]
+                $token = (Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}').token
+                if (!$token) { throw 'Lost dashboard access when helper exited' }
+                $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $token"}
+                if (!$status.updates.install_paused -or [IO.File]::ReadAllText("$root/config.yaml.rollback") -ne $status.updates.current) {
+                    throw 'Could overwrite the recovery binary'
+                }
+                if ($attempt -eq 1) {
+                    if (!$log.Contains('Update helper disappeared')) { throw 'Missing helper diagnostic' }
+                    $client.Kill()
+                    $client.WaitForExit()
+                    Remove-Item "$root/monitor.log"
+                    $launch = '--no-window --port 0'
+                }
             }
-            if ($i -eq 150 -or !$log.Contains('Update helper disappeared')) { throw 'Missing helper recovery failed' }
-            $token = (Invoke-RestMethod "$($Matches[1])/api/login" -Method Put -ContentType application/json -Body '{}').token
-            if (!$token) { throw 'Lost dashboard access when helper exited' }
-            $status = Invoke-RestMethod "$($Matches[1])/api/status" -Headers @{Authorization="Bearer $token"}
-            if (!$status.updates.install_paused) { throw 'Could overwrite the recovery binary' }
             continue
         }
         $ack = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)

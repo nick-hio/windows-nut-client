@@ -42,6 +42,24 @@ pub struct State {
     restart: watch::Sender<bool>,
 }
 impl State {
+    #[cfg(any(windows, test))]
+    pub fn helper_lost(&mut self, path: &Path) {
+        self.busy = false;
+        self.install_paused = true;
+        self.rollback = None;
+        // v0.2.222 only recorded a rejection after the candidate exited.
+        // Keep its backup protected even if this process restarts.
+        let marker = path.with_added_extension("rollback");
+        if !std::fs::read_to_string(&marker).is_ok_and(|version| version == CURRENT)
+            && crate::config::write(&marker, CURRENT).is_err()
+        {
+            crate::log::update(
+                path.parent().unwrap(),
+                "Cannot save recovery state. Back up wnc.previous.exe before restarting WNC.",
+            );
+        }
+    }
+
     pub fn new(restart: watch::Sender<bool>, path: &Path, updating: bool) -> Self {
         // New helpers mark the candidate before handoff. v0.2.222 marks
         // it on rejection. Either way, treat that version as unconfirmed.
@@ -128,6 +146,22 @@ impl Pending {
             return None;
         }
         self.0.take().map(|(_, window, _)| window)
+    }
+}
+
+#[test]
+fn lost_legacy_helper_keeps_installs_paused_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let marker = path.with_added_extension("rollback");
+    for prior in [None, Some("0.1.0"), Some(CURRENT)] {
+        if let Some(version) = prior {
+            std::fs::write(&marker, version).unwrap();
+        }
+        let mut candidate = State::new(watch::channel(false).0, &path, true);
+        candidate.helper_lost(&path);
+        assert!(!candidate.busy && candidate.install_paused);
+        assert!(State::new(watch::channel(false).0, &path, false).install_paused);
     }
 }
 

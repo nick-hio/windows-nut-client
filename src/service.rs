@@ -84,8 +84,8 @@ fn main(arguments: Vec<std::ffi::OsString>) {
             let _ = wait.changed().await;
         })
     })();
-    // A controlled rejection belongs to the waiting helper. Do not queue
-    // an SCM restart of the rejected image while rollback is replacing it.
+    // Only suppress SCM recovery for a waiting helper that can restart
+    // monitoring itself if Windows blocks rollback. v0.2.222 cannot.
     if result.is_err()
         && !launch_event
             .as_deref()
