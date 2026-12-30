@@ -75,7 +75,7 @@ struct Args {
     /// Print a single-use password recovery code, valid for ten minutes
     #[arg(long)]
     reset_password: bool,
-    /// Print a local hooks editor code valid for ten minutes
+    /// Print a hooks editor code valid for ten minutes
     #[arg(long, conflicts_with_all = ["reset_password", "service", "check"])]
     edit_hooks: bool,
     /// Run under the Windows Service Control Manager
@@ -1290,11 +1290,7 @@ async fn listen(
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::dashboard_ready(listener.local_addr()?);
     // Passing the router itself would copy every route for each connection.
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await?;
+    axum::serve(listener, app.into_make_service()).await?;
     Ok(())
 }
 

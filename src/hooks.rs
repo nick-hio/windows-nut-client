@@ -1,4 +1,4 @@
-//! Only a local administrator can configure executable paths and arguments.
+//! Editing hook commands requires a code issued on the monitor PC.
 //! Never interpolate NUT data into a command line.
 use crate::nut::Power;
 use anyhow::{Context, Result, ensure};
@@ -233,18 +233,11 @@ pub struct Edit {
 pub async fn edit(
     axum::extract::State(app): axum::extract::State<crate::Shared>,
     headers: axum::http::HeaderMap,
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     axum::Json(edit): axum::Json<Edit>,
 ) -> crate::Reply {
     use axum::http::StatusCode;
     let mut server = app.lock().await;
     server.authorize(&headers)?;
-    if !peer.ip().to_canonical().is_loopback() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "Open the dashboard on the monitor machine using localhost.".into(),
-        ));
-    }
     let permit = server.path.with_added_extension("hooks-key");
     if !crate::auth::valid_code(&permit, &edit.code) {
         return Err((
