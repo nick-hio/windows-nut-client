@@ -40,6 +40,32 @@ function historyWindow(history, start, end, currentPower, sampledAt) {
   return { points, events: events.reverse(), intervals: intervals.filter((i) => i.end >= start) };
 }
 
+// Keep each pixel column's entry, extremes and exit in sample order.
+// Only thin the lines. Events, outage shading and tables use every reading.
+function chartPoints(points, key, x, width) {
+  if (points.length <= width * 4) return points;
+  const result = [];
+  for (let i = 0; i < points.length;) {
+    const first = points[i++];
+    result.push(first);
+    if (first[key] == null) continue;
+    const column = Math.floor(x(first.at));
+    let low = first, high = first;
+    while (i < points.length) {
+      const point = points[i];
+      if (point.gap || point[key] == null || Math.floor(x(point.at)) !== column) break;
+      if (point[key] < low[key]) low = point;
+      if (point[key] > high[key]) high = point;
+      i++;
+    }
+    if (low.at > high.at) [low, high] = [high, low];
+    if (low !== first) result.push(low);
+    if (high !== first) result.push(high);
+    if (points[i - 1] !== result.at(-1)) result.push(points[i - 1]);
+  }
+  return result;
+}
+
 function chart(points, intervals, start, end, width, time, fill = "fill") {
   const w = Math.max(250, width),
     h = 230,
@@ -82,11 +108,12 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
       svg += `<path d="${path}" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" ${key === "load" ? 'stroke-dasharray="6 4"' : ""}/>`;
       path = "";
     }
-    for (const [i, p] of points.entries()) {
+    const series = chartPoints(points, key, x, right - left);
+    for (const [i, p] of series.entries()) {
       if (p.gap || p[key] == null) finish();
       if (p[key] == null) continue;
       // A reading between two equal ones does not shape the line.
-      const next = points[i + 1];
+      const next = series[i + 1];
       if (path && last[key] === p[key] && next?.[key] === p[key] && !next.gap) continue;
       if (!path) first = x(p.at);
       path += (path ? "L" : "M") + x(p.at).toFixed(2) + "," + y(p[key]).toFixed(2);

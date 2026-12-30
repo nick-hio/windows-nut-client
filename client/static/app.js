@@ -104,11 +104,18 @@ for (const m of [15, 60, 360, 720, 1440]) {
     renderHistory(lastStatus);
   };
 }
-window.onresize = document.onvisibilitychange = () => {
+// Let the SVG scale during a resize. Rebuild it once at the final width.
+let resizeTimer;
+window.onresize = () => {
   positionHelp();
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(redrawCharts, 100);
+};
+document.onvisibilitychange = redrawCharts;
+function redrawCharts() {
   if (lastStatus && page === "archive") redrawArchive?.();
   if (lastStatus && page === "overview") renderHistory(lastStatus);
-};
+}
 const labels = {
   online: "Online",
   calibrating: "Calibrating",
