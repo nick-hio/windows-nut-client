@@ -131,7 +131,6 @@ function renderHistory(data) {
     })
     .join(""));
   setText("dates", events.length && !multipleDays ? day(events[0].at) : "");
-  $("allEvents").archiveEnd = events[0] && end - events[0].at > 21600000 ? events[0].at : undefined;
   draw("events", eventRows(events.slice(0, 100), daily.events.length, multipleDays));
 }
 
@@ -221,6 +220,7 @@ function timelineBar(data, time) {
 
 function refreshTimelineStatus(data) {
   if ($("timeline").hidden) return;
+  $("jump").updateBounds?.(data.generated_at_ms);
   const devices = [data, ...(data.additional ?? [])];
   for (const row of $("lanes").children) {
     const device = devices.find(nut => sourceName(nut) === row.source);
@@ -233,7 +233,7 @@ function refreshTimelineStatus(data) {
   }
 }
 
-function renderTimeline(pages, names, end) {
+function renderTimeline(pages, names, end, select, current) {
   const {start} = pages[0];
   const time = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).format;
   $("ticks").innerHTML = Array.from({length: 7}, (_, i) =>
@@ -246,7 +246,8 @@ function renderTimeline(pages, names, end) {
     button.className = "pointer";
     button.textContent = names[index];
     button.title = data.source;
-    button.onclick = () => loadArchive(end, data.source);
+    button.setAttribute("aria-pressed", data.source === current);
+    button.onclick = () => select(data.source);
     row.pcLabel = document.createElement("span");
     row.pcLabel.textContent = "Main UPS";
     button.append(row.pcLabel);
@@ -257,26 +258,31 @@ function renderTimeline(pages, names, end) {
     row.append(button, bar, row.status);
     return row;
   });
+  const focused = document.activeElement?.closest("#lanes button")?.title;
   $("lanes").replaceChildren();
   $("lanes").append(...rows);
+  if (focused) rows.find(row => row.source === focused)?.firstElementChild.focus({preventScroll:true});
   refreshTimelineStatus(lastStatus);
 }
 
-function archiveEvents(events, names) {
+function archiveEvents(events, names, sources) {
   const device = $("eventDevice"), type = $("eventType");
-  device.hidden = !names.length;
+  const selected = device.value, label = type.value;
+  device.hidden = names.length < 2;
   device.replaceChildren();
   device.add(new Option("All devices", ""));
-  names.forEach((name, index) => device.add(new Option(name, String(index))));
-  device.value = "";
+  names.forEach((name, index) => device.add(new Option(name, sources[index])));
+  device.value = !device.hidden && sources.includes(selected) ? selected : "";
   type.replaceChildren();
   type.add(new Option("All events", ""));
   const eventName = e => e.restored ? "Power restored" : labels[e.power];
-  for (const label of new Set(events.map(eventName))) type.add(new Option(label, label));
-  type.value = "";
+  const choices = new Set(events.map(eventName));
+  if (label) choices.add(label);
+  for (const choice of choices) type.add(new Option(choice, choice));
+  type.value = label;
   function filter() {
     const matches = events.filter(e =>
-      (!device.value || String(e.device) === device.value) && (!type.value || eventName(e) === type.value));
+      (!device.value || sources[e.device] === device.value) && (!type.value || eventName(e) === type.value));
     $("eventCount").textContent = matches.length + " in this range";
     let limit = 100;
     function showEvents() {
@@ -290,92 +296,173 @@ function archiveEvents(events, names) {
   filter();
 }
 
-let archiveRequest = 0;
+// Use elapsed minutes within the selected calendar day. The two occurrences
+// of an hour during a fall-back transition have distinct positions and labels.
+function timeNavigator(data, range, navigate) {
+  const date = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
+  const clock = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short"});
+  const jump = $("jump"), scrub = $("scrub");
+  const day = calendarDate(date, data.end);
+  const start = endOfDay(new Date(Date.parse(day) - 86400000).toISOString().slice(0, 10), date) + 1;
+  const dayEnd = endOfDay(day, date);
+  let finish;
+  jump.value = day;
+  jump.min = "1970-01-01";
+  scrub.min = 0;
+  // Polls extend the selectable time without moving the displayed window.
+  jump.updateBounds = now => {
+    const latest = Math.max(data.end, now);
+    const max = calendarDate(date, latest);
+    if (jump.max !== max) jump.max = max;
+    finish = Math.min(dayEnd, latest);
+    const minutes = Math.ceil((finish - start) / 60000);
+    if (Number(scrub.max) !== minutes || !scrub.max) scrub.max = minutes;
+  };
+  jump.updateBounds(lastStatus.generated_at_ms);
+  // Native date fields can fire change after each digit of a segment.
+  // Apply typed dates together and keep calendar selections immediate.
+  let typing = false, requestedDay = day;
+  function applyDate() {
+    typing = false;
+    if (jump.value < jump.min || jump.value > jump.max) {
+      jump.value = requestedDay;
+      return;
+    }
+    // Keep the pending value for the next keyboard step.
+    requestedDay = jump.value;
+    return navigate({end:endOfDay(requestedDay, date)});
+  }
+  jump.onkeydown = event => {
+    if (/^[0-9]$/.test(event.key)) typing = true;
+    if (typing && event.key === "Enter") {
+      event.preventDefault();
+      return applyDate();
+    }
+  };
+  jump.onpointerdown = () => { typing = false; };
+  jump.onblur = () => {
+    typing = false;
+    if (jump.value !== requestedDay) return applyDate();
+  };
+  jump.onchange = () => { if (!typing) return applyDate(); };
+  const position = data.end === finish ? scrub.max : Math.floor((data.end - start) / 60000);
+  const preview = at => {
+    $("scrubTime").textContent = clock.format(at);
+    scrub.setAttribute("aria-valuetext", clock.format(at));
+  };
+  const timestamp = () => Math.min(start + Number(scrub.value) * 60000, finish);
+  scrub.oninput = () => preview(timestamp());
+  function reset() {
+    jump.value = requestedDay = day;
+    scrub.value = position;
+    preview(data.end);
+  }
+  reset();
+  // Keep consecutive arrow presses relative to the pending position.
+  scrub.resetPreview = reset;
+  scrub.onchange = () => navigate({end:timestamp()});
+  // Relative jumps depend on the requested UPS and window. The slider
+  // can still take consecutive steps while its calendar day is unchanged.
+  updateNavigation = pending => {
+    $("older").disabled = !!pending || data.older == null;
+    $("newer").disabled = !!pending || data.newer == null;
+    scrub.disabled = !!pending && calendarDate(date, pending.end ?? lastStatus.generated_at_ms) !== day;
+  };
+  $("older").onclick = () => navigate({end:data.older});
+  $("newer").onclick = () => navigate({end:data.newer});
+  $("now").onclick = () => navigate({end:null});
+  $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
+  for (const m of [15, 60, 360, 720, 1440]) {
+    $("timeline" + m).setAttribute("aria-pressed", m === range);
+    $("timeline" + m).onclick = () => navigate({range:m});
+  }
+}
+
+let archiveRequest = 0, pendingArchive, updateNavigation, redrawArchive, reloadArchive;
+function finishArchive() {
+  pendingArchive = undefined;
+  updateNavigation?.();
+  $("archive").removeAttribute("aria-busy");
+}
+function cancelArchive() {
+  archiveRequest++;
+  $("scrub").resetPreview?.();
+  finishArchive();
+}
+
 async function loadArchive(end, source, range = 60) {
   const current = session, request = ++archiveRequest;
+  pendingArchive = {end, source, range};
+  updateNavigation?.(pendingArchive);
   const active = () => current === session && request === archiveRequest && page === "archive";
   const devices = [lastStatus, ...(lastStatus.additional ?? [])];
-  const all = !source && devices.length > 1;
-  $("manageDevices").onclick = () => openView("configuration");
+  $("manageDevices").onclick = () => openView("device");
   $("archive").setAttribute("aria-busy", "true");
   try {
-    const fetchPage = (until, name) => {
+    const fetchPage = (until, name, detail) => {
       const query = [];
       if (until != null) query.push("end=" + until);
       if (name) query.push("source=" + encodeURIComponent(name));
-      if (all) query.push("timeline=" + range);
-      return api("history" + (query.length ? "?" + query.join("&") : ""));
+      query.push((detail ? "minutes=" : "timeline=") + range);
+      return api("history?" + query.join("&"));
     };
-    // Anchor each UPS to the exact same server timestamp. Limit concurrent
-    // archive readers even when all sixteen devices are configured.
-    const data = await fetchPage(end, all ? sourceName(devices[0]) : source);
+    // Read the selected series once, then request only power transitions
+    // for the other devices, anchored to the same server timestamp.
+    const data = await fetchPage(end, source, true);
     if (!active()) return;
-    const pages = [data];
-    if (all) {
-      for (let i = 1; i < devices.length; i += 2) {
-        pages.push(...await Promise.all(devices.slice(i, i + 2).map(nut => fetchPage(data.end, sourceName(nut)))));
-        if (!active()) return;
-      }
+    const sources = [...new Set([...devices.map(sourceName), data.source])];
+    const pages = [];
+    for (let i = 0; i < sources.length; i += 2) {
+      pages.push(...await Promise.all(sources.slice(i, i + 2).map(name =>
+        name === data.source ? data : fetchPage(data.end, name, false))));
+      if (!active()) return;
     }
-    $("notice").textContent = "";
     const filter = $("sourceFilter");
     filter.replaceChildren();
-    if (devices.length > 1) filter.add(new Option("All devices", ""));
-    for (const name of new Set([data.source, ...devices.map(sourceName), ...data.sources])) {
-      filter.add(new Option(name, name));
+    for (const name of new Set([...sources, ...data.sources])) filter.add(new Option(name, name));
+    filter.value = data.source;
+    // Live windows advance. Pinned windows use the server's actual cutoff,
+    // including when a jump to the end of today was capped at the current time.
+    const shown = {end:end == null ? null : data.end, source:data.source, range};
+    // A second action (e.g. clicking a range as the date loses focus)
+    // should refine the pending request. On failure keep the displayed values.
+    function navigate(changes) {
+      if (changes) $("notice").textContent = "";
+      const next = {...(pendingArchive ?? shown), ...changes};
+      return loadArchive(next.end, next.source, next.range);
     }
-    const value = all ? "" : data.source;
-    filter.value = value;
+    reloadArchive = () => navigate();
+    const select = name => navigate({source:name});
     filter.onchange = () => {
-      // Keep the label paired with the displayed readings until the
-      // replacement data arrives, including during failed requests.
       const selected = filter.value;
-      filter.value = value;
-      return loadArchive(end == null ? null : data.end, selected, range);
+      filter.value = data.source;
+      return select(selected);
     };
-    const older = pages.map(p => p.older).filter(at => at != null);
-    const newer = pages.map(p => p.newer).filter(at => at != null);
-    $("older").disabled = !older.length;
-    $("newer").disabled = !newer.length;
-    $("older").onclick = () => loadArchive(Math.max(...older), value, range);
-    $("newer").onclick = () => loadArchive(Math.min(...newer), value, range);
-    $("latest").onclick = () => loadArchive(null, value, range);
-    const dateFormat = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
-    const jump = $("jump");
-    jump.value = calendarDate(dateFormat, data.end);
-    jump.onchange = () => {
-      const date = jump.value;
-      jump.value = calendarDate(dateFormat, data.end);
-      if (date) return loadArchive(endOfDay(date, dateFormat), value, range);
-    };
-    $("archiveTitle").textContent = all ? "Outage timeline" : "Power history";
-    $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
-    $("timelineRanges").hidden = $("timeline").hidden = !all;
-    $("archivePlot").hidden = $("readingSection").hidden = all;
-    if (all) {
-      for (const m of [15, 60, 360, 720, 1440]) {
-        $("timeline" + m).setAttribute("aria-pressed", m === range);
-        $("timeline" + m).onclick = () => loadArchive(end == null ? null : data.end, "", m);
-      }
-      const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
-        ? sourceName(nut) : nut.ups);
-      renderTimeline(pages, names, data.end);
-      const events = pages.flatMap((p, device) =>
-        historyWindow(p.history, p.start, p.end).events.map(e => ({ ...e, device })));
-      archiveEvents(events.sort((a, b) => b.at - a.at), names);
-      return;
-    }
-    const { points, events, intervals } = historyWindow(data.history, data.start, data.end);
+    timeNavigator(data, range, navigate);
+    const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
+      ? sourceName(nut) : nut.ups);
+    if (sources.length > names.length) names.push(data.source);
+    $("timeline").hidden = false;
+    renderTimeline(pages, names, data.end, select, data.source);
+    const selected = historyWindow(data.history, data.start, data.end);
+    const events = pages.flatMap((p, device) => {
+      const window = p === data ? selected : historyWindow(p.history, p.start, p.end);
+      return window.events.map(e => ({ ...e, device }));
+    });
+    archiveEvents(events.sort((a, b) => b.at - a.at), names, sources);
+    const { points, intervals } = selected;
     const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
-    $("archivePlot").innerHTML = points.length
-      ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
-      : '<p class="empty">No readings in this range</p>';
-    archiveEvents(events, []);
-    points.reverse();
+    redrawArchive = () => {
+      $("archivePlot").innerHTML = points.length
+        ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
+        : '<p class="empty">No readings in this range</p>';
+    };
+    redrawArchive();
+
     const date = formatter({dateStyle:"medium",timeStyle:"medium"}).format;
     const percent = (value) => value == null ? "—" : value + "%";
     function rows(offset) {
-      $("readings").innerHTML = points.slice(offset, offset+100).map((p) =>
+      $("readings").innerHTML = points.slice(Math.max(0, points.length-offset-100), points.length-offset).reverse().map((p) =>
         `<tr><td>${date(p.at)}</td><td>${labels[p.power]}</td><td>${percent(p.battery)}</td><td>${percent(p.load)}</td></tr>`
       ).join("");
       $("rowCount").textContent = (points.length ? offset + 1 : 0) + "–" + Math.min(offset+100,points.length) + " of " + points.length;
@@ -386,8 +473,11 @@ async function loadArchive(end, source, range = 60) {
     }
     rows(0);
   } catch (error) {
-    if (active()) $("notice").textContent = error.message;
+    if (active()) {
+      $("scrub").resetPreview?.();
+      $("notice").textContent = error.message;
+    }
   } finally {
-    if (request === archiveRequest) $("archive").removeAttribute("aria-busy");
+    if (request === archiveRequest) finishArchive();
   }
 }

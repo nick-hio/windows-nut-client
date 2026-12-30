@@ -799,6 +799,7 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
         )
         .route("/style.css", asset!("style.css", "text/css"))
         .route("/app.js", asset!("app.js", "text/javascript"))
+        .route("/controls.js", asset!("controls.js", "text/javascript"))
         .route("/history.js", asset!("history.js", "text/javascript"))
         .route("/icon.svg", asset!("icon.svg", "image/svg+xml"))
         .route("/favicon.ico", asset!("favicon.ico", "image/x-icon"))
@@ -1014,12 +1015,12 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     if let Err(error) = credentials::load(path, &mut config) {
         if args.check {
             return Err(error.context(Preflight(
-                "Cannot read saved UPS passwords. Re-enter them in Configuration.",
+                "Cannot read saved UPS passwords. Re-enter them in Devices.",
             )));
         }
         log::record(
             dir,
-            "Some UPS passwords could not be loaded. Re-enter them in Configuration.",
+            "Some UPS passwords could not be loaded. Re-enter them in Devices.",
         );
     }
     #[cfg(all(windows, not(feature = "test-recorder")))]

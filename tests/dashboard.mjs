@@ -6,9 +6,10 @@ import { runInNewContext } from "node:vm";
 
 const read = (file) => readFileSync(new URL("../client/static/" + file, import.meta.url), "utf8");
 const submit = { preventDefault() {} };
-const dry = { rules: {}, history: [], generated_at_ms: 0, dry_run: true, action: "idle", state: { power: "online" } };
+const main = { ups: "A", host: "office", port: 3493, authenticate: false };
+const dry = { ...main, rules: {}, history: [], generated_at_ms: 0, dry_run: true, action: "idle", state: { power: "online" } };
 const config = {
-  revision: "a", yaml: "original", config: { nut: {}, shutdown: { dry_run: false } },
+  revision: "a", yaml: "original", config: { nut: main, shutdown: { dry_run: false } },
   status: { ...dry, dry_run: false, action: "idle", state: { power: "unknown" } },
 };
 
@@ -27,6 +28,15 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
       get valueAsNumber() { return Number(this.value); },
     };
   }
+  ui.warningDialog.showModal = () => {
+    ui.warningDialog.open = true;
+    if (confirm) (confirm(ui.warningText.textContent) ? ui.warningAccept : ui.warningCancel).onclick();
+  };
+  ui.warningDialog.close = value => {
+    ui.warningDialog.open = false;
+    ui.warningDialog.returnValue = value;
+    ui.warningDialog.onclose?.();
+  };
   for (const [,id,body] of read("index.html").matchAll(/<form[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/form>/g)) {
     ui[id].elements = Array.from(body.matchAll(/id="([^"]+)"/g), m => ui[m[1]]);
   }
@@ -47,7 +57,10 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
   const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
     location: {hostname}, window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
     document: Object.assign(document, {
-      querySelectorAll() { return [info]; },
+      querySelectorAll(selector) {
+        if (selector === "#connectionForm input") return [ui.host, ui.ups];
+        return [info];
+      },
       querySelector() { return this.hovered; },
       getElementById: (id) => ui[id],
       createElement: () => ({
@@ -59,7 +72,7 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
       }),
     }),
     Option: function (text) { this.text = text; },
-    AbortSignal, confirm,
+    AbortSignal,
     performance: { now: () => now },
     Date: class extends Date { static now() { return now; } },
     setTimeout(fn) { poll = fn; },
@@ -78,8 +91,10 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
   return {
     ui, replies, writes, reads, document, history, info,
     async openYaml() {
-      await ui.settings.onclick();
+      await ui.editPrimary.onclick();
       await ui.editYaml.onclick();
+      ui.yaml.value += "\n# change";
+      ui.rawForm.oninput();
     },
     login(data = dry) {
       ui.token.value = "test";
@@ -110,11 +125,11 @@ test("disconnect ignores delayed editor loads and preserves an open draft", asyn
   await app.login();
   let release;
   app.replies.push(new Promise((resolve) => { release = resolve; }));
-  const load = app.ui.settings.onclick();
+  const load = app.ui.editPrimary.onclick();
   await app.poll();
   release(config);
   await load;
-  assert.equal(app.ui.configuration.hidden, true);
+  assert.equal(app.ui.device.hidden, true);
   await app.login();
   app.replies.push(config);
   await app.openYaml();
@@ -352,7 +367,7 @@ test("connection test uses the draft, ignores obsolete results and cancel restor
   const { ui } = app;
   const nut = { host: "saved", port: 3493, ups: "ups", authenticate: false };
   app.replies.push({ ...config, config: { ...config.config, nut, poll_seconds: 5 } });
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.host.value = "candidate";
   ui.port.value = "3494";
   assert.equal(ui.secondary.disabled, true);
@@ -412,7 +427,8 @@ test("history marks confirmed intervals without inferring restoration from gaps 
 test("time zone preview can be saved without rewriting server config", async () => {
   const app = dashboard();
   await app.login();
-  app.replies.push({ ...config, config: { ...config.config, power_api_enabled: true } });
+  app.replies.push({ ...config, config: { ...config.config, power_api_enabled: true,
+    updates: {day:0, enabled:false, time:"03:00"} } });
   await app.ui.preferences.onclick();
   app.ui.prefZone.value = "America/New_York";
   app.ui.prefZone.onchange();
@@ -590,7 +606,7 @@ test("disabling scheduled updates allows a cleared time and keeps the last valid
 test("History shows the configured limit and saves a blank field as unlimited", async () => {
   const app = dashboard();
   await app.login();
-  const data = { source: "A", sources: ["A"], history: [], start: 0, end: 1000 };
+  const data = { source: "A @ office:3493", sources: ["A @ office:3493"], history: [], start: 0, end: 1000 };
   const settings = (history_days) => ({ ...config, config: { ...config.config, history_days } });
   app.replies.push(settings(90), data);
   await app.ui.historyNav.onclick();
@@ -598,27 +614,28 @@ test("History shows the configured limit and saves a blank field as unlimited", 
   app.ui.history_days.value = "";
   app.replies.push(settings(0), dry, data);
   await app.ui.retentionForm.onsubmit(submit);
-  assert.equal(app.reads.at(-1), "/api/history?source=A");
+  assert.equal(app.reads.at(-1), "/api/history?source=A%20%40%20office%3A3493&minutes=60");
   assert.equal(app.writes[0].config.history_days, 0);
   assert.equal(app.ui.history_days.value, "");
+  assert.equal(app.ui.notice.textContent, "Changes saved");
 });
 
 test("a failed UPS selection keeps the label paired with the visible history", async () => {
   const app = dashboard();
   await app.login();
-  const data = { source: "A", sources: ["A", "B"], history: [{at:1, power:"online",battery:77,load:15}], start:0, end:1000 };
+  const data = { source: "A @ office:3493", sources: ["A @ office:3493", "B"], history: [{at:1, power:"online",battery:77,load:15}], start:0, end:1000 };
   app.replies.push(config, data);
   await app.ui.historyNav.onclick();
   const { sourceFilter, readings } = app.ui;
-  assert.equal(sourceFilter.value, "A");
+  assert.equal(sourceFilter.value, "A @ office:3493");
   assert.match(readings.innerHTML, /77%/);
   sourceFilter.value = "B";
   const failed = sourceFilter.onchange();
-  assert.equal(sourceFilter.value, "A");
+  assert.equal(sourceFilter.value, "A @ office:3493");
   await failed;
-  assert.equal(sourceFilter.value, "A");
+  assert.equal(sourceFilter.value, "A @ office:3493");
   assert.match(readings.innerHTML, /77%/);
-  app.replies.push({...data, source:"B", history:[]});
+  app.replies.push({...data, source:"B", history:[]}, data);
   sourceFilter.value = "B";
   await sourceFilter.onchange();
   assert.equal(sourceFilter.value, "B");
@@ -668,7 +685,7 @@ test("passwordless reconnect preserves pending changes without a sign-in form", 
   app.replies.push(dry);
   await new Promise(resolve => setImmediate(resolve));
   app.replies.push(config);
-  await app.ui.settings.onclick();
+  await app.ui.editPrimary.onclick();
   app.ui.ups.value = "pending";
   app.ui.connectionForm.oninput();
   await app.poll();
@@ -702,7 +719,7 @@ test("discovery uses the draft host and leaves manual entry available", async ()
   const app = dashboard();
   await app.login();
   app.replies.push(config, { tower: "Office" });
-  await app.ui.settings.onclick();
+  await app.ui.editPrimary.onclick();
   app.ui.host.value = "new.local";
   app.ui.devices.focus = app.ui.ups.focus = () => {};
   await app.ui.discover.onclick();
@@ -763,11 +780,11 @@ test("active power labels follow the request through a failed poll", async () =>
 test("leaving Device clears an unfinished variable description", async () => {
   const app = dashboard();
   await app.login({ ...dry, state:{power:"online",sampled_at:"2026-12-24T00:00:00Z"} });
-  app.replies.push({ ...dry, variables: {} });
+  app.replies.push(config, { ...dry, variables: {} });
   await app.ui.deviceNav.onclick();
   app.ui.variableDescription.textContent = "ups.load · Loading…";
   await app.ui.home.onclick();
-  app.replies.push({ ...dry, variables: {} });
+  app.replies.push(config, { ...dry, variables: {} });
   await app.ui.deviceNav.onclick();
   assert.equal(app.ui.variableDescription.textContent, "");
 });
@@ -776,7 +793,7 @@ test("Device refresh preserves unchanged serial text and updates a changed readi
   const app = dashboard();
   const data = { ...dry, state: { power: "online", sampled_at: "2026-12-24T00:00:00Z" } };
   await app.login(data);
-  app.replies.push({ ...data, variables: {} });
+  app.replies.push(config, { ...data, variables: {} });
   await app.ui.deviceNav.onclick();
   const serial = app.ui.identity.children[2].lastElementChild;
   let writes = 0, text = serial.textContent;
@@ -796,7 +813,7 @@ test("Device refresh preserves unchanged serial text and updates a changed readi
 test("Device ignores late filter input after a disconnect", async () => {
   const app = dashboard();
   await app.login();
-  app.replies.push({ ...dry, variables: {} });
+  app.replies.push(config, { ...dry, variables: {} });
   await app.ui.deviceNav.onclick();
   await app.poll();
   assert.doesNotThrow(() => app.ui.variableFilter.oninput());
@@ -811,7 +828,7 @@ test("Device requests variables immediately and ignores an older summary", async
   const older = app.poll();
   assert.equal(app.reads.at(-1), "/api/status?since=");
   const details = { ...dry, variables: { "ups.serial": "tower-7" } };
-  app.replies.push(details);
+  app.replies.push(config, details);
   await app.ui.deviceNav.onclick();
   assert.equal(app.reads.at(-1), "/api/status?variables=true&since=");
   release(dry);
@@ -832,7 +849,7 @@ test("Device keeps its snapshot during a countdown change and clears unavailable
   const pending = { ...dry, action: "pending", state: { power: "on_battery", sampled_at: 1000 },
     controls: { id: 4, extended: false }, remaining_seconds: 27 };
   await app.login(pending);
-  app.replies.push({ ...pending, variables: { "ups.serial": "tower-7" } });
+  app.replies.push(config, { ...pending, variables: { "ups.serial": "tower-7" } });
   await app.ui.deviceNav.onclick();
   const extended = { ...pending, controls: { id: 4, extended: true }, remaining_seconds: 87 };
   let release;
@@ -854,13 +871,13 @@ test("Device never uses a previous UPS snapshot for a new source", async () => {
   const app = dashboard();
   await app.login();
   const data = { ...dry, ups: "tower", state: { power: "online", sampled_at: 1000 } };
-  app.replies.push({ ...data, variables: { "ups.serial": "tower-7" } });
+  app.replies.push({ ...config, config: {nut:{...main, ups:"tower"}} }, { ...data, variables: { "ups.serial": "tower-7" } });
   await app.ui.deviceNav.onclick();
   assert.equal(app.ui.variableCount.textContent, "1");
   app.replies.push({ ...data, ups: "rack", variables: null });
   await app.poll();
   assert.equal(app.ui.variableCount.textContent, "0");
-  assert.equal(app.ui.identity.children[2].lastElementChild.textContent, "—");
+  assert.equal(app.ui.identity.children.length, 0);
 });
 
 test("refreshes add changed readings to the history already loaded", async () => {
@@ -931,7 +948,7 @@ test("monitor drafts keep secondary registration and the PC connection separate"
   const nut = {host: "office", port: 3493, ups: "desktop", authenticate: true, secondary: true};
   const doc = { ...config, config: {nut, poll_seconds: 5, additional: []} };
   replies.push(doc);
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.ups.focus = () => {};
   ui.addUps.onclick();
   assert.equal(ui.secondaryRow.hidden, true);
@@ -950,14 +967,16 @@ test("monitor drafts keep secondary registration and the PC connection separate"
   const rack = {...nut, ups: "rack", secondary: false};
   assert.deepEqual(writes[0].config.nut, rack);
   assert.equal(writes[0].monitor_only, true);
-  ui.targets.children[0].children[0].onclick();
+  ui.devicePicker.children[0].onclick();
   assert.equal(ui.secondary.checked, true);
-  replies.push({...doc, config: {...doc.config, additional: [rack]}}, dry);
+  const both = {...dry, ...nut, additional:[{...dry, ...rack}]};
+  replies.push({...doc, config: {...doc.config, additional: [rack]}}, both);
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes[1].config, {...doc.config, additional: [rack]});
-  ui.targets.children[1].children[0].onclick();
-  ui.removeUps.onclick();
-  replies.push(doc, dry);
+  replies.push(both, both);
+  await ui.devicePicker.children[1].onclick();
+  await ui.removeUps.onclick();
+  replies.push(doc, {...dry, ...nut});
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes[2].config, doc.config);
 });
@@ -971,26 +990,30 @@ test("monitor details follow the source through reordering and clear on removal"
   await app.login(data);
   assert.equal(ui.power.textContent, "Online");
   assert.equal(ui.monitorList.children[1].children[2].textContent, "Unavailable");
-  replies.push({...data, additional:[missing, {...rack, variables:{"ups.serial":"rack-42"}}]});
+  const doc = {...config, config:{nut:main, additional:[rack,missing]}};
+  replies.push(doc, {...data, additional:[missing, {...rack, variables:{"ups.serial":"rack-42"}}]},
+    {...config, config:{nut:main, additional:[missing, rack]}});
   await ui.monitorList.children[0].children[0].onclick();
-  assert.match(app.reads.at(-1), /source=rack%20%40%20server%3A3493/);
+  assert.match(app.reads.at(-2), /source=rack%20%40%20server%3A3493/);
   assert.equal(ui.identity.children[6].hidden, true);
   assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
   await ui.home.onclick();
-  replies.push(data);
+  replies.push(doc, data);
   await ui.deviceNav.onclick();
   assert.equal(ui.devicePicker.children[0]["aria-pressed"], true);
   assert.equal(ui.identity.children[6].hidden, false);
   assert.equal(ui.identity.children[2].lastElementChild.textContent, "—");
   await ui.home.onclick();
-  replies.push({...data, additional:[{...rack, variables:{"ups.serial":"rack-42"}}]});
+  replies.push({...config, config:{nut:main, additional:[rack]}},
+    {...data, additional:[{...rack, variables:{"ups.serial":"rack-42"}}]});
   await ui.monitorList.children[0].children[0].onclick();
   assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
-  replies.push(dry);
+  replies.push(dry, config);
   await app.poll();
+  assert.equal(ui.devicePicker.children.length, 1);
+  assert.equal(ui.ups.value, "A");
   assert.equal(ui.identity.children[2].lastElementChild.textContent, "—");
   assert.equal(ui.monitors.hidden, true);
-  assert.equal(ui.directory.hidden, true);
 });
 
 test("inspecting and editing another UPS keeps Main UPS pinned to the live primary", async () => {
@@ -1004,7 +1027,8 @@ test("inspecting and editing another UPS keeps Main UPS pinned to the live prima
   assert.equal(ui.primaryName.textContent, "tower");
   assert.equal(ui.source.textContent, "office@3493");
   assert.equal(ui.monitorList.children[0].children[3].children[0].textContent, "0% charge");
-  replies.push(status);
+  const doc = {...config, config:{nut:tower, additional:[rack], poll_seconds:5}};
+  replies.push(doc, status);
   await ui.deviceNav.onclick();
   ui.deviceSearch.value = "office@3494";
   ui.deviceSearch.oninput();
@@ -1015,7 +1039,7 @@ test("inspecting and editing another UPS keeps Main UPS pinned to the live prima
   assert.equal(ui.deviceMetrics.children[1].lastElementChild.textContent, "42 sec");
   assert.equal(ui.pcName.textContent, "tower");
   assert.equal(ui.pcEndpoint.textContent, "office@3493");
-  replies.push(status);
+  replies.push(doc, status);
   await ui.pcSource.onclick();
   assert.equal(ui.devicePicker.children[0].hidden, false);
   assert.equal(ui.deviceRole.textContent, "Main UPS");
@@ -1023,12 +1047,20 @@ test("inspecting and editing another UPS keeps Main UPS pinned to the live prima
   replies.push({ ...config, config: { nut: tower, additional: [rack], poll_seconds: 5 } });
   await ui.monitorList.children[0].children[4].children[1].onclick();
   assert.equal(ui.ups.value, "rack");
-  assert.equal(ui.targets.children[1].children[0]["aria-expanded"], "true");
+  assert.equal(ui.devicePicker.children[1]["aria-pressed"], true);
   assert.match(ui.connectionStats.textContent, /42 sec/);
   ui.host.value = "other";
   ui.connectionForm.oninput({ target: ui.host });
   assert.equal(ui.connectionStats.textContent, "");
   assert.equal(ui.pcName.textContent, "tower");
+  replies.push({...status, additional:[{...rack, state, variables:{"ups.serial":"rack-42"}}]});
+  await app.poll();
+  assert.match(app.reads.at(-1), /source=rack%20%40%20office%3A3494/);
+  ui.host.value = "office";
+  ui.connectionForm.oninput({target:ui.host});
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "rack-42");
+  ui.host.value = "other";
+  ui.connectionForm.oninput({target:ui.host});
   replies.push({ ...dry, ...rack, additional: [{ ...tower, state }] });
   await app.poll();
   assert.equal(ui.pcName.textContent, "rack");
@@ -1067,18 +1099,25 @@ test("timeline aligns devices, filters events and ignores late replies after dri
   assert.equal(ui.lanes.children[0].status.textContent, "Online");
   assert.match(ui.lanes.children[1].children[1].innerHTML, /40 min/);
   assert.match(ui.archiveEvents.innerHTML, /rack&lt;b>/);
-  ui.eventDevice.value = "0";
+  ui.eventDevice.value = "tower @ office:3493";
+  ui.eventType.value = "On battery";
   ui.eventDevice.onchange();
   assert.doesNotMatch(ui.archiveEvents.innerHTML, /rack/);
   let finish;
   replies.push(new Promise(resolve => { finish = resolve; }));
   const slow = ui.timeline15.onclick();
-  replies.push(archive(tower, 2400000));
+  replies.push(archive(tower, 2400000), archive(rack, 1200000));
   await ui.lanes.children[0].children[0].onclick();
   finish(archive(tower, 1000));
   await slow;
-  assert.equal(ui.timeline.hidden, true);
+  assert.equal(ui.timeline.hidden, false);
+  assert.equal(ui.archivePlot.hidden, false);
+  assert.doesNotMatch(reads.at(-2), /end=/);
   assert.equal(ui.sourceFilter.value, "tower @ office:3493");
+  assert.equal(ui.eventDevice.value, "tower @ office:3493");
+  assert.equal(ui.eventType.value, "On battery");
+  assert.match(ui.archiveEvents.innerHTML, /tower/);
+  assert.doesNotMatch(ui.archiveEvents.innerHTML, /rack/);
   assert.equal(ui.readingSection.hidden, false);
 });
 
@@ -1097,7 +1136,7 @@ test("shared polling stays visible when opening saved YAML", async () => {
   const app = dashboard();
   await app.login();
   app.replies.push(config);
-  await app.ui.settings.onclick();
+  await app.ui.editPrimary.onclick();
   assert.equal(app.ui.savedConfig.hidden, true);
   app.ui.showConfig.onclick();
   assert.equal(app.ui.savedConfig.hidden, false);
@@ -1147,7 +1186,7 @@ test("remote hook YAML keeps its revision and pending writes cannot be dismissed
   await app.login();
   const {ui, replies, writes} = app;
   replies.push(config);
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.openHooks.onclick();
   ui.hookCode.value = "local";
   const doc = {revision:"r1", yaml:"# preserved\n[]", entries:[]};
@@ -1175,7 +1214,7 @@ test("reopening a dismissed hook editor always starts a new read", async () => {
   await app.login();
   const {ui, replies, writes} = app;
   replies.push(config);
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   const doc = {revision:"r1", yaml:"[]", entries:[]};
   for (const code of ["first", "next"]) {
     ui.openHooks.onclick();
@@ -1193,7 +1232,7 @@ test("hook argument fields preserve literal paths, spaces and empty arguments", 
   await app.login();
   const {ui, replies, writes} = app;
   replies.push(config);
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.openHooks.onclick();
   ui.hookCode.value = "local";
   const doc = {revision:"r1", yaml:"[]", entries:[]};
@@ -1218,8 +1257,8 @@ test("UPS credentials stay out of YAML drafts and do not follow a new UPS", asyn
   const doc = {...config, config:{nut, poll_seconds:5, additional:[rack]}};
   await app.login();
   replies.push(doc);
-  await ui.settings.onclick();
-  ui.targets.children[1].children[0].onclick();
+  await ui.editPrimary.onclick();
+  ui.devicePicker.children[1].onclick();
   assert.equal(ui.nutUsername.value, "operator");
   assert.equal(ui.nutPassword.value, "");
   assert.equal(ui.nutPassword.placeholder, "Saved");
@@ -1228,13 +1267,13 @@ test("UPS credentials stay out of YAML drafts and do not follow a new UPS", asyn
   await ui.test.onclick();
   assert.deepEqual(writes[0].passwords, {"0":"replacement"});
   assert.deepEqual(writes[0].config.nut, rack);
-  ui.targets.children[0].children[0].onclick();
+  ui.devicePicker.children[0].onclick();
   assert.equal(ui.nutPassword.value, "");
   replies.push(doc, dry);
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes[1].passwords, {"1":"replacement"});
   assert.equal(JSON.stringify(writes[1].config).includes("replacement"), false);
-  ui.targets.children[1].children[0].onclick();
+  ui.devicePicker.children[1].onclick();
   assert.equal(ui.nutPassword.value, "");
   ui.addUps.onclick();
   assert.equal(ui.nutUsername.value, "");
@@ -1248,11 +1287,11 @@ test("a pending password cannot follow the device to another server", async () =
   const doc = {...config, config:{nut, poll_seconds:5, additional:[{...nut, ups:"rack"}]}};
   await app.login();
   replies.push(doc);
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.nutUsername.value = "operator";
   ui.nutPassword.value = "pending";
-  ui.targets.children[1].children[0].onclick();
-  ui.targets.children[0].children[0].onclick();
+  ui.devicePicker.children[1].onclick();
+  ui.devicePicker.children[0].onclick();
   assert.equal(ui.nutPassword.placeholder, "New password entered");
   ui.host.value = "other";
   ui.connectionForm.oninput({target:ui.host});
@@ -1275,7 +1314,7 @@ test("moving a disabled login to a different endpoint never carries its credenti
   await app.login();
   const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, username:"user", credential:"id"};
   replies.push({...config, config:{nut, poll_seconds:5}});
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.host.value = "new-server";
   ui.connectionForm.oninput({target:ui.host});
   assert.equal(ui.nutPassword.placeholder, "Re-enter password");
@@ -1294,7 +1333,7 @@ test("the password hint follows username removal and unavailable credentials", a
   const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, username:"user", credential:"id"};
   const doc = {...config, config:{nut, poll_seconds:5}};
   replies.push(doc);
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.nutUsername.value = "";
   ui.connectionForm.oninput({target:ui.nutUsername});
   assert.equal(ui.nutPassword.placeholder, "");
@@ -1312,7 +1351,7 @@ test("the password hint follows username removal and unavailable credentials", a
   assert.equal(writes.at(-1).config.nut.credential, undefined);
   ui.connectioncancel.onclick();
   replies.push({...doc, missing_credentials:["id"]});
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   assert.equal(ui.nutPassword.placeholder, "Re-enter password");
 });
 
@@ -1323,7 +1362,7 @@ test("turning off an unavailable login drops its unusable reference on save", as
   const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, username:"user", credential:"id"};
   const doc = {...config, config:{nut, poll_seconds:5}, missing_credentials:["id"]};
   replies.push(doc);
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.authenticate.checked = false;
   ui.authenticate.onchange();
   replies.push({connected:true}, doc, dry);
@@ -1343,11 +1382,11 @@ test("clearing a username discards the pending password after switching devices"
   await app.login();
   const nut = {host:"server", ups:"desktop", port:3493, authenticate:true};
   replies.push({...config, config:{nut, poll_seconds:5, additional:[{...nut, ups:"rack"}]}});
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.nutUsername.value = "operator";
   ui.nutPassword.value = "pending";
-  ui.targets.children[1].children[0].onclick();
-  ui.targets.children[0].children[0].onclick();
+  ui.devicePicker.children[1].onclick();
+  ui.devicePicker.children[0].onclick();
   ui.nutUsername.value = "";
   ui.connectionForm.oninput({target:ui.nutUsername});
   assert.equal(ui.nutPassword.placeholder, "");
@@ -1363,7 +1402,7 @@ test("a polling edit preserves an already disabled unavailable login", async () 
   const nut = {host:"server", ups:"desktop", port:3493, authenticate:false, secondary:false, username:"user", credential:"id"};
   const doc = {...config, config:{nut, poll_seconds:5}, missing_credentials:["id"]};
   replies.push(doc);
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.poll_seconds.value = "7";
   replies.push(doc, dry);
   await ui.connectionForm.onsubmit(submit);
@@ -1381,12 +1420,12 @@ test("disabling authentication discards both parts of a draft replacement", asyn
     const rack = {host:"server", ups:"rack", port:3493, authenticate:false, secondary:false};
     const doc = {...config, config:{nut, poll_seconds:5, additional:[rack]}};
     replies.push(doc);
-    await ui.settings.onclick();
+    await ui.editPrimary.onclick();
     ui.nutUsername.value = "replacement";
     ui.nutPassword.value = "pending";
     if (switchDevice) {
-      ui.targets.children[1].children[0].onclick();
-      ui.targets.children[0].children[0].onclick();
+      ui.devicePicker.children[1].onclick();
+      ui.devicePicker.children[0].onclick();
     }
     ui.authenticate.checked = false;
     ui.authenticate.onchange();
@@ -1406,10 +1445,10 @@ test("disconnect restores saved login pairs and invalidates the connection test"
   const rack = {...nut, ups:"rack", username:"second", credential:"two"};
   const doc = {...config, config:{nut, poll_seconds:5, additional:[rack]}};
   replies.push(doc);
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.nutUsername.value = "new-first";
   ui.nutPassword.value = "first-replacement";
-  ui.targets.children[1].children[0].onclick();
+  ui.devicePicker.children[1].onclick();
   ui.nutUsername.value = "new-second";
   ui.nutPassword.value = "second-replacement";
   replies.push({connected:true});
@@ -1421,13 +1460,12 @@ test("disconnect restores saved login pairs and invalidates the connection test"
   assert.equal(ui.nutPassword.value, "");
   assert.equal(ui.nutUsername.value, "second");
   assert.equal(ui.nutPassword.placeholder, "Saved");
-  ui.targets.children[0].children[0].onclick();
+  ui.devicePicker.children[0].onclick();
   assert.equal(ui.nutUsername.value, "first");
   assert.equal(ui.nutPassword.placeholder, "Saved");
-  replies.push(doc, dry);
+  assert.equal(ui.connectionsave.disabled, true);
   await ui.connectionForm.onsubmit(submit);
-  assert.equal(writes.at(-1).passwords, undefined);
-  assert.deepEqual(writes.at(-1).config, doc.config);
+  assert.equal(writes.length, 1);
 });
 
 test("editing and restoring the address cannot pair a discarded replacement with the saved password", async () => {
@@ -1437,7 +1475,7 @@ test("editing and restoring the address cannot pair a discarded replacement with
   const nut = {host:"server", ups:"desktop", port:3493, authenticate:true, secondary:false,
     username:"original", credential:"id"};
   replies.push({...config, config:{nut, poll_seconds:5}});
-  await ui.settings.onclick();
+  await ui.editPrimary.onclick();
   ui.nutUsername.value = "replacement";
   ui.nutPassword.value = "pending";
   for (const host of ["other", "server"]) {
@@ -1465,19 +1503,19 @@ test("choose a main UPS and prioritize backup power without moving credentials",
   const network = {...nut, ups:"network", backup_priority:1};
   const doc = {...config, config:{nut:{...nut, authenticate:true, secondary:true}, poll_seconds:5, additional:[rack,network]}};
   replies.push(doc);
-  await ui.settings.onclick();
-  ui.targets.children[1].children[0].onclick();
+  await ui.editPrimary.onclick();
+  ui.devicePicker.children[1].onclick();
   ui.backupPriority.value = "1";
   ui.backupPriority.onchange();
-  assert.equal(ui.targets.children[1].children[0].children[1].textContent, "Backup 1");
-  assert.equal(ui.targets.children[2].children[0].children[1].textContent, "Backup 2");
+  assert.equal(ui.devicePicker.children[1].children[0].children[1].textContent, "Backup 1");
+  assert.equal(ui.devicePicker.children[2].children[0].children[1].textContent, "Backup 2");
   replies.push({connected:true});
   await ui.test.onclick();
   assert.deepEqual(writes.at(-1).config.nut, rack);
-  ui.makeMain.onclick();
+  await ui.makeMain.onclick();
   assert.equal(ui.makeMain.hidden, false);
   accept = true;
-  ui.makeMain.onclick();
+  await ui.makeMain.onclick();
   assert.equal(ui.makeMain.hidden, true);
   assert.equal(ui.ups.value, "rack");
   assert.equal(ui.nutUsername.value, "demo");
@@ -1497,12 +1535,12 @@ test("inserting a backup into an occupied slot preserves the existing order", as
       ...nut, ups, backup_priority:existing[i],
     }));
     replies.push({...config, config:{nut, poll_seconds:5, additional}});
-    await ui.settings.onclick();
-    ui.targets.children[3].children[0].onclick();
+    await ui.editPrimary.onclick();
+    ui.devicePicker.children[3].onclick();
     ui.backupPriority.value = String(rank);
     ui.backupPriority.onchange();
     [...shifted,rank].forEach((n,i) => {
-      assert.equal(ui.targets.children[i+1].children[0].children[1].textContent, "Backup " + n);
+      assert.equal(ui.devicePicker.children[i+1].children[0].children[1].textContent, "Backup " + n);
     });
   }
 });
@@ -1540,4 +1578,595 @@ test("a slow backup check replaces the online link until the feed replies", asyn
   assert.equal(typeof badge.onclick, "function");
   await app.poll();
   assert.equal(badge.hidden, true);
+});
+
+test("unchanged, restored and switched device fields do not prompt or write", async () => {
+  let prompts = 0;
+  const app = dashboard(false, () => { prompts++; return false; });
+  const { ui, replies, writes } = app;
+  const rack = {...main, ups:"rack"};
+  const settings = {...config, config:{nut:main, additional:[rack], poll_seconds:5}};
+  const status = {...dry, additional:[{...dry, ...rack}]};
+  await app.login(status);
+  replies.push(settings, status);
+  await ui.deviceNav.onclick();
+  assert.equal(ui.connectionsave.disabled, true);
+  ui.deviceSearch.value = "rack";
+  ui.deviceSearch.oninput();
+  replies.push(status);
+  await ui.devicePicker.children[1].onclick();
+  assert.equal(ui.connectionsave.disabled, true);
+  ui.ups.value = "other";
+  ui.connectionForm.oninput({target:ui.ups});
+  assert.equal(ui.connectionsave.disabled, false);
+  await ui.home.onclick();
+  assert.equal(prompts, 1);
+  assert.equal(ui.device.hidden, false);
+  ui.ups.value = "rack";
+  ui.connectionForm.oninput({target:ui.ups});
+  assert.equal(ui.connectionsave.disabled, true);
+  await ui.connectionForm.onsubmit(submit);
+  assert.equal(writes.length, 0);
+  ui.addUps.onclick();
+  assert.equal(ui.connectionsave.disabled, true);
+  ui.ups.value = "server";
+  ui.connectionForm.oninput({target:ui.ups});
+  assert.equal(ui.connectionsave.disabled, false);
+  ui.ups.value = "";
+  ui.connectionForm.oninput({target:ui.ups});
+  assert.equal(ui.connectionsave.disabled, true);
+  replies.push(status);
+  await ui.removeUps.onclick();
+  assert.equal(ui.connectionsave.disabled, true);
+  await ui.home.onclick();
+  assert.equal(ui.device.hidden, true);
+  assert.equal(prompts, 1);
+});
+
+test("save follows effective rule, YAML and preference values", async () => {
+  const app = dashboard();
+  const { ui, replies } = app;
+  await app.login();
+  replies.push(config);
+  await ui.rules.onclick();
+  assert.equal(ui.editorsave.disabled, true);
+  ui.dry_run.checked = true;
+  ui.editorForm.oninput();
+  assert.equal(ui.editorsave.disabled, false);
+  ui.dry_run.checked = false;
+  ui.editorForm.oninput();
+  assert.equal(ui.editorsave.disabled, true);
+  Object.defineProperty(ui.battery_below, "valueAsNumber", {value:NaN});
+  ui.battery_belowEnabled.checked = true;
+  ui.battery_belowEnabled.onchange();
+  ui.editorForm.onchange();
+  assert.equal(ui.editorsave.disabled, false);
+  ui.battery_belowEnabled.checked = false;
+  ui.battery_belowEnabled.onchange();
+  ui.editorForm.onchange();
+  assert.equal(ui.editorsave.disabled, true);
+  ui.editorcancel.onclick();
+  replies.push(config);
+  await ui.editPrimary.onclick();
+  await ui.editYaml.onclick();
+  assert.equal(ui.rawsave.disabled, true);
+  ui.yaml.value += "# edit";
+  ui.rawForm.oninput();
+  assert.equal(ui.rawsave.disabled, false);
+  ui.yaml.value = config.yaml;
+  ui.rawForm.oninput();
+  assert.equal(ui.rawsave.disabled, true);
+  ui.rawcancel.onclick();
+  replies.push(config);
+  await ui.preferences.onclick();
+  assert.equal(ui.prefssave.disabled, true);
+  ui.prefZone.value = "UTC";
+  ui.prefsForm.oninput();
+  assert.equal(ui.prefssave.disabled, false);
+  ui.prefZone.value = ui.timezone.value;
+  ui.prefsForm.oninput();
+  assert.equal(ui.prefssave.disabled, true);
+});
+
+test("backup positions reflect configured feeds, including sparse YAML ranks", async () => {
+  const app = dashboard();
+  await app.login();
+  const { ui, replies } = app;
+  const options = [];
+  ui.backupPriority.add = option => options.push(option.text);
+  ui.backupPriority.replaceChildren = () => { options.length = 0; };
+  replies.push({...config, config:{nut:main, additional:[{...main, ups:"rack"}, {...main, ups:"aux", backup_priority:15}]}});
+  await ui.editPrimary.onclick();
+  ui.devicePicker.children[1].onclick();
+  assert.deepEqual(options, ["Monitor only", "Backup 1", "Backup 15 · aux"]);
+  ui.backupPriority.value = "1";
+  ui.backupPriority.onchange();
+  ui.devicePicker.children[2].onclick();
+  assert.deepEqual(options, ["Monitor only", "Backup 1 · rack", "Backup 2", "Backup 15"]);
+  ui.backupPriority.value = "";
+  ui.backupPriority.onchange();
+  assert.ok(options.includes("Backup 15"));
+});
+
+test("time navigation keeps one UPS chart and timeline together and previews without requests", async () => {
+  const app = dashboard();
+  const { ui, reads, replies } = app;
+  const end = Date.parse("2026-03-08T16:00:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "America/New_York";
+  const data = {source:"A @ office:3493", sources:[], history:[{at:end, power:"online", battery:60}], start:end-3600000, end};
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  assert.equal(ui.timeline.hidden, false);
+  assert.equal(ui.lanes.children.length, 1);
+  assert.equal(ui.eventDevice.hidden, true);
+  assert.match(ui.archivePlot.innerHTML, /60%/);
+  assert.equal(ui.scrub.max, 660);
+  const count = reads.length;
+  ui.scrub.value = 180;
+  ui.scrub.oninput();
+  assert.match(ui.scrubTime.textContent, /04:00/);
+  assert.equal(reads.length, count);
+  const at = Date.parse("2026-03-08T08:00:00Z");
+  replies.push({...data, start:at-3600000, end:at});
+  await ui.scrub.onchange();
+  assert.match(reads.at(-1), new RegExp("end=" + at + "&source=.*&minutes=60"));
+  replies.push({...data, start:at-900000, end:at});
+  await ui.timeline15.onclick();
+  assert.match(reads.at(-1), new RegExp("end=" + at + "&source=.*&minutes=15"));
+  replies.push(data);
+  await ui.now.onclick();
+  assert.doesNotMatch(reads.at(-1), /end=/);
+  assert.equal(ui.newer.disabled, true);
+  assert.equal(ui.archive["aria-busy"], undefined);
+});
+
+test("View history preserves the Overview window including older restorations", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const history = [{at:14000000, power:"on_battery"}, {at:14400000, power:"online"}];
+  const end = 21600000;
+  await app.login({...dry, generated_at_ms:end, history});
+  ui.range360.onclick();
+  assert.match(ui.events.innerHTML, /Power restored/);
+  ui.eventSection.scrollIntoView = () => {};
+  replies.push(config, {source:"A @ office:3493", sources:[], start:0, end, history});
+  await ui.allEvents.onclick();
+  assert.match(reads.at(-1), /end=21600000&source=.*&minutes=360/);
+  assert.match(ui.archiveEvents.innerHTML, /Power restored/);
+});
+
+test("a delayed navigation cannot replace a main UPS confirmation", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  await app.login();
+  replies.push({...config, config:{nut:main, additional:[{...main, ups:"rack"}]}});
+  await ui.editPrimary.onclick();
+  ui.devicePicker.children[1].onclick();
+  ui.poll_seconds.value = "7";
+  ui.connectionForm.oninput({target:ui.poll_seconds});
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  const navigation = ui.preferences.onclick();
+  const promotion = ui.makeMain.onclick();
+  release(config);
+  await navigation;
+  assert.match(ui.warningText.textContent, /Make rack/);
+  ui.warningAccept.onclick();
+  await promotion;
+  assert.equal(ui.ups.value, "rack");
+  assert.equal(ui.poll_seconds.value, "7");
+  assert.equal(ui.device.hidden, false);
+});
+
+test("discard and rule saves retain the saved UPS without warning about a deleted draft", async () => {
+  const app = dashboard(false, () => true);
+  const {ui, replies} = app;
+  const rack = {...main, ups:"rack"};
+  const settings = {...config, config:{...config.config, additional:[rack], poll_seconds:5}};
+  const status = {...dry, additional:[{...dry, ...rack}]};
+  await app.login(status);
+  replies.push(settings, status);
+  await ui.editPrimary.onclick();
+  await ui.devicePicker.children[1].onclick();
+  ui.ups.value = "renamed";
+  ui.connectionForm.oninput({target:ui.ups});
+  replies.push(settings);
+  await ui.rules.onclick();
+  assert.equal(ui.ups.value, "rack");
+  assert.equal(ui.notice.textContent, "");
+  ui.dry_run.checked = true;
+  replies.push(settings, status);
+  await ui.editorForm.onsubmit(submit);
+  assert.equal(ui.ups.value, "rack");
+  ui.addUps.onclick();
+  ui.ups.value = "draft";
+  ui.connectionForm.oninput({target:ui.ups});
+  await ui.editYaml.onclick();
+  assert.equal(ui.notice.textContent, "");
+  assert.equal(ui.ups.value, "A");
+});
+
+test("live ranges stay live and rapid slider changes accumulate until a response arrives", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-07-09T10:00:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(config, data, data);
+  await ui.historyNav.onclick();
+  await ui.timeline360.onclick();
+  assert.doesNotMatch(reads.at(-1), /end=/);
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  ui.scrub.value--;
+  const first = ui.scrub.onchange();
+  ui.scrub.value--;
+  const at = end - 120000;
+  replies.push({...data, end:at});
+  await ui.scrub.onchange();
+  assert.match(reads.at(-1), new RegExp("end=" + at));
+  release(data);
+  await first;
+  assert.equal(ui.scrub.value, 598);
+  ui.scrub.value--;
+  await ui.scrub.onchange();
+  assert.equal(ui.scrub.value, 598);
+});
+
+test("failed device validation reveals the collapsed Connection panel", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  await app.login();
+  replies.push(config);
+  await ui.addMonitor.onclick();
+  assert.equal(ui.connectionsave.disabled, true);
+  ui.host.value = "new-host";
+  ui.connectionForm.oninput({target:ui.host});
+  ui.connectionPanel.open = false;
+  ui.connectionForm.reportValidity = () => {
+    ui.ups.oninvalid();
+    return false;
+  };
+  ui.devicePicker.children[0].onclick();
+  assert.equal(ui.connectionPanel.open, true);
+  assert.equal(ui.ups.value, "");
+});
+
+test("a saved source can jump over long gaps while other UPS devices keep reporting", async () => {
+  const app = dashboard();
+  const {ui, reads, replies} = app;
+  await app.login();
+  const end = 31 * 86400000;
+  const live = {source:"A @ office:3493", sources:["retired"], history:[], end, start:end-3600000, older:end-3600001};
+  const retired = {...live, source:"retired", older:86400000};
+  replies.push(config, live, retired, live);
+  await ui.historyNav.onclick();
+  ui.sourceFilter.value = "retired";
+  await ui.sourceFilter.onchange();
+  replies.push({...retired, end:86400000, start:82800000, older:null}, live);
+  await ui.older.onclick();
+  assert.match(reads.at(-2), /end=86400000&source=retired/);
+  assert.equal(ui.older.disabled, true);
+});
+
+test("Devices refreshes changed roles but preserves edits made during the reload", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const rack = {...main, ups:"rack", backup_priority:1};
+  const settings = {...config, config:{nut:main, additional:[rack], poll_seconds:5}};
+  const status = {...dry, additional:[{...dry, ...rack}]};
+  await app.login(status);
+  replies.push(settings, status);
+  await ui.deviceNav.onclick();
+  const next = {...rack, backup_priority:2};
+  const extra = {...main, ups:"tower"};
+  const changed = {...settings, revision:"b", config:{...settings.config, additional:[next, extra]}};
+  replies.push({...dry, additional:[{...dry, ...next}, {...dry, ...extra}]}, changed);
+  await app.poll();
+  assert.equal(ui.devicePicker.children.length, 3);
+  assert.match(ui.devicePicker.children[1].children[0].children[1].textContent, /Backup 2/);
+  let release;
+  replies.push(status, new Promise(resolve => {release = resolve;}));
+  const refreshing = app.poll();
+  await new Promise(resolve => setImmediate(resolve));
+  ui.poll_seconds.value = "8";
+  ui.connectionForm.oninput({target:ui.poll_seconds});
+  release(settings);
+  await refreshing;
+  assert.equal(ui.poll_seconds.value, "8");
+  assert.equal(ui.connectionsave.disabled, false);
+  assert.match(ui.notice.textContent, /changed elsewhere/);
+  ui.notice.textContent = "Save failed";
+  replies.push(status);
+  await app.poll();
+  assert.equal(ui.notice.textContent, "Save failed");
+});
+
+test("History applies typed dates once and redraws at the new width after reconnect", async () => {
+  const app = dashboard(true);
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-30T12:00:00Z");
+  const status = {...dry, generated_at_ms:end};
+  replies.push(status);
+  await new Promise(resolve => setImmediate(resolve));
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:[], history:[{at:end, power:"online", battery:60}], start:end-3600000, end};
+  ui.archivePlot.clientWidth = 910;
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  const count = reads.length;
+  ui.jump.onkeydown({key:"1"});
+  ui.jump.value = "2026-01-30";
+  ui.jump.onchange();
+  assert.equal(ui.jump.value, "2026-01-30");
+  assert.equal(reads.length, count);
+  ui.jump.value = "2026-12-29";
+  replies.push(data);
+  await ui.jump.onkeydown({key:"Enter", preventDefault() {}});
+  assert.match(reads.at(-1), new RegExp("end=" + Date.parse("2026-12-29T23:59:59.999Z")));
+  await app.poll();
+  ui.archivePlot.clientWidth = 0;
+  app.document.onvisibilitychange();
+  assert.match(ui.archivePlot.innerHTML, /viewBox="0 0 910 230"/);
+  ui.archivePlot.clientWidth = 660;
+  replies.push(status);
+  await ui.retry.onclick();
+  assert.match(ui.archivePlot.innerHTML, /viewBox="0 0 660 230"/);
+});
+
+test("renaming a draft to another configured UPS cannot borrow its readings or history", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const additional = ["rack", "tower"].map(ups => ({...main, ups}));
+  const status = {...dry, additional:additional.map(nut => ({...dry, ...nut}))};
+  await app.login(status);
+  replies.push({...config, config:{nut:main, additional}}, status);
+  await ui.editPrimary.onclick();
+  await ui.devicePicker.children[1].onclick();
+  assert.equal(ui.deviceHistory.disabled, false);
+  ui.ups.value = "tower";
+  ui.connectionForm.oninput({target:ui.ups});
+  assert.equal(ui.deviceHistory.disabled, true);
+  assert.equal(ui.deviceMetrics.hidden, false);
+  assert.equal(ui.deviceMetrics.children[0].lastElementChild.textContent, "—");
+  ui.ups.value = "rack";
+  ui.connectionForm.oninput({target:ui.ups});
+  assert.equal(ui.deviceHistory.disabled, false);
+});
+
+test("a failed password save after disconnect leaves a clean connection disabled", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  await app.login();
+  const nut = {...main, authenticate:true, username:"user", credential:"one"};
+  replies.push({...config, config:{nut, poll_seconds:5}});
+  await ui.editPrimary.onclick();
+  ui.nutPassword.value = "replacement";
+  ui.connectionForm.oninput({target:ui.nutPassword});
+  assert.equal(ui.connectionsave.disabled, false);
+  let fail;
+  replies.push(new Promise((_, reject) => { fail = reject; }));
+  const save = ui.connectionForm.onsubmit(submit);
+  await app.poll();
+  fail(new Error("Save failed"));
+  await save;
+  await app.login();
+  assert.equal(ui.nutPassword.value, "");
+  assert.equal(ui.connectionsave.disabled, true);
+});
+
+test("clicking a range as a typed date loses focus preserves both changes", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-30T12:00:00Z");
+  const cutoff = Date.parse("2026-12-29T23:59:59.999Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  ui.jump.onkeydown({key:"1"});
+  ui.jump.value = "2026-12-29";
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  ui.jump.onpointerdown();
+  const blur = ui.jump.onblur();
+  replies.push({...data, end:cutoff, start:cutoff-21600000});
+  await ui.timeline360.onclick();
+  release(data);
+  await blur;
+  assert.match(reads.at(-1), new RegExp("end=" + cutoff + "&source=.*&minutes=360"));
+  assert.equal(ui.jump.value, "2026-12-29");
+  assert.equal(ui.timeline360["aria-pressed"], true);
+});
+
+test("recreating an identical removed UPS restores its readings without a save", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const rack = {...main, ups:"rack"};
+  const status = {...dry, additional:[{...dry, ...rack}]};
+  await app.login(status);
+  replies.push({...config, config:{nut:main, additional:[rack]}}, status);
+  await ui.editPrimary.onclick();
+  await ui.devicePicker.children[1].onclick();
+  replies.push({...status, variables:{"ups.serial":"office-42"}});
+  await ui.removeUps.onclick();
+  assert.equal(ui.identity.children[2].lastElementChild.textContent, "office-42");
+  ui.addUps.onclick();
+  ui.ups.value = "rack";
+  ui.connectionForm.oninput({target:ui.ups});
+  assert.equal(ui.connectionsave.disabled, true);
+  assert.equal(ui.deviceHistory.disabled, false);
+  assert.equal(ui.deviceMetrics.hidden, false);
+});
+
+test("History extends date and time limits past midnight without moving the selected window", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-29T22:00:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  assert.equal(ui.jump.max, "2026-12-29");
+  const period = ui.period.textContent;
+  const next = Date.parse("2026-12-30T01:30:00Z");
+  replies.push({...dry, generated_at_ms:next});
+  await app.poll();
+  assert.equal(ui.jump.max, "2026-12-30");
+  assert.equal(ui.jump.value, "2026-12-29");
+  assert.equal(ui.period.textContent, period);
+  assert.equal(ui.scrub.max, 1440);
+  ui.jump.value = "2026-12-30";
+  replies.push({...data, start:next-3600000, end:next});
+  await ui.jump.onchange();
+  assert.match(reads.at(-1), new RegExp("end=" + Date.parse("2026-12-30T23:59:59.999Z")));
+  assert.equal(ui.scrub.max, 90);
+});
+
+test("a range click during History reentry keeps the newly requested UPS", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  await app.login({...dry, additional:[{...dry, ups:"rack"}]});
+  const data = {source:"A @ office:3493", sources:[], history:[], start:0, end:3600000};
+  const rack = {...data, source:"rack @ office:3493"};
+  replies.push(config, data, rack);
+  await ui.historyNav.onclick();
+  await ui.home.onclick();
+  let release;
+  replies.push(config, new Promise(resolve => { release = resolve; }));
+  const opening = ui.monitorList.children[0].children[4].children[0].onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(reads.at(-1), /source=rack.*minutes=60/);
+  replies.push(rack, data);
+  await ui.timeline360.onclick();
+  assert.match(reads.at(-2), /source=rack.*minutes=360/);
+  release(rack);
+  await opening;
+  assert.equal(ui.sourceFilter.value, rack.source);
+});
+
+test("a disabled login survives an address round trip across device switches", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  const nut = {...main, username:"user", credential:"saved"};
+  const rack = {...main, ups:"rack"};
+  const status = {...dry, additional:[{...dry, ...rack}]};
+  await app.login(status);
+  replies.push({...config, config:{nut, additional:[rack], poll_seconds:5}}, status);
+  await ui.editPrimary.onclick();
+  ui.host.value = "new-server";
+  ui.connectionForm.oninput({target:ui.host});
+  await ui.devicePicker.children[1].onclick();
+  await ui.devicePicker.children[0].onclick();
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes.at(-1).config.nut.credential, undefined);
+  ui.host.value = "office";
+  ui.connectionForm.oninput({target:ui.host});
+  assert.equal(ui.connectionsave.disabled, true);
+  replies.push({connected:true});
+  await ui.test.onclick();
+  assert.equal(writes.at(-1).config.nut.credential, "saved");
+});
+
+test("selecting a saved UPS drops an untouched addition without losing other edits", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const rack = {...main, ups:"rack"};
+  const status = {...dry, additional:[{...dry, ...rack}]};
+  await app.login(status);
+  replies.push({...config, config:{nut:main, additional:[rack], poll_seconds:5}}, status);
+  await ui.editPrimary.onclick();
+  ui.poll_seconds.value = "8";
+  ui.connectionForm.oninput({target:ui.poll_seconds});
+  ui.addUps.onclick();
+  ui.connectionForm.reportValidity = () => false;
+  await ui.devicePicker.children[1].onclick();
+  assert.equal(ui.ups.value, "rack");
+  assert.equal(ui.devicePicker.children.length, 2);
+  assert.equal(ui.poll_seconds.value, "8");
+  assert.equal(ui.connectionsave.disabled, false);
+});
+
+test("clearing a newly promoted main UPS cannot remove it when switching devices", async () => {
+  const app = dashboard(false, () => true);
+  const {ui, replies} = app;
+  await app.login();
+  replies.push(config);
+  await ui.editPrimary.onclick();
+  ui.addUps.onclick();
+  ui.ups.value = "rack";
+  ui.connectionForm.oninput({target:ui.ups});
+  await ui.makeMain.onclick();
+  ui.ups.value = "";
+  ui.connectionForm.oninput({target:ui.ups});
+  ui.connectionForm.reportValidity = () => !!ui.ups.value;
+  await ui.devicePicker.children[1].onclick();
+  replies.push(dry);
+  await app.poll();
+  assert.equal(ui.dashboard.hidden, false);
+  assert.equal(ui.devicePicker.children.length, 2);
+  assert.equal(ui.devicePicker.children[0]["aria-pressed"], true);
+  assert.equal(ui.ups.value, "");
+  assert.equal(ui.connectionsave.disabled, false);
+});
+
+test("date steps build on the pending date and roll back if navigation fails", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-30T12:00:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  ui.jump.value = "2026-12-29";
+  const first = ui.jump.onchange();
+  assert.equal(ui.jump.value, "2026-12-29");
+  ui.jump.value = "2026-12-28";
+  await ui.jump.onchange();
+  assert.match(reads.at(-1), new RegExp("end=" + Date.parse("2026-12-28T23:59:59.999Z")));
+  release(data);
+  await first;
+  assert.equal(ui.jump.value, "2026-12-30");
+});
+
+test("History holds relative jumps until the requested readings arrive and resets on disconnect", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const end = Date.parse("2026-12-30T12:00:00Z");
+  const status = {...dry, generated_at_ms:end};
+  await app.login(status);
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:["rack"], history:[], start:end-3600000, end, older:end-3600001};
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  assert.equal(ui.older.disabled, false);
+  let release;
+  replies.push(new Promise(resolve => {release = resolve;}), data);
+  ui.sourceFilter.value = "rack";
+  const switchUps = ui.sourceFilter.onchange();
+  assert.equal(ui.older.disabled, true);
+  release({...data, source:"rack", older:end-86400000});
+  await switchUps;
+  assert.equal(ui.older.disabled, false);
+  replies.push(new Promise(resolve => {release = resolve;}));
+  ui.jump.value = "2026-12-29";
+  const moving = ui.jump.onchange();
+  assert.equal(ui.scrub.disabled, true);
+  await app.poll();
+  await app.login(status);
+  release(data);
+  await moving;
+  assert.equal(ui.jump.value, "2026-12-30");
+  assert.equal(ui.scrub.disabled, false);
+  assert.equal(ui.older.disabled, false);
+  assert.equal(ui.sourceFilter.value, "rack");
+  assert.equal(ui.archive["aria-busy"], undefined);
 });
