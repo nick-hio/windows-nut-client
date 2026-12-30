@@ -1,5 +1,5 @@
 //! One-shot readiness event shared by the update helper and replacement.
-//! It survives filesystem failures, including a locked history gap marker.
+//! Rollback can acknowledge polling even when storage remains unavailable.
 use anyhow::{Result, ensure};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::{
@@ -8,6 +8,8 @@ use windows_sys::Win32::{
         CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
     },
 };
+
+pub const RESTORE_EVENT: &str = r"Global\WNC-Ready-Restore-";
 
 pub struct Ready {
     pub name: String,
@@ -28,9 +30,17 @@ fn owned(handle: HANDLE) -> std::io::Result<OwnedHandle> {
 
 impl Ready {
     pub fn create() -> Result<Self> {
+        Self::for_restart(true)
+    }
+    pub fn for_restart(candidate: bool) -> Result<Self> {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce)?;
-        let name = format!("Global\\WNC-Ready-{:032x}", u128::from_le_bytes(nonce));
+        let prefix = if candidate {
+            r"Global\WNC-Ready-"
+        } else {
+            RESTORE_EVENT
+        };
+        let name = format!("{prefix}{:032x}", u128::from_le_bytes(nonce));
         // SAFETY: null selects the default ACL. The UTF-16 name is NUL terminated.
         let handle = owned(unsafe { CreateEventW(std::ptr::null(), 1, 0, wide(&name).as_ptr()) })?;
         Ok(Self { name, handle })

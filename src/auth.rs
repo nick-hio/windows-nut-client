@@ -89,16 +89,27 @@ impl Auth {
         }
     }
     #[cfg(any(windows, test))]
-    pub fn finish_migration(&mut self, path: &Path) {
-        if let Some(temp) = self.pending.take()
-            && storage::publish(path, temp, false).is_err()
-        {
+    pub fn confirm_update(
+        &mut self,
+        path: &Path,
+        accept: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        anyhow::ensure!(!self.locked, "Dashboard credentials unavailable");
+        if let Some(temp) = self.pending.take() {
+            // Keep the old verifier until the helper accepts this monitor.
+            // If interrupted, both generations can read matching credentials.
             self.locked = true;
-            crate::log::record(
-                path.parent().unwrap(),
-                "Cannot save dashboard credentials. Access locked. Restart WNC to retry, then use --reset-password if needed.",
+            temp.persist_noclobber(path.with_added_extension("auth.sqlite3"))?;
+            anyhow::ensure!(
+                storage::check(path)?.hash == self.hash,
+                "Cannot verify dashboard credentials"
             );
+            accept()?;
+            self.locked = false;
+            storage::remove_legacy(path);
+            return Ok(());
         }
+        accept()
     }
     #[cfg(windows)]
     pub fn locked(&self) -> bool {

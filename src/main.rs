@@ -1010,14 +1010,29 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             .context("Cannot lock configuration. Is another monitor running?")?;
         Some(file)
     };
-    if !args.check {
+    #[cfg(windows)]
+    let installing = args.service
+        && args
+            .ready_event
+            .as_deref()
+            .is_some_and(|s| s.starts_with(service::INSTALL_EVENT));
+    #[cfg(windows)]
+    let restoring = args
+        .ready_event
+        .as_deref()
+        .is_some_and(|s| s.starts_with(ready::RESTORE_EVENT));
+    #[cfg(windows)]
+    let updating = !installing && !restoring && args.ready_event.is_some();
+    #[cfg(not(windows))]
+    let updating = false;
+    if !args.check && !updating {
         ensure_config(path)?;
     }
     let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
     let secrets = Arc::new(Secrets::load(dir)?);
     let mut config = config::parse(&raw, &secrets)?;
     if let Err(error) = credentials::load(path, &mut config) {
-        if args.check {
+        if args.check || updating {
             return Err(error.context(Preflight(
                 "Cannot read saved UPS passwords. Re-enter them in Devices.",
             )));
@@ -1059,7 +1074,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         .context(Preflight("Invalid WNC_PORT"))?;
     let hooks = match hooks::Hooks::load(dir) {
         Ok(hooks) => hooks,
-        Err(err) if args.check => return Err(err),
+        Err(err) if args.check || updating => return Err(err),
         Err(_) => {
             log::record(
                 dir,
@@ -1068,16 +1083,6 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             hooks::Hooks::default()
         }
     };
-    #[cfg(windows)]
-    let installing = args.service
-        && args
-            .ready_event
-            .as_deref()
-            .is_some_and(|s| s.starts_with(service::INSTALL_EVENT));
-    #[cfg(windows)]
-    let updating = !installing && args.ready_event.is_some();
-    #[cfg(not(windows))]
-    let updating = false;
     let auth = if args.check {
         auth::Auth::check(path).context(Preflight("Cannot read dashboard credentials. Check the source and use --reset-password if needed."))?
     } else {
@@ -1093,6 +1098,9 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         host = std::net::Ipv4Addr::LOCALHOST.into();
     }
     if args.check {
+        history::check(path).context(Preflight(
+            "Cannot read history. Check the SQLite archive and WNC version.",
+        ))?;
         // Manual installs can probe a strict port now. During an in-app
         // switch the original desktop still owns the listener.
         if args.service && !args.check_service && !matches!(port, DashboardPort::Preferred(_)) {
@@ -1131,6 +1139,9 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let archive = history::Archive::open(path, &config)
         .map_err(|e| log::record(dir, format_args!("History unavailable: {e}")))
         .ok();
+    if updating && let Some(archive) = &archive {
+        archive.defer_retention();
+    }
     let history = archive
         .as_ref()
         .map(history::Archive::restore)
@@ -1154,7 +1165,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     };
     let server = Arc::new(AsyncMutex::new(server));
     #[cfg(windows)]
-    if let Some(name) = args.ready_event.clone() {
+    if let Some(name) = args.ready_event.clone().filter(|_| !updating) {
         let monitor = server.clone();
         tokio::spawn(async move {
             for _ in 0..300 {
@@ -1168,22 +1179,26 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
                     }
                 };
                 if ready && ready::Ready::signal(&name).is_ok() {
-                    if updating {
-                        let mut server = monitor.lock().await;
-                        let path = server.path.clone();
-                        server.auth.finish_migration(&path);
-                    }
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         });
     }
-    updates::start(server.clone());
+    if !updating {
+        updates::start(server.clone());
+    }
     let app = router(server.clone(), host);
     let listening = async {
         tokio::select! {
-            result=listen(host,port,dir,app)=>result,
+            result=listen(host,port,dir,app, async {
+                #[cfg(windows)]
+                if updating {
+                    updates::confirm_startup(&server, args.ready_event.as_deref().unwrap()).await?;
+                    updates::start(server.clone());
+                }
+                Ok(())
+            })=>result,
             _=restarting.changed()=>Ok(())
         }
     };
@@ -1256,6 +1271,7 @@ async fn listen(
     requested: DashboardPort,
     dir: &std::path::Path,
     app: Router,
+    on_bound: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     let mut port = requested.initial();
     let mut reported = false;
@@ -1288,6 +1304,7 @@ async fn listen(
             }
         }
     };
+    on_bound.await?;
     log::record(
         dir,
         format_args!("Dashboard listening on http://{}/", listener.local_addr()?),

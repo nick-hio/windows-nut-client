@@ -86,6 +86,8 @@ fn read(path: &Path, flags: OpenFlags, clean_up: bool) -> Result<Auth> {
     // Startup allows SQLite to recover an interrupted transaction. A check
     // must never create a database or modify an existing one.
     let db = Connection::open_with_flags(file, flags)?;
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    ensure!(version == 0, "Unsupported dashboard database version");
     let (blob, pinned): (Option<Vec<u8>>, bool) = db.query_row(
         "SELECT verifier, pin_nut FROM admin WHERE id=1",
         [],
@@ -125,8 +127,7 @@ pub fn initialize(path: &Path, seed: &str, updating: bool) -> Result<Auth> {
         }
         auth.hash = Some(super::hash_password(seed)?);
     }
-    // Prepare the encrypted file now, but keep it private until readiness.
-    // A restored older binary may still create or change a legacy password.
+    // Prepare the encrypted file now and publish it at the update handoff.
     let prepared = prepare(path, auth.hash.as_deref(), false);
     let result = match prepared {
         Ok(temp) if updating => {
@@ -136,7 +137,7 @@ pub fn initialize(path: &Path, seed: &str, updating: bool) -> Result<Auth> {
         Ok(temp) => publish(path, temp, false),
         Err(e) => Err(e),
     };
-    if legacy && result.is_err() {
+    if legacy && !updating && result.is_err() {
         crate::log::record(
             path.parent().unwrap(),
             "Using the existing password. Migration deferred until restart.",
@@ -172,7 +173,7 @@ pub(super) fn publish(path: &Path, temp: NamedTempFile, replace: bool) -> Result
     Ok(remove_legacy(path))
 }
 
-fn remove_legacy(path: &Path) -> bool {
+pub(super) fn remove_legacy(path: &Path) -> bool {
     let legacy = path.with_added_extension("password");
     if let Err(e) = fs::remove_file(legacy)
         && e.kind() != std::io::ErrorKind::NotFound
@@ -224,6 +225,22 @@ mod tests {
         let db = Connection::open(path.with_added_extension("auth.sqlite3")).unwrap();
         db.execute("DELETE FROM admin", []).unwrap();
         assert!(load(&path, "another seed", false).is_err());
+    }
+
+    #[test]
+    fn unsupported_credentials_are_not_reinitialized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        load(&path, "", false).unwrap();
+        let file = path.with_added_extension("auth.sqlite3");
+        Connection::open(&file)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=1")
+            .unwrap();
+        let original = fs::read(&file).unwrap();
+        assert!(check(&path).is_err());
+        assert!(Auth::load(&path, "replacement seed", true).locked);
+        assert_eq!(fs::read(&file).unwrap(), original);
     }
 
     #[test]
@@ -294,7 +311,13 @@ mod tests {
         let hash = crate::auth::hash_password("chosen after rollback").unwrap();
         fs::write(path.with_added_extension("password"), &hash).unwrap();
         let mut retry = crate::auth::Auth::load(&path, seed, true);
-        retry.finish_migration(&path);
+        retry
+            .confirm_update(&path, || {
+                assert!(db.exists() && path.with_added_extension("password").exists());
+                Ok(())
+            })
+            .unwrap();
+        assert!(!path.with_added_extension("password").exists());
         assert_eq!(load(&path, seed, false).unwrap(), Some(hash));
     }
 
@@ -305,7 +328,7 @@ mod tests {
         let mut candidate = crate::auth::Auth::load(&path, "", true);
         assert!(!candidate.passwordless());
         assert!(!path.with_added_extension("auth.sqlite3").exists());
-        candidate.finish_migration(&path);
+        candidate.confirm_update(&path, || Ok(())).unwrap();
         assert!(candidate.passwordless());
         assert_eq!(load(&path, "late seed", false).unwrap(), None);
     }
@@ -316,7 +339,11 @@ mod tests {
         let path = dir.path().join("config.yaml");
         let mut candidate = Auth::load(&path, "", true);
         fs::create_dir(path.with_added_extension("auth.sqlite3")).unwrap();
-        candidate.finish_migration(&path);
+        assert!(
+            candidate
+                .confirm_update(&path, || panic!("Accepted failed publication"))
+                .is_err()
+        );
         assert!(candidate.locked);
         assert!(!candidate.passwordless());
     }

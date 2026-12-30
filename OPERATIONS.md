@@ -167,7 +167,7 @@ Run this example from the executable folder. Create the configuration folder fir
 ```
 
 - `--no-window` skips the desktop window and tray icon. Keep the terminal open. Press Ctrl+C to stop.
-- `--check` validates existing settings and credentials without writing files or starting the monitor.
+- `--check` checks settings, credentials and the history schema without starting the monitor or changing stored data.
 - A separate `.lock` file prevents two monitors from using the same configuration.
 
 ### Troubleshooting
@@ -188,9 +188,13 @@ Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Rest
 
 Windows x64 builds check GitHub at startup and every six hours. In **Preferences**, select **Check for updates** or **Install now**. Automatic installation defaults to off. Enable it and save a weekday and time in the monitor PC’s local time zone. The monitor must be running during that minute.
 
-Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and validates the configuration with the staged binary. Installation requires fresh mains power, an idle shutdown policy and confirmation that queued readings were saved. If the history database stays unavailable, WNC keeps monitoring and defers installation. A scheduled install waits up to an hour for mains power. If the final checks fail, use **Install now** or wait for the next scheduled install. Editing the configuration or restarting cancels that pending install. Manual installs can be retried on mains power. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
+Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and runs `--check` with the staged binary. The check rejects unreadable credentials and unsupported SQLite versions or history layouts. Installation requires fresh mains power, an idle shutdown policy and confirmation that queued readings were saved. If the history database stays unavailable, WNC keeps monitoring and defers installation. A scheduled install waits up to an hour for mains power. If the final checks fail, use **Install now** or wait for the next scheduled install. Editing the configuration or restarting cancels that pending install. Manual installs can be retried on mains power. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
 
-Use a private, writable directory with one monitor per executable. If startup fails, the helper tries to restore the previous binary. Automatic installation skips that release after rollback. You can retry manually after WNC has saved the previous update gap in SQLite. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
+The new monitor must bind the dashboard port, load credentials and save a main UPS poll and the update gap. Outside dry run it also needs a fresh power reading and any required secondary registration. History cleanup waits for acceptance. If startup fails, the helper tries to restore the previous binary. The restored monitor can resume polling while history storage is unavailable.
+
+Use a private, writable directory with one monitor per executable. Rollback replaces the executable only. It does not undo database changes. If WNC reports an incompatible database, keep the files together and use a compatible version. Before manual recovery, stop WNC and back up its private directory, including SQLite sidecar files.
+
+Automatic installation skips that release after rollback. You can retry manually after WNC has saved the previous update gap in SQLite. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
 
 ## Development
 
@@ -222,6 +226,8 @@ python dev/test_simulate.py
 The integration test uses a simulated UPS. The `test-recorder` build requires `--record-shutdown` and records shutdown requests to a file. **Never install it for protection.**
 
 To test the window and tray, sign in to Windows with Explorer running. Run `.\tests\desktop.ps1 .\target\release\wnc.exe`. It uses an isolated dry-run configuration.
+
+Keep in-app updates compatible with the previous executable. Both SQLite files currently use `user_version = 0`. Test changes against existing data and a failed restart. For an incompatible migration, build and verify a separate copy, keep the original usable for rollback and publish the new format only after acceptance. Never copy an active SQLite file without its pending transactions.
 
 Open pull requests against `dev`. Windows CI checks pull requests and pushes to `dev` and `main`. CI also checks the Windows service, update helper and runtime linkage.
 

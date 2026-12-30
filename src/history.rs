@@ -564,6 +564,35 @@ fn recover_update(
     Ok(())
 }
 
+// Version zero is the unversioned format shipped from the first release.
+// Both the staged check and the writer must reject an incompatible archive
+// before changing journal mode, creating indexes or running retention.
+fn check_schema(db: &Connection) -> anyhow::Result<()> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    anyhow::ensure!(version == 0, "Unsupported history database version");
+    let compatible: bool = db.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)
+         OR (SELECT count(*) = 3 AND sum(
+            (name='source' AND type='TEXT' AND pk=1) OR
+            (name='at' AND type='INTEGER' AND pk=2) OR
+            (name='point' AND type='TEXT' AND pk=0)
+         ) = 3 FROM pragma_table_info('samples'))",
+        [],
+        |r| r.get(0),
+    )?;
+    anyhow::ensure!(compatible, "Unsupported history database layout");
+    Ok(())
+}
+
+pub fn check(path: &Path) -> anyhow::Result<()> {
+    let file = path.with_added_extension("sqlite3");
+    if file.try_exists()? {
+        let db = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        check_schema(&db)?;
+    }
+    Ok(())
+}
+
 impl Archive {
     pub fn open(path: &Path, config: &Config) -> anyhow::Result<Self> {
         let marker = path.with_added_extension("update");
@@ -574,9 +603,10 @@ impl Archive {
         let published = recovered.clone();
         let path = path.with_added_extension("sqlite3");
         let open_path = path.clone();
-        let open = move || -> rusqlite::Result<Connection> {
+        let open = move || -> anyhow::Result<Connection> {
             let db = Connection::open(&open_path)?;
             db.busy_timeout(std::time::Duration::from_millis(250))?;
+            check_schema(&db)?;
             // Loading the overview would fill the default 2 MB page cache for
             // good. An insert needs about ten 4 KB pages, even after 90 days.
             db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA cache_size=-128;
@@ -593,8 +623,7 @@ impl Archive {
         std::thread::Builder::new()
             .name("history".into())
             .spawn(move || {
-                // Neither opening SQLite nor loading the overview can hold up
-                // the first UPS poll or update readiness.
+                // Keep all SQLite work off the UPS polling thread.
                 let mut connection = None;
                 let mut prune_at = 0;
                 let mut reported_marker = false;
@@ -668,7 +697,9 @@ impl Archive {
                             let _ = cache.set(points.snapshot());
                         }
                         let saved = db
-                            .prepare_cached("INSERT OR REPLACE INTO samples VALUES (?1,?2,?3)")
+                            .prepare_cached(
+                                "INSERT OR REPLACE INTO samples(source,at,point) VALUES (?1,?2,?3)",
+                            )
                             .and_then(|mut insert| {
                                 insert.execute(params![
                                     source,
@@ -756,6 +787,12 @@ impl Archive {
             }
         }
     }
+    // Called before starting any poller. A rejected candidate must not
+    // prune old readings under a new version's retention policy.
+    pub fn defer_retention(&self) {
+        self.days.store(0, Ordering::Relaxed);
+    }
+
     pub fn configure(&mut self, config: &Config) {
         if self.source != config.nut.source() {
             self.source = config.nut.source();
@@ -954,6 +991,76 @@ fn checkpoint(history: &History) -> bool {
         .1
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("History writer did not acknowledge the checkpoint")
+}
+
+#[test]
+fn incompatible_archives_are_rejected_before_retention_or_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    let file = path.with_added_extension("sqlite3");
+    let config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    check(&path).unwrap();
+    assert!(!file.exists());
+    for change in [
+        "PRAGMA user_version=1",
+        "ALTER TABLE samples ADD COLUMN extra INTEGER",
+    ] {
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
+            INSERT INTO samples VALUES ('original',1,'old');").unwrap();
+        db.execute_batch(change).unwrap();
+        drop(db);
+        let original = std::fs::read(&file).unwrap();
+        assert!(check(&path).is_err());
+        let archive = Archive::open(&path, &config).unwrap();
+        let mut history = archive.restore();
+        history.record(chrono::Utc::now().timestamp_millis(), &Sample::default(), 1);
+        assert!(!checkpoint(&history));
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
+#[test]
+fn update_defers_retention_until_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    let mut config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    config.history_days = 1;
+    let mut archive = Archive::open(&path, &config).unwrap();
+    archive.defer_retention();
+    let mut history = archive.restore();
+    let now = chrono::Utc::now().timestamp_millis();
+    history.record(now - 2 * DAY, &Sample::default(), 1);
+    assert!(checkpoint(&history));
+    check(&path).unwrap();
+    let count = || {
+        archive
+            .reader()
+            .unwrap()
+            .query_row("SELECT count(*) FROM samples", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(count(), 1);
+    archive.configure(&config);
+    history.record(now, &Sample::default(), 1);
+    assert!(checkpoint(&history));
+    assert_eq!(
+        archive
+            .reader()
+            .unwrap()
+            .query_row("SELECT min(at) FROM samples", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        now
+    );
 }
 
 #[test]

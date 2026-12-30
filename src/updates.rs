@@ -177,6 +177,81 @@ pub fn start(app: Shared) {
     });
 }
 
+// The listener is bound, but do not accept edits or start another update
+// until the helper knows this process can monitor and save a main UPS poll.
+#[cfg(windows)]
+pub async fn confirm_startup(app: &Shared, name: &str) -> Result<()> {
+    let mut ack = None;
+    for _ in 0..300 {
+        {
+            let mut server = app.lock().await;
+            if startup_ready(&server.live.lock().unwrap(), &server.config, &mut ack) {
+                let crate::Server {
+                    path,
+                    auth,
+                    config,
+                    archive,
+                    ..
+                } = &mut *server;
+                auth.confirm_update(path, || crate::ready::Ready::signal(name))?;
+                if let Some(archive) = archive {
+                    archive.configure(config);
+                }
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    anyhow::bail!("Update startup timed out")
+}
+
+#[cfg(any(windows, test))]
+fn startup_ready(
+    live: &crate::Live,
+    config: &crate::Config,
+    ack: &mut Option<std::sync::mpsc::Receiver<bool>>,
+) -> bool {
+    use std::sync::mpsc::TryRecvError;
+    if !live.service_ready(config) {
+        *ack = None;
+        return false;
+    }
+    if let Some(rx) = ack {
+        match rx.try_recv() {
+            Ok(true) => return true,
+            Err(TryRecvError::Empty) => return false,
+            _ => {}
+        }
+    }
+    // This is nonblocking. Only the archive thread touches SQLite.
+    *ack = live.history.checkpoint().ok().map(|(_, rx)| rx);
+    false
+}
+
+#[test]
+fn update_needs_a_persisted_poll_and_live_monitoring() {
+    let mut config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    let live = crate::Live::default();
+    let mut ack = None;
+    assert!(!startup_ready(&live, &config, &mut ack));
+    let (tx, rx) = std::sync::mpsc::channel();
+    ack = Some(rx);
+    assert!(!startup_ready(&live, &config, &mut ack));
+    tx.send(false).unwrap();
+    assert!(!startup_ready(&live, &config, &mut ack));
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(true).unwrap();
+    assert!(startup_ready(&live, &config, &mut Some(rx)));
+    config.shutdown.dry_run = false;
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(true).unwrap();
+    assert!(!startup_ready(&live, &config, &mut Some(rx)));
+}
+
 fn safe_to_restart(state: &crate::Live, config: &crate::Config) -> bool {
     !state.checking_feeds()
         && state.current(config).power == Power::Online
@@ -507,7 +582,7 @@ fn validate_candidate(staged: &Path, path: &Path, port: Option<u16>) -> Result<(
         if let Some(status) = child.try_wait()? {
             ensure!(
                 status.success(),
-                "New release failed validation. Check config.yaml, saved UPS logins and hooks.yaml"
+                "New release failed validation. Check settings, credentials, hooks and history storage"
             );
             break;
         }
@@ -572,6 +647,7 @@ fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Re
     let mut config = crate::config::parse(raw, &fresh)?;
     crate::credentials::load(path, &mut config)?;
     crate::auth::Auth::check(path)?;
+    crate::history::check(path)?;
     crate::hooks::Hooks::load(dir)?;
     Ok(())
 }
@@ -817,7 +893,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         );
     }
     let launch = |candidate: bool| -> Result<bool> {
-        let event = crate::ready::Ready::create()?;
+        let event = crate::ready::Ready::for_restart(candidate)?;
         if args.service {
             return restart_service(&event, &exe, candidate);
         }

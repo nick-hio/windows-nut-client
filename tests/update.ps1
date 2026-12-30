@@ -1,7 +1,7 @@
 # Exercise the real restart helper with two isolated dry-run executables.
 param([Parameter(Mandatory)][string]$Binary)
 $ErrorActionPreference = 'Stop'
-foreach ($scenario in 'no-lock','cancel','normal','exit','hung') {
+foreach ($scenario in 'no-lock','cancel','normal','exit','hung','write-failure') {
     $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     New-Item -ItemType Directory -Path $root | Out-Null
     $exe = Join-Path $root 'wnc.exe'
@@ -18,8 +18,23 @@ foreach ($scenario in 'no-lock','cancel','normal','exit','hung') {
             if ($LASTEXITCODE) { throw 'Cannot compile hung candidate fixture' }
         }
         else { Copy-Item -LiteralPath $Binary -Destination $staged }
-        @('nut: {host: 127.0.0.1, port: 1, ups: test}', 'shutdown: {dry_run: true}') |
+        @('nut: {host: 127.0.0.1, port: 1, ups: test}', 'poll_seconds: 1', 'shutdown: {dry_run: true}') |
             Set-Content "$root/config.yaml" -Encoding ascii
+        $archive = "$root/config.yaml.sqlite3"
+        if ($scenario -eq 'write-failure') {
+            # An archive can pass the read-only check but fail the first write.
+            @'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.executescript("""
+        CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
+        CREATE TRIGGER blocked BEFORE INSERT ON samples BEGIN SELECT RAISE(FAIL, 'blocked'); END;
+    """)
+'@ | python - $archive
+            if ($LASTEXITCODE) { throw 'Cannot seed archive' }
+            & $staged --check
+            if ($LASTEXITCODE) { throw 'Unexpected preflight failure' }
+        }
         if ($scenario -ne 'no-lock') { New-Item "$root/config.yaml.lock" -ItemType File | Out-Null }
         $eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
         $ack = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
@@ -50,6 +65,13 @@ foreach ($scenario in 'no-lock','cancel','normal','exit','hung') {
         $parent.Kill()
         $parent.WaitForExit()
         if (!$helper.WaitForExit(45000) -or $helper.ExitCode) { throw "Restart helper failed (scenario=$scenario)" }
+        if ((Test-Path "$root/config.yaml.rollback") -ne ($scenario -ne 'normal')) { throw "Wrong rollback decision ($scenario)" }
+        if ($scenario -eq 'write-failure') {
+            if (!(Test-Path "$root/config.yaml.update")) { throw 'Lost the pending update gap' }
+            # The original monitor must resume even if the fault is still present.
+            python -c "import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute('DROP TRIGGER blocked')" $archive
+            if ($LASTEXITCODE) { throw 'Cannot restore archive writes' }
+        }
         for ($i=0; $i -lt 100 -and (Test-Path "$root/config.yaml.update"); $i++) { Start-Sleep -Milliseconds 100 }
         if (Test-Path "$root/config.yaml.update") { throw 'Update gap was not persisted' }
         if ((Get-FileHash $exe).Hash -ne (Get-FileHash $Binary).Hash) { throw 'Wrong binary after restart' }
