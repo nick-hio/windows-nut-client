@@ -1151,7 +1151,9 @@ function formValues(kind) {
   if (kind === "raw") return $("yaml").value;
   if (kind === "prefs") return JSON.stringify([draft(kind).config, $("prefZone").value]);
   if (kind === "retention") return $("history_days").valueAsNumber || 0;
-  return JSON.stringify(draft(kind).config.shutdown);
+  // An enabled but empty numeric field serializes to null like a disabled
+  // rule. Keep the switch state so Save can show the required-field error.
+  return JSON.stringify([draft(kind).config.shutdown, criteria.map(key => $(key).disabled)]);
 }
 
 function trackChanges(kind) {
@@ -1227,6 +1229,8 @@ async function save(kind) {
   } finally {
     saving = false;
     for (const control of controls) control.disabled = false;
+    // Disconnect may have cleared a replacement password during the request.
+    if (!saved && kind === "connection") updateDirty(kind);
   }
   if (kind === "prefs") {
     zone.value = $("prefZone").value;
@@ -1358,16 +1362,14 @@ async function refreshDevices(request) {
 
 function showDevice(primary) {
   const drafts = connections.with(targetIndex, readTarget());
-  const saved = [edit.config.nut, ...(edit.config.additional ?? [])];
   const live = [primary, ...(primary.additional ?? [])];
   // Never pair a draft with a reading from another endpoint or login.
   const readings = drafts.map((nut, i) => {
-    const matches = (other, j) => (i === 0) === (j === 0) && sourceName(other) === sourceName(nut);
-    const original = saved.find(matches);
-    if (original && JSON.stringify(deviceValues(nut)) === JSON.stringify(deviceValues(original)))
-      return live.find((device, j) => matches(device, j) &&
-        (device.backup_priority ?? null) === (nut.backup_priority ?? null));
-    return null;
+    const original = nut.original;
+    if (!original.ups || (i === 0) !== (original === edit.config.nut) ||
+        JSON.stringify(deviceValues(nut)) !== JSON.stringify(deviceValues(original))) return null;
+    return live.find((device, j) => (i === 0) === (j === 0) && sourceName(device) === sourceName(nut) &&
+      (device.backup_priority ?? null) === (nut.backup_priority ?? null));
   });
   showDirectory(drafts, readings);
   const nut = drafts[targetIndex];
@@ -1375,7 +1377,7 @@ function showDevice(primary) {
   const source = sourceName(nut);
   const data = readings[targetIndex];
   // Keep fetching the saved UPS while its draft address is incomplete.
-  selectedDevice = selected ? (data ? source : savedSelection()) : "";
+  selectedDevice = selected ? savedSelection() : "";
   $("deviceHistory").disabled = !data;
   setText("deviceName", nut.ups || "New UPS");
   setText("deviceRole", roleName(nut, selected));

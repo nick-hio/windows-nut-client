@@ -257,8 +257,10 @@ function renderTimeline(pages, names, end, select, current) {
     row.append(button, bar, row.status);
     return row;
   });
+  const focused = document.activeElement?.closest("#lanes button")?.title;
   $("lanes").replaceChildren();
   $("lanes").append(...rows);
+  if (focused) rows.find(row => row.source === focused)?.firstElementChild.focus({preventScroll:true});
   refreshTimelineStatus(lastStatus);
 }
 
@@ -292,7 +294,7 @@ function archiveEvents(events, names) {
 
 // Use elapsed minutes within the selected calendar day. The two occurrences
 // of an hour during a fall-back transition have distinct positions and labels.
-function timeNavigator(data, range, end, navigate) {
+function timeNavigator(data, range, navigate) {
   const date = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
   const clock = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short"});
   const jump = $("jump"), scrub = $("scrub");
@@ -309,7 +311,7 @@ function timeNavigator(data, range, end, navigate) {
     typing = false;
     const value = jump.value;
     jump.value = day;
-    if (value >= jump.min && value <= jump.max) return navigate(endOfDay(value, date));
+    if (value >= jump.min && value <= jump.max) return navigate({end:endOfDay(value, date)});
   }
   jump.onkeydown = event => {
     if (/^[0-9]$/.test(event.key)) typing = true;
@@ -319,7 +321,10 @@ function timeNavigator(data, range, end, navigate) {
     }
   };
   jump.onpointerdown = () => { typing = false; };
-  jump.onblur = () => { if (typing) return applyDate(); };
+  jump.onblur = () => {
+    typing = false;
+    if (jump.value !== day) return applyDate();
+  };
   jump.onchange = () => { if (!typing) return applyDate(); };
   scrub.min = 0;
   scrub.max = Math.ceil((finish - start) / 60000);
@@ -337,16 +342,16 @@ function timeNavigator(data, range, end, navigate) {
   reset();
   // Keep consecutive arrow presses relative to the pending position.
   scrub.resetPreview = reset;
-  scrub.onchange = () => navigate(timestamp());
+  scrub.onchange = () => navigate({end:timestamp()});
   $("older").disabled = data.older == null;
   $("newer").disabled = data.newer == null;
-  $("older").onclick = () => navigate(data.older);
-  $("newer").onclick = () => navigate(data.newer);
-  $("now").onclick = () => navigate(null);
+  $("older").onclick = () => navigate({end:data.older});
+  $("newer").onclick = () => navigate({end:data.newer});
+  $("now").onclick = () => navigate({end:null});
   $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
   for (const m of [15, 60, 360, 720, 1440]) {
     $("timeline" + m).setAttribute("aria-pressed", m === range);
-    $("timeline" + m).onclick = () => navigate(end, m);
+    $("timeline" + m).onclick = () => navigate({range:m});
   }
 }
 
@@ -383,15 +388,24 @@ async function loadArchive(end, source, range = 60) {
     filter.value = data.source;
     // Live windows advance. Pinned windows use the server's actual cutoff,
     // including when a jump to the end of today was capped at the current time.
-    const cutoff = end == null ? null : data.end;
-    reloadArchive = () => loadArchive(cutoff, data.source, range);
-    const select = name => loadArchive(cutoff, name, range);
+    const shown = {end:end == null ? null : data.end, source:data.source, range};
+    // A second action (e.g. clicking a range as the date loses focus)
+    // should refine the pending request. On failure keep the displayed values.
+    let pending = shown;
+    async function navigate(changes) {
+      const next = {...pending, ...changes};
+      pending = next;
+      await loadArchive(next.end, next.source, next.range);
+      if (pending === next) pending = shown;
+    }
+    reloadArchive = () => navigate({});
+    const select = name => navigate({source:name});
     filter.onchange = () => {
       const selected = filter.value;
       filter.value = data.source;
       return select(selected);
     };
-    timeNavigator(data, range, cutoff, (until, minutes = range) => loadArchive(until, data.source, minutes));
+    timeNavigator(data, range, navigate);
     const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
       ? sourceName(nut) : nut.ups);
     if (sources.length > names.length) names.push(data.source);

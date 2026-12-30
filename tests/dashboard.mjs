@@ -1626,6 +1626,15 @@ test("save follows effective rule, YAML and preference values", async () => {
   ui.dry_run.checked = false;
   ui.editorForm.oninput();
   assert.equal(ui.editorsave.disabled, true);
+  Object.defineProperty(ui.battery_below, "valueAsNumber", {value:NaN});
+  ui.battery_belowEnabled.checked = true;
+  ui.battery_belowEnabled.onchange();
+  ui.editorForm.onchange();
+  assert.equal(ui.editorsave.disabled, false);
+  ui.battery_belowEnabled.checked = false;
+  ui.battery_belowEnabled.onchange();
+  ui.editorForm.onchange();
+  assert.equal(ui.editorsave.disabled, true);
   ui.editorcancel.onclick();
   replies.push(config);
   await ui.editPrimary.onclick();
@@ -1889,4 +1898,69 @@ test("History applies typed dates once and redraws at the new width after reconn
   replies.push(status);
   await ui.retry.onclick();
   assert.match(ui.archivePlot.innerHTML, /viewBox="0 0 660 230"/);
+});
+
+test("renaming a draft to another configured UPS cannot borrow its readings or history", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const additional = ["rack", "tower"].map(ups => ({...main, ups}));
+  const status = {...dry, additional:additional.map(nut => ({...dry, ...nut}))};
+  await app.login(status);
+  replies.push({...config, config:{nut:main, additional}}, status);
+  await ui.editPrimary.onclick();
+  await ui.devicePicker.children[1].onclick();
+  assert.equal(ui.deviceHistory.disabled, false);
+  ui.ups.value = "tower";
+  ui.connectionForm.oninput({target:ui.ups});
+  assert.equal(ui.deviceHistory.disabled, true);
+  assert.equal(ui.deviceMetrics.hidden, true);
+  ui.ups.value = "rack";
+  ui.connectionForm.oninput({target:ui.ups});
+  assert.equal(ui.deviceHistory.disabled, false);
+});
+
+test("a failed password save after disconnect leaves a clean connection disabled", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  await app.login();
+  const nut = {...main, authenticate:true, username:"user", credential:"one"};
+  replies.push({...config, config:{nut, poll_seconds:5}});
+  await ui.editPrimary.onclick();
+  ui.nutPassword.value = "replacement";
+  ui.connectionForm.oninput({target:ui.nutPassword});
+  assert.equal(ui.connectionsave.disabled, false);
+  let fail;
+  replies.push(new Promise((_, reject) => { fail = reject; }));
+  const save = ui.connectionForm.onsubmit(submit);
+  await app.poll();
+  fail(new Error("Save failed"));
+  await save;
+  await app.login();
+  assert.equal(ui.nutPassword.value, "");
+  assert.equal(ui.connectionsave.disabled, true);
+});
+
+test("clicking a range as a typed date loses focus preserves both changes", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-30T12:00:00Z");
+  const cutoff = Date.parse("2026-12-29T23:59:59.999Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  ui.jump.onkeydown({key:"1"});
+  ui.jump.value = "2026-12-29";
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  ui.jump.onpointerdown();
+  const blur = ui.jump.onblur();
+  replies.push({...data, end:cutoff, start:cutoff-21600000});
+  await ui.timeline360.onclick();
+  release(data);
+  await blur;
+  assert.match(reads.at(-1), new RegExp("end=" + cutoff + "&source=.*&minutes=360"));
+  assert.equal(ui.jump.value, "2026-12-29");
+  assert.equal(ui.timeline360["aria-pressed"], true);
 });
