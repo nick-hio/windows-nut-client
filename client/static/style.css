@@ -1821,6 +1821,7 @@ summary:hover { color: var(--accent); }
 }
 #devicePicker button:focus-visible { outline-offset: -3px; }
 #devicePicker button[aria-pressed=true] { background: var(--soft); border-color: #cacbf7; }
+#devicePicker button[aria-pressed=true] .upsRole { background: white; box-shadow: inset 0 0 0 1px #c6cbe6; }
 #devicePicker .row:first-child { flex-wrap: wrap; gap: 4px; font-size: 18px; overflow-wrap: anywhere; }
 .upsRole {
   display: inline-flex;

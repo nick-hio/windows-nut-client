@@ -1,6 +1,6 @@
 // A gap ends the observed interval. Only a confirmed return to mains
 // counts as restoration, never loss of contact or an ambiguous status.
-function historyWindow(history, start, end, currentPower) {
+function historyWindow(history, start, end, currentPower, sampledAt) {
   const points = [],
     events = [],
     intervals = [];
@@ -31,7 +31,10 @@ function historyWindow(history, start, end, currentPower) {
     }
     previous = point;
   }
-  if (outage && ["on_battery", "low_battery"].includes(currentPower)) {
+  // A pre-window sample or a lagging archive cannot establish continuity
+  // with the live reading. WNC reports its sample timestamp to the second.
+  if (outage && outage.end >= start && (!sampledAt || outage.end >= Date.parse(sampledAt)) &&
+      ["on_battery", "low_battery"].includes(currentPower)) {
     outage.end = end;
     outage.active = true;
   }
@@ -184,7 +187,7 @@ async function renderHistory(data) {
 function drawHistory(data) {
   const end = data.generated_at_ms,
     start = end - minutes * 60000;
-  const daily = historyWindow(data.history, data.start ?? end - 86400000, end, data.state.power);
+  const daily = historyWindow(data.history, data.start ?? end - 86400000, end, data.state.power, data.state.sampled_at);
   const points = daily.points.filter((p) => p.at >= start);
   const events = daily.events.filter((e) => e.at >= start);
   const intervals = daily.intervals.filter((i) => i.end >= start);

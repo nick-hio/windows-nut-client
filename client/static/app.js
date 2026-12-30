@@ -610,6 +610,12 @@ function fillSources(config) {
   list.replaceChildren();
   // Keep the rows in place when devices exchange roles.
   ruleDevices = [config.nut, ...(config.additional ?? [])].map(original => ({...original, original}));
+  // Repeated selections on one row replace that row's previous choice.
+  // Switching rows commits the visible order as the next starting point.
+  let editing, previousRanks;
+  function resetRanks() {
+    for (const [device, rank] of previousRanks) device.backup_priority = rank;
+  }
   const rows = ruleDevices.map(nut => {
     const row = document.createElement("label");
     const name = document.createElement("b");
@@ -624,7 +630,16 @@ function fillSources(config) {
       if (choice.value === "main") {
         choice.value = nut.backup_priority ?? "";
         if (!await promote(ruleDevices, ruleDevices.indexOf(nut), nut)) return;
+        if (editing === nut) {
+          resetRanks();
+          delete nut.backup_priority;
+        }
+        editing = undefined;
       } else {
+        if (editing !== nut) {
+          editing = nut;
+          previousRanks = new Map(ruleDevices.map(device => [device, device.backup_priority]));
+        } else resetRanks();
         setPriority(ruleDevices, nut, Number(choice.value) || undefined);
       }
       sync();
@@ -813,8 +828,9 @@ async function openView(next, source, {end, range, focusConnection, filterEvents
   }
 }
 $("diagnosticsNav").onclick = () => openView("diagnostics");
-$("deviceNav").onclick = $("primaryDevice").onclick = $("pcSource").onclick = () => openView("device");
-$("editPrimary").onclick = () => openView("device", undefined, {focusConnection:true});
+$("deviceNav").onclick = () => openView("device");
+$("primaryDevice").onclick = $("pcSource").onclick = () => openView("device", sourceName(lastStatus));
+$("editPrimary").onclick = () => openView("device", sourceName(lastStatus), {focusConnection:true});
 $("addMonitor").onclick = () => openView("device", "add", {focusConnection:true});
 $("historyNav").onclick = () => openView("archive");
 $("plotSource").onchange = () => renderHistory(lastStatus);
@@ -1418,7 +1434,6 @@ function showDirectory(drafts, readings) {
         if (saving || i === targetIndex) return;
         const current = readTarget();
         if (untouchedAddition(current)) {
-          if (!$("poll_seconds").reportValidity()) return;
           connections.pop();
         } else {
           if (!$("connectionForm").reportValidity()) return;
@@ -1502,8 +1517,9 @@ function showDevice(primary) {
   const selected = targetIndex !== 0;
   const source = sourceName(nut);
   const data = readings[targetIndex];
-  // Keep fetching the saved UPS while its draft address is incomplete.
-  selectedDevice = selected ? savedSelection() : "";
+  // Keep polling the device behind the dialog, even while adding a new
+  // UPS or promoting an unsaved draft. Cancel can then restore its details.
+  if (modal !== "connection") selectedDevice = selected ? savedSelection() : "";
   $("deviceHistory").disabled = !data;
   setText("deviceName", nut.ups || "New UPS");
   roleBadge($("deviceRole"), nut, selected);
