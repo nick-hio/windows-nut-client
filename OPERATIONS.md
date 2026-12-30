@@ -202,7 +202,7 @@ Check `monitor.log`. The helper tries to restore the previous binary. The restor
 
 When upgrading from v0.2.222, the new monitor records its version as soon as it locks the configuration. If rollback is blocked, the old helper relies on Windows service recovery. Desktop installs have no such fallback. Start WNC manually if needed.
 
-Later updates record the incoming version in `config.yaml.rollback` before handoff. WNC keeps the original monitor running if it cannot save this marker or if the saved dashboard credentials are missing or differ from the running monitor. The v0.2.222 monitor cannot make these checks. Cancellation or a blocked swap restores the previous marker. Acceptance clears it.
+Later updates record the incoming version in `config.yaml.rollback` before handoff. WNC keeps the original monitor running if it cannot save this marker or if the saved dashboard credentials are missing or differ from the running monitor. The v0.2.222 monitor cannot make these checks. Cancellation or a blocked swap restores the previous marker. The helper clears it on acceptance. If the marker stays, the monitor keeps polling with installs and cleanup paused.
 
 After rollback or an interruption before the swap, automatic installs may skip that version. After verifying monitoring and storage, use **Install now** to retry once the previous update gap is saved.
 
@@ -214,12 +214,14 @@ To keep the running version, verify its live readings and saved history. On main
 
 **Manual recovery**
 
-Use these steps if you cannot confirm recovery in Preferences or want to restore a different version.
+Use these steps if you cannot confirm recovery in Preferences or want to restore a different version. **Keep this version** is available only when the rollback marker identifies the running version. If you use `--config`, use the same path for validation and restart. The marker and database names follow that configuration filename.
 
 1. Check the running version, dashboard access, live readings and saved history.
 2. Stop WNC. After a terminal launch, use Task Manager to stop the restarted process. Back up the entire private directory, including SQLite sidecar files.
-3. To keep a verified version, move the rollback marker to the backup. Otherwise restore a trusted `wnc.exe`. Check file permissions if the marker was unreadable.
+3. To keep a verified version, move the rollback marker to the backup. Otherwise restore a trusted copy of `wnc.exe`, usually `wnc.previous.exe`. Check file permissions if the marker was unreadable.
 4. Run `.\wnc.exe --check` and start WNC. Verify live readings and history again.
+
+If `config.yaml.update` persists, check `monitor.log` and restore access to the history database so WNC can save the gap. If the marker itself is corrupt and the gap cannot be recovered, stop WNC and move that marker to the backup. Restart WNC and verify new readings. The missing gap may remain unmarked.
 
 Use a private, writable directory with one monitor per executable. Rollback replaces only the executable. It does not undo database changes. If WNC reports an incompatible database, keep the files together and use a compatible version.
 

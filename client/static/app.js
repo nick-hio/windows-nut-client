@@ -599,11 +599,12 @@ function showUpdates(info) {
   setText("version", "Version " + info.current);
   const paused = info.install_paused;
   setText("updateMessage", paused
-    ? "Installs and history cleanup paused. " + info.message
+    ? "Installs and history cleanup paused. " + (info.can_resume ? "" : "Manual recovery required. ") + info.message
     : info.rollback && info.rollback !== info.current
     ? "Version " + info.rollback + " rolled back. " + info.message : info.message);
   $("checkUpdates").disabled = info.busy || !info.supported;
-  $("keepVersion").hidden = $("recoveryGuide").hidden = !paused;
+  $("recoveryGuide").hidden = !paused;
+  $("keepVersion").hidden = !paused || !info.can_resume;
   $("keepVersion").disabled = info.busy;
   $("installUpdate").hidden = paused || !info.latest || info.busy;
   $("available").hidden = (!paused && !info.latest) || page === "prefs";

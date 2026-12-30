@@ -1,6 +1,7 @@
-"""Loopback-only NUT fixture for integration.ps1."""
+"""Loopback-only NUT fixture for integration.ps1 and update.ps1."""
 
 import socketserver
+import sys
 import time
 from pathlib import Path
 
@@ -16,7 +17,13 @@ class Handler(socketserver.StreamRequestHandler):
             self.wfile.write(b"OK\n")
             command = self.rfile.readline()
             if command == b"LOGIN test\n":
+                if self.server.reject_login:
+                    self.server.reject_login = False
+                    self.wfile.write(b"ERR ACCESS-DENIED\n")
+                    return
                 self.wfile.write(b"OK\n")
+                while self.rfile.readline() == b"GET NUMLOGINS test\n":
+                    self.wfile.write(b"NUMLOGINS test 1\n")
                 return
         if command == b"LIST UPS\n":
             self.wfile.write(b'BEGIN LIST UPS\nUPS test "Office UPS"\nUPS rack "Server rack"\nEND LIST UPS\n')
@@ -36,7 +43,12 @@ class Handler(socketserver.StreamRequestHandler):
             return
         if command != b"LIST VAR test\n":
             return
-        mode = Path("mode").read_text().strip()
+        if self.server.update:
+            # Never report an outage during a live handoff.
+            mode = "stale" if self.server.reject_read else "OL"
+            self.server.reject_read = False
+        else:
+            mode = Path("mode").read_text().strip()
         if mode == "stale":
             self.wfile.write(b"ERR DATA-STALE\n")
             return
@@ -57,5 +69,6 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+    server.update = server.reject_login = server.reject_read = sys.argv[1:] == ["--update"]
     print(server.server_address[1], flush=True)
     server.serve_forever()

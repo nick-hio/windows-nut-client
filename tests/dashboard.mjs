@@ -114,6 +114,9 @@ test("recovery stays visible through update checks and prevents installs", async
   assert.equal(ui.available.hidden, false);
   assert.match(ui.available.textContent, /paused/);
   assert.match(ui.updateMessage.textContent, /history cleanup paused/);
+  assert.match(ui.updateMessage.textContent, /Manual recovery/);
+  assert.equal(ui.keepVersion.hidden, true);
+  assert.equal(ui.recoveryGuide.hidden, false);
   const latest = { ...updates, busy: false, latest: "0.2.4", message: "Version 0.2.4 available" };
   replies.push({ ...dry, updates: latest });
   await poll();
@@ -129,7 +132,7 @@ test("recovery stays visible through update checks and prevents installs", async
 test("keeping a recovered version requires confirmation of cleanup and automatic installs", async () => {
   let accept = false;
   const app = dashboard(false, () => accept);
-  const updates = { current: "0.2.3", supported: true, install_paused: true, message: "" };
+  const updates = { current: "0.2.3", supported: true, install_paused: true, can_resume: true, message: "" };
   await app.login({ ...dry, updates });
   app.replies.push({ ...config, config: { ...config.config, history_days: 10, updates: {enabled:true} } });
   await app.ui.available.onclick();

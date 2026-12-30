@@ -1,14 +1,20 @@
-# Exercise the real restart helper with two isolated dry-run executables.
-param([Parameter(Mandatory)][string]$Binary, [string]$Previous = $Binary)
+# Exercise the real restart helper with isolated executables.
+param([Parameter(Mandatory)][string]$Binary, [string]$Previous = $Binary, [switch]$LiveHandoff)
 $ErrorActionPreference = 'Stop'
 $scenarios = 'no-lock','cancel','normal','exit','hung','write-failure','lost-helper','busy-port','locked-marker','locked-exe'
 if ($Previous -ne $Binary) { $scenarios = 'normal','write-failure' }
+else { $scenarios += 'unconfirmed' }
+if ($LiveHandoff) {
+    if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run the live handoff on a disposable CI runner' }
+    $scenarios += 'live'
+}
 foreach ($scenario in $scenarios) {
+    $live = $scenario -eq 'live'
     $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     New-Item -ItemType Directory -Path $root | Out-Null
     $exe = Join-Path $root 'wnc.exe'
     $helperPath = Join-Path $root 'wnc.previous.exe'
-    $helper = $ack = $parent = $markerLock = $null
+    $helper = $ack = $parent = $markerLock = $fixture = $null
     try {
         Copy-Item -LiteralPath $Previous -Destination $helperPath
         Copy-Item -LiteralPath $Previous -Destination $exe
@@ -22,6 +28,22 @@ foreach ($scenario in $scenarios) {
         else { Copy-Item -LiteralPath $Binary -Destination $staged }
         @('nut: {host: 127.0.0.1, port: 1, ups: test}', 'poll_seconds: 1', 'shutdown: {dry_run: true}') |
             Set-Content "$root/config.yaml" -Encoding ascii
+        if ($live) {
+            # The simulated UPS returns only stale data and mains power.
+            # Both the first poll and the first secondary login must retry
+            # within 15 seconds despite a 60-second polling interval.
+            $start = [Diagnostics.ProcessStartInfo]::new('python')
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.ArgumentList.Add("$PSScriptRoot/nut_fixture.py")
+            $start.ArgumentList.Add('--update')
+            $fixture = [Diagnostics.Process]::Start($start)
+            $ready = $fixture.StandardOutput.ReadLineAsync()
+            if (!$ready.Wait(10000) -or ![uint16]$ready.Result) { throw 'No loopback NUT fixture' }
+            @("nut: {host: 127.0.0.1, port: $($ready.Result), ups: test, authenticate: true, secondary: true}",
+              'poll_seconds: 60', 'shutdown: {dry_run: false}') | Set-Content "$root/config.yaml" -Encoding ascii
+            @('NUT_USERNAME=monitor','NUT_PASSWORD=fixture') | Set-Content "$root/.env" -Encoding ascii
+        }
         $archive = "$root/config.yaml.sqlite3"
         if ($scenario -eq 'write-failure') {
             # An archive can pass the read-only check but fail the first write.
@@ -105,6 +127,25 @@ with sqlite3.connect(sys.argv[1]) as db:
             continue
         }
         $ack = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
+        if ($scenario -eq 'unconfirmed') {
+            # Simulate a helper that never receives the candidate's signal.
+            [IO.File]::WriteAllText("$root/config.yaml.update", [string]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 5000))
+            $client = Start-Process $staged -ArgumentList "--no-window --port 0 --ready-event $eventName" -PassThru
+            try {
+                if (!$ack.WaitOne(15000)) { throw 'Missing startup signal' }
+                for ($i=0; $i -lt 80; $i++) {
+                    $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
+                    if ($log -match 'Dashboard listening on') { break }
+                    Start-Sleep -Milliseconds 100
+                }
+                if ($i -eq 80 -or !$log.Contains('Update acceptance not confirmed') -or !(Test-Path "$root/config.yaml.rollback")) {
+                    throw 'Candidate cleared recovery without helper acceptance'
+                }
+            } finally {
+                if (!$client.HasExited) { $client.Kill(); $client.WaitForExit() }
+            }
+            continue
+        }
         $parent = Start-Process powershell.exe -ArgumentList '-NoProfile -Command "Start-Sleep -Seconds 60"' -PassThru -NoNewWindow
         $info = [Diagnostics.ProcessStartInfo]::new($helperPath)
         $info.UseShellExecute = $false
@@ -146,7 +187,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         $parent.Kill()
         $parent.WaitForExit()
         if (!$helper.WaitForExit(45000) -or $helper.ExitCode) { throw "Restart helper failed (scenario=$scenario)" }
-        if ((Test-Path "$root/config.yaml.rollback") -ne ($scenario -ne 'normal')) { throw "Wrong rollback decision ($scenario)" }
+        if ((Test-Path "$root/config.yaml.rollback") -ne ($scenario -notin 'normal','live')) { throw "Wrong rollback decision ($scenario)" }
         if ($scenario -eq 'locked-exe' -and [IO.File]::ReadAllText("$root/config.yaml.rollback") -ne '0.9999.0') {
             throw 'Blocked replacement incorrectly rejected an untried release'
         }
@@ -158,7 +199,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         }
         for ($i=0; $i -lt 100 -and (Test-Path "$root/config.yaml.update"); $i++) { Start-Sleep -Milliseconds 100 }
         if (Test-Path "$root/config.yaml.update") { throw 'Update gap was not persisted' }
-        $expected = if ($scenario -eq 'normal') { $Binary } else { $Previous }
+        $expected = if ($scenario -in 'normal','live') { $Binary } else { $Previous }
         if ((Get-FileHash $exe).Hash -ne (Get-FileHash $expected).Hash) { throw 'Wrong binary after restart' }
         for ($i=0; $i -lt 60; $i++) {
             $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
@@ -173,7 +214,12 @@ with sqlite3.connect(sys.argv[1]) as db:
             if ($status.history.Count -and $status.history[0].update) { break }
             Start-Sleep -Milliseconds 100
         }
-        if (!$status.dry_run -or $status.history[0].update -ne $gapStart) { throw 'Missing update gap in dry run' }
+        if ($status.dry_run -eq $live -or $status.history[0].update -ne $gapStart) { throw "Wrong mode or missing gap ($scenario)" }
+        if ($live -and ($status.history[0].power -ne 'unknown' -or $status.state.power -ne 'online' -or
+            $status.registration -ne 'Registered' -or $status.updates.install_paused -or
+            $log -notmatch '(?s)Secondary: Registered.*Dashboard listening on')) {
+            throw 'Live upgrade did not recover telemetry and register before acceptance'
+        }
     } finally {
         if ($markerLock) { $markerLock.Dispose() }
         if ($helper -and !$helper.HasExited) { $helper.Kill(); $helper.WaitForExit() }
@@ -181,6 +227,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         if ($parent -and !$parent.HasExited) { $parent.Kill(); $parent.WaitForExit() }
         Get-Process -Name wnc -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } |
             ForEach-Object { $_.Kill(); $_.WaitForExit() }
+        if ($fixture -and !$fixture.HasExited) { $fixture.Kill(); $fixture.WaitForExit() }
         Remove-Item -LiteralPath $root -Recurse -Force
     }
 }

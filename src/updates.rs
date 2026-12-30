@@ -35,6 +35,7 @@ pub struct State {
     rollback: Option<String>,
     supported: bool,
     pub install_paused: bool,
+    can_resume: bool,
     pub busy: bool,
     pub restarting: bool,
     message: String,
@@ -54,13 +55,12 @@ pub fn protect_legacy_candidate(path: &Path) -> Result<()> {
 
 impl State {
     pub fn new(restart: watch::Sender<bool>, path: &Path, updating: bool) -> Self {
-        // New helpers mark the candidate before handoff. v0.2.222 marks
-        // it on rejection. Either way, treat that version as unconfirmed.
-        let (rollback, pause) = match std::fs::read_to_string(path.with_added_extension("rollback"))
-        {
-            Ok(tag) if names_current(&tag) => {
-                (None, Some("The rollback marker names this version."))
-            }
+        // New helpers mark the candidate before handoff. On a legacy
+        // upgrade the candidate protects itself before loading settings.
+        let marker = std::fs::read_to_string(path.with_added_extension("rollback"));
+        let can_resume = marker.as_deref().is_ok_and(names_current);
+        let (rollback, pause) = match marker {
+            Ok(_) if can_resume => (None, Some("The rollback marker names this version.")),
             Ok(tag) if newer(&tag).is_err() => (None, Some("Invalid rollback marker.")),
             Ok(tag) => (Some(tag), None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
@@ -78,6 +78,7 @@ impl State {
             rollback: rollback.filter(|tag| newer(tag).ok().flatten().is_some()),
             supported: SUPPORTED,
             install_paused: pause.is_some(),
+            can_resume,
             busy: updating,
             restarting: false,
             message: String::new(),
@@ -125,6 +126,7 @@ pub async fn resume(
     let mut server = app.lock_owned().await;
     server.authorize(&headers)?;
     if !server.updates.install_paused
+        || !server.updates.can_resume
         || server.updates.busy
         || request.version != CURRENT
         || request.revision != server.revision()
@@ -173,6 +175,7 @@ pub async fn resume(
             .map_err(|_| conflict("Cannot clear the rollback marker. Check file permissions."))?;
         archive.resume_retention(&config);
         server.updates.install_paused = false;
+        server.updates.can_resume = false;
         server.updates.rollback = None;
         server.updates.message = "Recovery complete".into();
         crate::log::record(
@@ -246,17 +249,17 @@ fn rejected_binary_cannot_overwrite_its_backup_after_restart() {
     let marker = path.with_added_extension("rollback");
     let restart = || State::new(watch::channel(false).0, &path, false);
     std::fs::write(&marker, CURRENT).unwrap();
-    assert!(restart().install_paused);
+    assert!(restart().install_paused && restart().can_resume);
     std::fs::write(&marker, "0.9999.1").unwrap();
     let restored = restart();
     assert!(!restored.install_paused);
     assert_eq!(restored.rollback.as_deref(), Some("0.9999.1"));
     std::fs::write(&marker, "unknown").unwrap();
-    assert!(restart().install_paused);
+    assert!(restart().install_paused && !restart().can_resume);
     std::fs::remove_file(&marker).unwrap();
     assert!(!restart().install_paused);
     std::fs::create_dir(&marker).unwrap();
-    assert!(restart().install_paused);
+    assert!(restart().install_paused && !restart().can_resume);
 }
 
 #[test]
@@ -360,21 +363,27 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                     crate::ready::Ready::signal(name)
                         .context(Preflight("Cannot signal update helper"))
                 })?;
-                // The helper also clears this file. Cover a helper exiting
-                // just after the signal, including retries from v0.2.222.
+                // The signal can race the helper's timeout. Only the helper
+                // knows whether it accepted this binary. Both generations
+                // remove the marker on acceptance. Keep polling if it stays.
                 let rollback = path.with_added_extension("rollback");
-                if std::fs::read_to_string(&rollback).is_ok_and(|v| names_current(&v))
-                    && let Err(error) = std::fs::remove_file(rollback)
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
+                for _ in 0..20 {
+                    if !rollback.try_exists().unwrap_or(true) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                if rollback.try_exists().unwrap_or(true) {
                     crate::log::record(
                         path.parent().unwrap(),
-                        "Cannot remove rollback marker. Check recovery status after restart.",
+                        "Update acceptance not confirmed. Installs and history cleanup paused.",
                     );
+                    server.updates.install_paused = true;
+                } else {
+                    archive.resume_retention(config);
+                    server.updates.install_paused = false;
+                    server.updates.can_resume = false;
                 }
-                archive.resume_retention(config);
-                // A successful manual retry supersedes the old rejection.
-                server.updates.install_paused = false;
                 server.updates.busy = false;
                 return Ok(());
             }
