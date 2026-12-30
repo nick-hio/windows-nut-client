@@ -104,16 +104,76 @@ function draw(id, html) {
   if (drawn[id] !== html) $(id).innerHTML = drawn[id] = html;
 }
 
-let minutes = 60;
-function renderHistory(data) {
-  if (document.hidden) return; // Drawn when the page is visible again.
+let minutes = 60, plotDevices, plotMain, plotPage, plotRequest;
+async function renderHistory(data) {
+  if (document.hidden) return;
+  const devices = [data, ...(data.additional ?? [])];
+  const select = $("plotSource");
+  const key = deviceRoles(devices);
+  if (key !== plotDevices) {
+    plotDevices = key;
+    const selected = select.value === plotMain ? "" : select.value;
+    plotMain = sourceName(data);
+    select.replaceChildren();
+    for (const device of devices) {
+      const duplicate = devices.some(d => d !== device && d.ups === device.ups);
+      select.add(new Option(duplicate ? sourceName(device) : device.ups, sourceName(device)));
+    }
+    select.value = devices.some(d => sourceName(d) === selected) ? selected : plotMain;
+    $("plotPicker").hidden = devices.length < 2;
+  }
+  for (const m of [15, 60, 360, 720, 1440]) $("range" + m).setAttribute("aria-pressed", m === minutes);
+  const source = select.value;
+  if (source === sourceName(data)) {
+    plotRequest = plotPage = undefined;
+    $("allEvents").disabled = false;
+    drawHistory(data);
+    return;
+  }
+
+  // Additional devices have a disk archive, while the status response
+  // already includes a day's readings for the main UPS.
+  function clearPlot(message) {
+    plotPage = undefined;
+    $("allEvents").disabled = true;
+    draw("intervals", "");
+    draw("events", "");
+    setText("dates", "");
+    draw("plot", '<p class="empty">' + message + '</p>');
+  }
+  const matches = item => item?.source === source && item.range === minutes && item.session === session;
+  if (matches(plotPage)) {
+    drawHistory(plotPage.data);
+    if (plotPage.status === data) return;
+  } else {
+    clearPlot("Loading history…");
+  }
+  if (matches(plotRequest)) return;
+  const request = plotRequest = { source, range:minutes, session, status:data };
+  const active = () => plotRequest === request && request.session === session && page === "overview";
+  try {
+    const response = await api("history?source=" + encodeURIComponent(source) + "&minutes=" + minutes);
+    if (!active()) return;
+    const device = devices.find(d => sourceName(d) === source);
+    request.data = { history:response.history, start:response.start, generated_at_ms:response.end, state:device.state };
+    plotPage = request;
+    $("allEvents").disabled = false;
+    drawHistory(request.data);
+  } catch {
+    if (!active()) return;
+    clearPlot("History unavailable");
+  } finally {
+    if (plotRequest === request) plotRequest = undefined;
+  }
+}
+
+function drawHistory(data) {
   const end = data.generated_at_ms,
     start = end - minutes * 60000;
-  const daily = historyWindow(data.history, end - 86400000, end, data.state.power);
+  const daily = historyWindow(data.history, data.start ?? end - 86400000, end, data.state.power);
   const points = daily.points.filter((p) => p.at >= start);
   const events = daily.events.filter((e) => e.at >= start);
   const intervals = daily.intervals.filter((i) => i.end >= start);
-  for (const m of [15, 60, 360, 720, 1440]) $("range" + m).setAttribute("aria-pressed", m === minutes);
   const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
   const day = formatter({ dateStyle: "medium" }).format;
   const multipleDays = events.length && day(events[0].at) !== day(events.at(-1).at);
@@ -140,10 +200,12 @@ function eventRows(events, count, multipleDays, names = []) {
   const clock = formatter(clockOptions).format;
   const icon = (name) => `<svg aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`;
   return events.map((e, index) => {
+        const battery = e.battery == null ? "" : icon(e.battery >= 75 ? "battery-full" :
+          e.battery >= 35 ? "battery-medium" : e.battery > 0 ? "battery-low" : "battery-empty");
         const name = e.restored ? "Power restored" : labels[e.power];
         return `<div class="entry"><span class="square ${e.power === "online" ? "" : "alert"}">${icon(e.power === "online" ? "plug-zap" : "battery-medium")}</span>
       <div><span class="ordinal">${escaped[e.device] ?? "#" + (count-index)}</span><b>${name}</b><time>${multipleDays ? day(e.at) + " · " : ""}${clock(e.at)}</time></div>
-      <span class="change">${icon("battery-full")}${e.battery == null ? "—" : e.battery + "%"}</span></div>`;
+      <span class="change">${battery}${e.battery == null ? "—" : e.battery + "%"}</span></div>`;
       })
       .join("") || '<p class="empty">No power events in this range</p>';
 }
@@ -265,9 +327,9 @@ function renderTimeline(pages, names, end, select, current) {
   refreshTimelineStatus(lastStatus);
 }
 
-function archiveEvents(events, names, sources) {
+function archiveEvents(events, names, sources, initialSource) {
   const device = $("eventDevice"), type = $("eventType");
-  const selected = device.value, label = type.value;
+  const selected = initialSource ?? device.value, label = type.value;
   device.hidden = names.length < 2;
   device.replaceChildren();
   device.add(new Option("All devices", ""));
@@ -390,7 +452,7 @@ function cancelArchive() {
   finishArchive();
 }
 
-async function loadArchive(end, source, range = 60) {
+async function loadArchive(end, source, range = 60, filterEvents = false) {
   const current = session, request = ++archiveRequest;
   pendingArchive = {end, source, range};
   updateNavigation?.(pendingArchive);
@@ -449,7 +511,7 @@ async function loadArchive(end, source, range = 60) {
       const window = p === data ? selected : historyWindow(p.history, p.start, p.end);
       return window.events.map(e => ({ ...e, device }));
     });
-    archiveEvents(events.sort((a, b) => b.at - a.at), names, sources);
+    archiveEvents(events.sort((a, b) => b.at - a.at), names, sources, filterEvents ? data.source : undefined);
     const { points, intervals } = selected;
     const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
     redrawArchive = () => {

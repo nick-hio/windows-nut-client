@@ -70,9 +70,8 @@
         <section class="local sheet">
           <div class="computer">
             <div>
-              <h2 class="pc">Protection</h2>
               <button type="button" class="pointer upsLink" id="pcSource">
-                <span id="pcName"></span><span class="source" id="pcEndpoint"></span>
+                <span id="pcName"></span><span class="upsRole mainRole">Main UPS</span><span class="source" id="pcEndpoint"></span>
               </button>
               <button type="button" class="pointer" id="activeBackup" hidden></button>
               <div class="row">
@@ -83,7 +82,6 @@
                 </span>
               </div>
             </div>
-            <div class="display"><div></div></div>
           </div>
           <h2 id="rulesTitle">Shutdown rules</h2>
           <div class="row rule charge" id="battery_belowSummary">
@@ -165,7 +163,7 @@
           <section class="sheet protectedUps">
             <div class="row">
               <button class="pointer upsLink" type="button" id="primaryDevice">
-                <span id="primaryName"></span><span class="upsRole">Main UPS</span><span class="source" id="source"></span>
+                <span id="primaryName"></span><span class="upsRole mainRole">Main UPS</span><span class="source" id="source"></span>
               </button>
               <button type="button" class="pointer" id="editPrimary">
                 <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg> Edit
@@ -218,7 +216,7 @@
           </section>
           <section class="sheet history">
             <div class="row">
-              <h2>Power history <span class="source" id="plotSource"></span></h2>
+              <h2>Power history <wnc-picker id="plotPicker" hidden><select class="pointer" id="plotSource" aria-label="Power history UPS"></select></wnc-picker></h2>
               <div class="tabs" role="group" aria-label="History range">
                 <button class="pointer" type="button" id="range15">15 min</button>
                 <button class="pointer" type="button" id="range60">1 hour</button>
@@ -243,11 +241,14 @@
           <div class="row heading">
             <h1>Devices</h1>
             <div class="row configTools">
+              <button type="button" class="pointer" id="openShared" aria-haspopup="dialog">
+                <svg aria-hidden="true"><use href="/icons.svg#settings" /></svg>Shared Settings
+              </button>
               <button type="button" class="pointer" id="openHooks">
                 <svg aria-hidden="true"><use href="/icons.svg#cable" /></svg>Power Hooks
               </button>
               <button class="pointer" type="button" id="showConfig" aria-expanded="false" aria-controls="savedConfig">
-                <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>Saved configuration
+                <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>YAML Configuration
               </button>
             </div>
           </div>
@@ -289,7 +290,7 @@
                       <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg> History
                     </button>
                     <button type="button" class="pointer" id="deviceConnection" aria-haspopup="dialog">
-                      <svg aria-hidden="true"><use href="/icons.svg#plug" /></svg> Connection
+                      <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg> Connection
                     </button>
                   </div>
                 </div>
@@ -524,6 +525,27 @@
         <button class="pointer primary" id="warningAccept"></button>
       </footer>
     </dialog>
+    <dialog id="shared" aria-labelledby="sharedTitle">
+      <form id="sharedForm">
+        <div class="row dialoghead">
+          <h2 id="sharedTitle">Shared Settings</h2>
+          <button type="button" class="close pointer" id="sharedClose" aria-label="Close">
+            <svg aria-hidden="true"><use href="/icons.svg#x" /></svg>
+          </button>
+        </div>
+        <div class="fields">
+          <label class="formrow">Poll interval (seconds)
+            <input id="sharedPoll" aria-describedby="sharedHint" type="number" min="1" max="60" required />
+          </label>
+          <p class="hint" id="sharedHint">Applies to devices without an override. The main UPS and backups are checked together at the shortest interval.</p>
+          <div role="alert" id="sharedProblem"></div>
+          <footer class="actions">
+            <button class="pointer" type="button" id="sharedcancel">Cancel</button>
+            <button class="pointer primary" type="submit" id="sharedsave">Save changes</button>
+          </footer>
+        </div>
+      </form>
+    </dialog>
     <dialog id="connection" aria-labelledby="connectionTitle">
       <form id="connectionForm">
         <div class="row dialoghead">
@@ -602,11 +624,11 @@
             <span id="connectionStats"></span>
           </div>
           <div id="sharedFields">
-            <h2>Shared settings</h2>
+            <p class="hint" id="inheritPoll">Leave blank to use the shared poll interval.</p>
             <div class="formrow">
               <label class="row" for="poll_seconds">Poll interval (seconds)</label>
-              <button type="button" class="pointer info" id="pollInfo" aria-label="How often WNC checks each UPS. The “Lost contact on battery” timeout must be at least twice this interval.">i</button>
-              <input id="poll_seconds" aria-describedby="pollInfo" type="number" min="1" max="60" required />
+              <button type="button" class="pointer info" id="pollInfo" aria-label="The main UPS and backups use the shortest interval in their group. The “Lost contact on battery” timeout must be at least twice this interval.">i</button>
+              <input id="poll_seconds" aria-describedby="inheritPoll pollInfo" type="number" min="1" max="60" />
             </div>
           </div>
           <div role="alert" id="connectionProblem"></div>

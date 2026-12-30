@@ -26,7 +26,7 @@ NUT sends credentials in plain text. Use a trusted network or tunnel. For a [sha
 1. Open the [local dashboard](http://127.0.0.1:8080/). Use your chosen port if you changed it.
 2. If prompted, sign in with your existing password or the initial `WNC_ADMIN_TOKEN` value. To add a password later, select **Preferences → Access → Set password**. Use 12 to 256 characters.
 3. Open **Devices** and select **Connection** beside **History**. Enter the **NUT server** address.
-4. Check the port (default `3493`). **Shared settings** contains the poll interval (default 5 seconds). Turn on **Authentication** if required.
+4. Check the port (default `3493`). Leave the poll interval blank to use **Shared Settings** (5 seconds by default). Turn on **Authentication** if required.
 5. Select **Discover** and choose a UPS, or type the **UPS name**. Discovery uses the connection fields on screen. It does not scan the network.
 6. Select **Test connection**. This reads the UPS once with the proposed settings. It leaves the saved configuration and running monitor unchanged.
 7. After **Connection successful**, select **Save changes**. Check the readings on **Overview**.
@@ -37,7 +37,7 @@ For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#second
 
 ### Monitor additional UPS devices
 
-The **Protection** panel shows the main UPS and any active backup. The main UPS supplies the shutdown readings, power events, tray icon, diagnostics, Overview chart and public power API.
+The sidebar shows the main UPS and any active backup. The main UPS supplies the shutdown readings, tray icon, diagnostics and public power API. Select a UPS beside **Power history** to switch the chart and power events together. **View history** opens that device and time range.
 
 1. In **Devices**, select **Add UPS**. Check the server and port. For authentication on a different server, enter a login for this UPS.
 2. Discover or enter another UPS name. Select **Test connection**, then **Add UPS**.
@@ -46,11 +46,11 @@ The **Protection** panel shows the main UPS and any active backup. The main UPS 
 
 **Only select backups that actually power this machine.** Any [online backup](CONFIGURATION.md#multiple-ups-devices) cancels a countdown and prevents WNC from starting a power action, even on low battery or forced shutdown. Test with **Dry run** enabled first.
 
-To edit or remove a UPS, select it in **Devices** and open **Connection**. Choose **Save changes** to apply edits. To remove a device, select **Remove UPS** and confirm. WNC keeps its history. The [poll interval and history retention](CONFIGURATION.md#multiple-ups-devices) apply to every device.
+To edit or remove a UPS, select it in **Devices** and open **Connection**. Choose **Save changes** to apply edits. To remove a device, select **Remove UPS** and confirm. WNC keeps its history. Set the default poll interval in **Shared Settings**. Each UPS can [override the default](CONFIGURATION.md#multiple-ups-devices). History retention applies to every device.
 
 ## Set shutdown rules
 
-Select **Edit rules** under **Protection**. Choose a shutdown reason from the codes Windows reports, or keep the system default. See [power event commands](CONFIGURATION.md#power-event-commands) for local scripts. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
+Select **Edit rules** in the sidebar. Choose a shutdown reason from the codes Windows reports, or keep the system default. See [power event commands](CONFIGURATION.md#power-event-commands) for local scripts. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
 
 Choose **Shut down**, **Hibernate** or **Sleep** for ordinary battery rules. Windows must support the chosen action. Monitoring pauses while the PC is suspended. Sleep still consumes power and can lose unsaved work if the UPS runs out. Low battery, forced shutdown and configured contact loss request shutdown unless an online backup blocks the action.
 
@@ -66,7 +66,7 @@ With the initial settings, either threshold starts a 60-second delay while the U
 
 Under **Power sources**, choose **Main UPS** on another device to switch the main UPS. You can also assign backup priorities or select **Monitor Only**. These changes take effect when you save the rules.
 
-Choose minutes or seconds for runtime and time on battery. Select **Save changes** and check the rule summary under **Protection**.
+Choose minutes or seconds for runtime and time on battery. Select **Save changes** and check the rule summary in the sidebar.
 
 <img src="docs/rules.png" width="900" alt="Edit rules with Dry run on, Shut down selected, a 25% charge threshold, 5 minutes of runtime and a 60-second delay" />
 

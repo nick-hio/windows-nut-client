@@ -137,14 +137,6 @@ nav {
   font-weight: 680;
   font-size: 23px;
 }
-.pc {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-weight: 640;
-  font-size: 22px;
-  letter-spacing: -0.4px;
-}
 .mode {
   display: flex;
   align-items: center;
@@ -545,7 +537,7 @@ main {
   display: flex;
   align-items: center;
   gap: 11px;
-  height: 49px;
+  height: 44px;
 }
 .change {
   display: flex;
@@ -712,10 +704,6 @@ time {
   border-color: #fffd;
   box-shadow: 0 5px 24px #36427813;
 }
-.computer .pc {
-  font-size: 23px;
-  margin-bottom: 10px;
-}
 .computer .row {
   gap: 15px;
   flex-direction: row-reverse;
@@ -723,41 +711,6 @@ time {
 .computer .mode {
   font-size: 14px;
   padding: 4px 8px;
-}
-.display {
-  width: 85px;
-  height: 67px;
-  position: relative;
-}
-.display:before {
-  content: "";
-  position: absolute;
-  bottom: 2px;
-  left: 36px;
-  background: linear-gradient(#5d6894, #c9d0e9);
-  width: 14px;
-  height: 17px;
-}
-.display:after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  left: 20px;
-  width: 46px;
-  height: 5px;
-  border-radius: 5px 5px 2px 2px;
-  background: linear-gradient(#b1bad7, #95a0bf);
-}
-.display div {
-  height: 55px;
-  width: 85px;
-  border-radius: 7px;
-  border: 3px solid #26325c;
-  position: relative;
-  box-shadow: 0 5px 10px #25265b21;
-  background:
-    radial-gradient(ellipse at 100% 110%, #252da2 30%, #7269f4 53%, transparent 54%),
-    radial-gradient(ellipse at 20% -5%, #abf1ff, #5c9fff 62%, #365cd7 63%);
 }
 .local h2 {
   font-size: 18px;
@@ -986,7 +939,7 @@ dialog h3 {
   display: flex;
   align-items: center;
   gap: 18px;
-  height: 58px;
+  height: 54px;
 }
 .fieldname {
   display: flex;
@@ -1049,8 +1002,8 @@ dialog h3 {
   margin-left: 0;
 }
 .criterion.delay {
-  margin: 3px 15px 5px;
-  height: 65px;
+  margin: 2px 15px 4px;
+  height: 60px;
 }
 .delay .numfield {
   margin-right: 64px;
@@ -1064,7 +1017,7 @@ dialog h3 {
   padding: 9px 15px 15px;
 }
 .criterion.loss {
-  height: 69px;
+  height: 64px;
 }
 .safety .formrow {
   min-height: 62px;
@@ -1317,9 +1270,6 @@ button:disabled {
   .local {
     padding: 16px;
   }
-  .display {
-    scale: 0.85;
-  }
   .code pre {
     max-height: none;
   }
@@ -1365,7 +1315,6 @@ button:disabled {
     margin: 0;
   }
   .swirl,
-  .display,
   .local > h2,
   .local .rule {
     display: none;
@@ -1404,10 +1353,6 @@ button:disabled {
     gap: 12px;
     align-items: center;
     flex-wrap: wrap;
-  }
-  .computer .pc {
-    font-size: 18px;
-    margin: 0;
   }
   .local button {
     margin: 0;
@@ -1758,7 +1703,7 @@ summary:hover { color: var(--accent); }
   background: none;
   border: none;
   justify-content: start;
-  color: var(--accent);
+  color: var(--ink);
   text-align: left;
   overflow-wrap: anywhere;
   font-size: 21px;
@@ -1768,21 +1713,18 @@ summary:hover { color: var(--accent); }
 .upsLink:hover { box-shadow: none; text-decoration: underline; }
 .upsLink .source { font-size: 15px; }
 .computer > div:first-child { min-width: 0; }
-.computer .pc { margin-bottom: 5px; }
-.display { flex: none; }
 #pcSource, #monitorList .upsLink {
-  display: grid;
+  display: flex;
   min-height: 0;
   margin: 0;
   padding: 0;
   width: auto;
   font-size: 18px;
-  gap: 2px;
+  gap: 4px 9px;
   white-space: normal;
 }
 #pcSource .source, #monitorList .source { font-size: 14px; }
-#monitorList .upsLink { display: flex; gap: 2px 9px; }
-#monitorList .source { flex-basis: 100%; }
+#pcEndpoint, #monitorList .source { flex-basis: 100%; }
 .computer .row { margin-top: 10px; }
 @media (min-width: 931px) {
   aside {
@@ -1803,17 +1745,18 @@ summary:hover { color: var(--accent); }
   aside nav { gap: 2px; }
   aside nav button, .logout { height: 40px; }
   .local { margin-top: 14px; padding-block: 14px; }
-  .local .rule { height: 38px; }
+  .local .rule { height: 35px; }
 }
 @media (max-width: 930px) {
   .computer .row { margin-top: 0; }
-  .computer .pc { margin: 0; }
   #pcSource { font-size: 16px; }
 }
 .protectedUps { padding: 16px 23px 20px; }
 .protectedUps .readings { padding: 12px 0 0; gap: 28px; }
 .protectedUps > .row > :last-child { flex: none; }
-#plotSource { font-size: 18px; }
+#plotPicker { max-width: min(225px, 100%); }
+#plotPicker :is(select,button) { font-size: 15px; letter-spacing: normal; min-height: 34px; padding-block: 4px; }
+
 .history h2 { flex-wrap: wrap; }
 .powerState {
   display: inline-flex;
@@ -1878,16 +1821,27 @@ summary:hover { color: var(--accent); }
 }
 #devicePicker button:focus-visible { outline-offset: -3px; }
 #devicePicker button[aria-pressed=true] { background: var(--soft); border-color: #cacbf7; }
-#devicePicker button[aria-pressed=true] .row:first-child { color: var(--accent); }
-#devicePicker .row:first-child { font-size: 18px; overflow-wrap: anywhere; }
-#devicePicker .row:first-child span, #deviceRole, .upsRole {
-  color: var(--accent);
-  font-weight: 600;
-  font-size: 14px;
+#devicePicker .row:first-child { flex-wrap: wrap; gap: 4px; font-size: 18px; overflow-wrap: anywhere; }
+.upsRole {
+  display: inline-flex;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-weight: 650;
+  font-size: 13px;
+  line-height: 1.25;
   letter-spacing: normal;
   white-space: nowrap;
 }
 #devicePicker .source { font-size: 14px; }
+.mainRole { background: #e9e7ff; color: #4a3ca8; }
+.backupRole { background: #dff2ff; color: #12588c; }
+.monitorRole { background: #edf0f5; color: #465670; }
+#deviceConnection, #deviceHistory { padding-inline: 12px; gap: 7px; }
+#shared { width: 480px; }
+#shared .fields { padding: 10px 0 0; }
+#shared .formrow { min-height: 64px; }
+#sharedPoll { width: 84px; margin-left: auto; }
+#sharedHint, #inheritPoll { margin: 0; line-height: 1.45; }
 #devicePicker .powerState.online { color: #046d4b; }
 #devicePicker meter { width: 100%; height: 11px; }
 #devicePicker meter::-webkit-meter-bar { background: #dfe5f1; border: none; }
@@ -1919,6 +1873,7 @@ summary:hover { color: var(--accent); }
   #devicePicker { grid-template-columns: repeat(2,minmax(0,1fr)); max-height: 228px; }
   #devicePicker button { padding: 7px; gap: 3px; }
   #devicePicker .row { gap: 4px; flex-wrap: wrap; }
+  #devicePicker .row:first-child { align-items: start; flex-direction: column; }
   #devicePicker .powerState { font-size: 14px; }
   #deviceMetrics dd { font-size: 19px; }
   .deviceDetails .facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
@@ -1979,7 +1934,7 @@ summary:hover { color: var(--accent); }
 #connectionFields .actions button { padding-inline: 20px; }
 #removeUps { margin-right: auto; color: #a42c42; }
 @container (width < 580px) {
-  #sharedFields .formrow { width: 100%; }
+  #sharedFields .formrow { width: 100%; order: -1; }
   #poll_seconds { margin-left: auto; }
   .configTools button { font-size: 14px; padding-inline: 9px; gap: 5px; }
 }
@@ -2197,7 +2152,6 @@ wnc-picker:has(#eventDevice) { max-width: min(100%, 250px); }
 .deviceDetails summary { font-size: 19px; padding: 0; font-weight: 640; }
 .deviceDetails summary::marker { color: var(--accent); font-size: 14px; }
 #variableFilter { margin-top: 12px; }
-#sharedFields h2 { font-size: 16px; }
 #navigator button:is(#older, #newer) { font-size: 25px; line-height: 1; padding: 0; width: 38px; }
 #navigator #scrub { flex: 1; width: auto; min-width: 115px; padding: 0; accent-color: var(--accent); }
 #scrubTime { font-weight: 600; }
@@ -2208,5 +2162,6 @@ wnc-picker:has(#eventDevice) { max-width: min(100%, 250px); }
   #navigator #scrub { flex-basis: 65%; order: 1; }
   #scrubTime { order: 2; }
   #navigator { justify-content: space-between; }
-  #device .configTools button { padding-inline: 10px; gap: 5px; }
+  #device .configTools { justify-content: start; }
+  #device .configTools button { flex: 1 0 auto; padding-inline: 10px; gap: 5px; }
 }

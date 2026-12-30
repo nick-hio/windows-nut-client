@@ -96,11 +96,11 @@ Change the time zone on **Overview**, or preview it in **Preferences** and selec
 
 In **Devices**, select **Power Hooks** to register programs for power events or edit `hooks.yaml`. For remote editing, use an encrypted tunnel. Run `.\wnc.exe --edit-hooks` on the monitor PC for a temporary code. See [power event commands](CONFIGURATION.md#power-event-commands) before enabling hooks. Service hooks run as SYSTEM.
 
-In **Devices**, select **Saved configuration** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
+In **Devices**, select **YAML Configuration** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
 
-The monitor validates each configuration save and backs up the previous file as `config.yaml.bak`. Saving connection settings, rules or app preferences through the forms removes YAML comments. Use **Edit YAML** to keep comments.
+The monitor validates each configuration save and backs up the previous file as `config.yaml.bak`. Saving connection settings, rules or app preferences through the forms writes indented YAML and removes comments. Use **Edit YAML** to keep comments.
 
-Changing the NUT connection, secondary registration, poll interval or shutdown rules resets shutdown timers. Changes to update, history, tray notification and power API preferences take effect immediately and preserve timers. Restart the monitor after editing files directly.
+Changing the main UPS connection, secondary registration, main poll interval or shutdown rules resets shutdown timers. Changes to update, history, tray notification and power API preferences take effect immediately and preserve timers. Restart the monitor after editing files directly.
 
 ## Read UPS power from another app
 
@@ -146,7 +146,7 @@ try {
 
 Missing, nonnumeric and out-of-range metrics return null independently. A duplicate recognized field invalidates the sample. The public endpoint omits shutdown rules, decisions and credentials.
 
-At startup or after a failed poll, the API returns HTTP 200 with `unknown` and null readings. The same applies to samples older than `poll_seconds + 8` seconds.
+At startup or after a failed poll, the API returns HTTP 200 with `unknown` and null readings. The same applies to samples older than the main UPS poll interval plus 8 seconds.
 
 Treat connection failures as unknown too. Check the UTC `sampled_at` for a shorter freshness limit.
 

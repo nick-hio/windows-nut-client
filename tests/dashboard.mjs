@@ -1410,8 +1410,8 @@ test("a polling edit preserves an already disabled unavailable login", async () 
   ui.poll_seconds.value = "7";
   replies.push(doc, dry);
   await ui.connectionForm.onsubmit(submit);
-  assert.deepEqual(writes[0].config.nut, nut);
-  assert.equal(writes[0].config.poll_seconds, 7);
+  assert.deepEqual(writes[0].config.nut, {...nut, poll_seconds:7});
+  assert.equal(writes[0].config.poll_seconds, 5);
 });
 
 test("disabling authentication discards both parts of a draft replacement", async () => {
@@ -1800,7 +1800,7 @@ test("a delayed navigation cannot replace a main UPS confirmation", async () => 
   ui.warningAccept.onclick();
   await promotion;
   assert.equal(ui.ups.value, "rack");
-  assert.equal(ui.poll_seconds.value, "7");
+  assert.equal(Number(ui.poll_seconds.value), 7);
   assert.equal(ui.device.hidden, false);
 });
 
@@ -2115,23 +2115,22 @@ test("a disabled login survives an address round trip across device switches", a
   assert.equal(writes.at(-1).config.nut.credential, "saved");
 });
 
-test("selecting a saved UPS drops an untouched addition without losing other edits", async () => {
+test("an untouched addition uses the shared interval and does not copy another device override", async () => {
   const app = dashboard();
   const {ui, replies} = app;
   const rack = {...main, ups:"rack"};
   const status = {...dry, additional:[{...dry, ...rack}]};
   await app.login(status);
-  replies.push({...config, config:{nut:main, additional:[rack], poll_seconds:5}}, status);
+  replies.push({...config, config:{nut:{...main, poll_seconds:8}, additional:[rack], poll_seconds:5}}, status);
   await ui.editPrimary.onclick();
-  ui.poll_seconds.value = "8";
-  ui.connectionForm.oninput({target:ui.poll_seconds});
+  assert.equal(ui.poll_seconds.value, 8);
   ui.addUps.onclick();
   ui.connectionForm.reportValidity = () => false;
   await ui.devicePicker.children[1].onclick();
   assert.equal(ui.ups.value, "rack");
   assert.equal(ui.devicePicker.children.length, 2);
-  assert.equal(ui.poll_seconds.value, "8");
-  assert.equal(ui.connectionsave.disabled, false);
+  assert.equal(ui.poll_seconds.value, "");
+  assert.equal(ui.connectionsave.disabled, true);
 });
 
 test("clearing a newly promoted main UPS cannot remove it when switching devices", async () => {
@@ -2211,4 +2210,72 @@ test("History holds relative jumps until the requested readings arrive and reset
   assert.equal(ui.older.disabled, false);
   assert.equal(ui.sourceFilter.value, "rack");
   assert.equal(ui.archive["aria-busy"], undefined);
+});
+
+test("Shared Settings retains device overrides and clearing an override restores inheritance", async () => {
+  const app = dashboard();
+  const {ui, replies, writes} = app;
+  const nut = {...main, poll_seconds:12};
+  const doc = {...config, config:{...config.config, nut, poll_seconds:5}};
+  await app.login();
+  replies.push(doc, dry, doc);
+  await ui.deviceNav.onclick();
+  await ui.openShared.onclick();
+  assert.equal(ui.shared.open, true);
+  assert.equal(ui.sharedPoll.value, 5);
+  ui.sharedPoll.value = "9";
+  ui.sharedForm.oninput();
+  assert.equal(ui.sharedsave.disabled, false);
+  replies.push({...doc, config:{...doc.config, poll_seconds:9}}, dry);
+  await ui.sharedForm.onsubmit(submit);
+  assert.equal(writes[0].config.poll_seconds, 9);
+  assert.equal(writes[0].config.nut.poll_seconds, 12);
+  ui.deviceConnection.onclick();
+  assert.equal(ui.poll_seconds.placeholder, 9);
+  ui.poll_seconds.value = "";
+  replies.push(doc, dry);
+  await ui.connectionForm.onsubmit(submit);
+  assert.equal(writes[1].config.poll_seconds, 9);
+  assert.ok(!("poll_seconds" in writes[1].config.nut));
+});
+
+test("overview source changes keep events, chart and archive together and reject late responses", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const source = "rack @ office:3493";
+  const rack = {...dry, ups:"rack"};
+  const status = {...dry, additional:[rack]};
+  await app.login(status);
+  let release;
+  ui.plotSource.value = source;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  const pending = ui.plotSource.onchange();
+  assert.equal(ui.allEvents.disabled, true);
+  ui.plotSource.value = "A @ office:3493";
+  await ui.plotSource.onchange();
+  release({source, end:0, history:[{at:0, power:"low_battery", battery:11}]});
+  await pending;
+  assert.doesNotMatch(ui.events.innerHTML, /11%/);
+  ui.plot.clientWidth = 600;
+  const history = [null, 0, 22, 55, 93].map((battery, i) => ({
+    battery, load:30, at:i, power:i%2 ? "online" : "on_battery"
+  }));
+  replies.push({source, end:5, history});
+  ui.plotSource.value = source;
+  await ui.plotSource.onchange();
+  assert.match(reads.at(-1), /source=rack%20%40%20office%3A3493&minutes=60/);
+  assert.match(ui.plot.innerHTML, /93%/);
+  for (const level of ["empty","low","medium","full"]) assert.match(ui.events.innerHTML, new RegExp("battery-" + level));
+  assert.equal(ui.allEvents.disabled, false);
+  ui.eventSection.scrollIntoView = () => {};
+  replies.push(config, {source, end:5, start:0, sources:[], history},
+    {source:"A @ office:3493", end:5, start:0, history:[]});
+  await ui.allEvents.onclick();
+  assert.equal(ui.sourceFilter.value, source);
+  assert.equal(ui.eventDevice.value, source);
+  await ui.home.onclick();
+  replies.push(dry);
+  await app.poll();
+  assert.equal(ui.plotSource.value, "A @ office:3493");
+  assert.doesNotMatch(ui.events.innerHTML, /93%/);
 });

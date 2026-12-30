@@ -30,7 +30,8 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 | `nut.credential` | Omitted | WNC-generated reference to an encrypted password |
 | `nut.secondary` | `false` | Register with NUT in live mode. Requires authentication. |
 | `notifications` | `true` | Request Windows tray notifications for power changes, connection loss, recovery and pending actions in desktop mode. |
-| `poll_seconds` | `5` | Seconds between a completed NUT read and the next poll, 1–60 |
+| `poll_seconds` | `5` | Default seconds between a completed NUT read and the next poll, 1–60 |
+| `nut.poll_seconds`, `additional[].poll_seconds` | Omitted | Override the shared interval for one UPS, 1–60 seconds. |
 | `keep_running_on_close` | `true` | Hide the Windows app window in the taskbar tray on close. Set to `false` to stop the monitor on close. Applies only to direct desktop launches. |
 | `power_api_enabled` | `true` | Allow reachable clients to read `/api/power` without a token. When disabled, reads return HTTP 404. |
 | `history_days` | `90` for new setups | Keep 1–36500 days of readings. Set to `0` or omit the key to keep all history. |
@@ -55,6 +56,10 @@ Windows encrypts the password file (`config.yaml.nut-credentials` by default) wi
 
 ### Multiple UPS devices
 
+In **Devices**, select **Shared Settings** to change the default poll interval. In **Add UPS** or **Connection**, leave the interval blank to inherit that default. Clear a number to resume inheritance.
+
+Monitor-only devices poll independently. WNC checks the main UPS and all backups together at the shortest interval among them. For example, a 10-second main UPS and a 4-second backup both poll every 4 seconds. Contact-loss limits and reading expiry use the main UPS interval so they stay valid if a backup is removed.
+
 Keep the main UPS under `nut`. Add other devices under `additional`. Each combination of UPS name, host and port must be unique. The same UPS name can appear on different servers.
 
 ```yaml
@@ -74,11 +79,11 @@ shutdown:
 
 Only choose backups that can power this machine independently. WNC cannot detect the wiring. It reads the main UPS and all selected backups in parallel before deciding whether to act. This can add up to one five-second timeout to a poll. If a shutdown hook finishes during that poll, WNC waits for the updated decision before sending a command. Monitor-only devices poll separately and never affect power actions.
 
-When the main UPS loses mains power or stops responding, **Protection** shows the first online backup in priority order. Priority 1 comes first. A fresh `OL` reading qualifies. WNC requires confirmation on every poll. A single failed or stale backup reading can allow an immediate shutdown if the main UPS reports low battery or `FSD` and no other backup is online. Battery operation, forced shutdown, [output off](https://networkupstools.org/docs/release-notes.chunked/NUT_Release_Notes.html), conflicting flags and missing or stale data do not qualify.
+When the main UPS loses mains power or stops responding, the sidebar shows the first online backup in priority order. Priority 1 comes first. A fresh `OL` reading qualifies. WNC requires confirmation on every poll. A single failed or stale backup reading can allow an immediate shutdown if the main UPS reports low battery or `FSD` and no other backup is online. Battery operation, forced shutdown, [output off](https://networkupstools.org/docs/release-notes.chunked/NUT_Release_Notes.html), conflicting flags and missing or stale data do not qualify.
 
 An online backup cancels countdowns. It blocks sleep, hibernation and shutdown, including low battery, contact loss and `FSD`. A command already accepted by Windows cannot be recalled. When no backup qualifies, normal rules apply to the main UPS again. If the main UPS confirmed an outage and then stopped responding, the full contact-loss interval starts when the last online backup drops. This requires `contact_loss_seconds` to be enabled. Losing contact alone cannot confirm an outage. Power transition hooks still report the main UPS. A custom hook can run its own commands, so review them before using backups.
 
-Only devices on the same host and port as `nut` can use the shared environment login. Leave `secondary` off for additional devices. NUT secondary registration is independent of backup priority. If a backup prevents shutdown during `FSD`, the primary may wait for its full synchronization timeout. Editing backup membership or connections triggers a fresh check without losing a confirmed outage. Reordering devices and changing priorities preserve countdowns. Changing the main UPS, shutdown rules or poll interval restarts protection.
+Only devices on the same host and port as `nut` can use the shared environment login. Leave `secondary` off for additional devices. NUT secondary registration is independent of backup priority. If a backup prevents shutdown during `FSD`, the primary may wait for its full synchronization timeout. Editing backup membership or connections triggers a fresh check without losing a confirmed outage. Reordering devices and changing priorities preserve countdowns. Changing the main UPS, shutdown rules or main poll interval restarts protection.
 
 The archive stores each device separately. Disk use grows with the number of devices. Retention also applies to devices you remove.
 
@@ -90,7 +95,7 @@ Leave `nut.secondary` off for read-only monitoring. To join coordinated shutdown
 
 In live mode WNC opens a separate [NUT LOGIN session](https://networkupstools.org/docs/developer-guide.chunked/net-protocol.html#_login). It checks the connection every 15 seconds and retries after five seconds on failure. If the server accepts the login but restricts or does not recognize the login count query, WNC keeps the session open. Check **Devices** or **Diagnostics** for registration errors. Polling continues independently. Without registration, the primary may cut power before this PC stops.
 
-A failed command keeps the login. Sleep and hibernation leave the login open. If the connection drops, WNC can reconnect on wake. A primary may wait its full HOSTSYNC interval for a sleeping PC. After Windows accepts a shutdown request, WNC releases the login and retries registration on mains recovery or when duplicate suppression expires. A normal exit or configuration restart also closes the connection. The primary can time out. A disconnect does not prove Windows finished shutting down. Allow time for polling, hooks and Windows shutdown when setting `HOSTSYNC`. If the main UPS reports `FSD` just after WNC reads it, an unreachable backup can delay both the current poll and the next one. Allow up to ten extra seconds beyond `poll_seconds` for those two timeouts. Prefer shutdown for coordinated installations because a suspended PC cannot process a later FSD.
+A failed command keeps the login. Sleep and hibernation leave the login open. If the connection drops, WNC can reconnect on wake. A primary may wait its full HOSTSYNC interval for a sleeping PC. After Windows accepts a shutdown request, WNC releases the login and retries registration on mains recovery or when duplicate suppression expires. A normal exit or configuration restart also closes the connection. The primary can time out. A disconnect does not prove Windows finished shutting down. Allow time for polling, hooks and Windows shutdown when setting `HOSTSYNC`. If the main UPS reports `FSD` just after WNC reads it, an unreachable backup can delay both the current poll and the next one. Allow up to ten extra seconds beyond the group poll interval for those two timeouts. Prefer shutdown for coordinated installations because a suspended PC cannot process a later FSD.
 
 ## Local shutdown
 
@@ -102,7 +107,7 @@ Set these properties under `shutdown`. Use [config.example.yaml](config.example.
 | `dry_run` | `true` | Report the shutdown decision without sending a shutdown command |
 | `reason` | `null` | Optional quoted `shutdown.exe /d` code from this machine’s `shutdown.exe /?` list. For example, `"6:12"` for a power environment failure if available. |
 | `force` | `false` | Force applications to close during shutdown. Unsaved work can be lost. |
-| `contact_loss_seconds` | `null` | Shut down after losing UPS data during an outage. Set at least twice `poll_seconds`, up to 604800 seconds, or leave disabled. |
+| `contact_loss_seconds` | `null` | Shut down after losing UPS data during an outage. Set at least twice the main UPS poll interval, up to 604800 seconds, or leave disabled. |
 | `battery_below` | `null` | Trigger at or below this percentage, 0–100 |
 | `runtime_below_seconds` | `null` | Trigger at or below this remaining battery runtime |
 | `on_battery_seconds` | `null` | Trigger after this much continuous time on battery |
@@ -115,7 +120,7 @@ The monitor uses [SetSuspendState](https://learn.microsoft.com/en-us/windows/win
 ### Ordinary countdowns
 
 - On battery (`OB`), the first active trigger starts the delay. As long as every poll confirms at least one trigger, the countdown continues even when the trigger changes. Shutdown requires a fresh qualifying reading. Allow for polling, network delays and the time Windows needs to shut down.
-- The monitor remembers low charge and low runtime independently. Each expires after 60 seconds or `3 × (poll_seconds + 8)` seconds since its last confirmation, whichever is longer. A reading above its threshold clears that trigger immediately. Restored mains clears both.
+- The monitor remembers low charge and low runtime independently. Each expires after 60 seconds or `3 × (main poll interval + 8)` seconds since its last confirmation, whichever is longer. A reading above its threshold clears that trigger immediately. Restored mains clears both.
 - If no trigger can be confirmed because a reading is missing, the dashboard shows **Awaiting UPS reading** while the timer is retained. A gap ends the shared countdown. Each returning trigger resumes from its own first qualifying reading. A new trigger starts its own delay even when it appears alongside a returning one. After a gap, only triggers that contributed to the countdown when you extended it retain that extension. Later triggers can share the extended deadline while the countdown is continuous. A valid `OB` still confirms contact. For unreliable metrics, consider a time-on-battery rule.
 - A failed poll reports `unknown`. It cannot trigger ordinary shutdown. Duplicate status, charge, runtime or load fields invalidate the sample. An extended gap without battery confirmation restarts the ordinary timers. Repeated gaps longer than the interval above can prevent ordinary shutdown.
 - The monitor logs and clears outage history if the gap between completed polls exceeds the same interval, except when resuming from a suspension the monitor requested. These intervals use a monotonic clock. Cached readings and shutdown requests must pass both wall-clock and monotonic age checks.
