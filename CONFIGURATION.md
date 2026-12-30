@@ -135,7 +135,7 @@ If the server or switch may shut down before the PC, consider `contact_loss_seco
 
 ## Power event commands
 
-Open **Configuration → Power hooks** locally or from another PC. For remote access, use an encrypted tunnel to the dashboard. WNC serves plain HTTP. If you bind [`WNC_HOST`](#environment) to a network address, set a dashboard password and restart WNC first. Restrict access to trusted clients.
+Open **Configuration → Power hooks** locally or from another PC. Set a dashboard password before remote access. WNC serves plain HTTP, so use an encrypted tunnel. For port forwarding, keep [`WNC_HOST`](#environment) at its default and forward to `127.0.0.1` on the monitor PC. If you bind directly to a network address, restart WNC after setting the password and restrict access to trusted clients.
 
 On the monitor PC, run `.\wnc.exe --edit-hooks` in the installation directory. Use the monitor’s `--config` path if set. Run as administrator for the service. Verify the monitor address and the latest dashboard port in `monitor.log` before entering the code. Keep it private. Anyone with a dashboard session and this code can read and change commands that may run as SYSTEM. The code lasts ten minutes or until you save. A new code replaces the previous one.
 
