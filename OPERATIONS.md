@@ -73,10 +73,12 @@ Open **Diagnostics** to see current errors, NUT server and protocol versions whe
 
 ## Review power history
 
-On **Overview**, choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **24 hours**. The range applies to both panels.
+On **Overview**, select a UPS beside **Power history** and choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **24 hours**. Both panels follow the selection. **View history** opens the same UPS and time range.
+
+History for additional devices refreshes about every 30 seconds and when their power state changes. If a refresh fails, the last chart stays visible with a warning. “At least” means the first available reading was already on battery.
 
 - **Power history** plots battery charge and UPS load. Amber shows battery operation. Violet marks gaps during updates.
-- **Power events** lists the latest status changes, including when power returned. Numbers count events within the last 24 hours.
+- **Power events** lists the latest status changes, including when power returned. Event numbers count from the start of the available history window, up to 24 hours.
 
 **History** shows the **Outage timeline** and **Power history** together, even with one UPS. Each row shows one device over the same time range. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power events** by UPS or event type.
 

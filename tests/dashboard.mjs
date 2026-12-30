@@ -1164,7 +1164,9 @@ test("help follows keyboard focus across pointer movement and scrolling until di
   info.top = 50;
   document.onscroll();
   assert.equal(ui.help.open, true);
-  document.onkeydown({ key: "Escape" });
+  let prevented = false;
+  document.onkeydown({ key: "Escape", preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
   document.onscroll();
   assert.equal(ui.help.open, false);
   info.focused = false;
@@ -1523,7 +1525,7 @@ test("choose a main UPS and prioritize backup power without moving credentials",
   assert.equal(ui.makeMain.hidden, true);
   assert.equal(ui.ups.value, "rack");
   assert.equal(ui.nutUsername.value, "demo");
-  const expected = {...doc.config, nut:rack, additional:[{...nut, authenticate:true},{...network, backup_priority:2}]};
+  const expected = {...doc.config, nut:rack, additional:[{...nut, authenticate:true},network]};
   replies.push({...doc, config:expected},dry);
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes.at(-1).config, expected);
@@ -2041,6 +2043,11 @@ test("canceling UPS removal keeps the selected connection open and unchanged", a
   assert.equal(ui.connection.open, true);
   assert.equal(ui.ups.value, "rack");
   assert.equal(ui.connectionsave.disabled, true);
+  ui.poll_seconds.value = "9";
+  ui.connectionForm.oninput({target:ui.poll_seconds});
+  await ui.removeUps.onclick();
+  assert.match(ui.warningText.textContent, /unsaved changes/i);
+  assert.equal(ui.poll_seconds.value, "9");
   assert.equal(app.writes.length, 0);
 });
 
@@ -2278,4 +2285,62 @@ test("overview source changes keep events, chart and archive together and reject
   await app.poll();
   assert.equal(ui.plotSource.value, "A @ office:3493");
   assert.doesNotMatch(ui.events.innerHTML, /93%/);
+});
+
+test("a Connection priority change only applies the final selection", async () => {
+  const {ui, login, replies, writes} = dashboard(false, () => true);
+  const additional = [1,2,3].map(backup_priority => ({...main, ups:"feed"+backup_priority, backup_priority}));
+  const status = {...dry, additional:additional.map(n => ({...dry, ...n}))};
+  const doc = {...config, config:{nut:main, additional, poll_seconds:5}};
+  await login(status);
+  replies.push(doc);
+  await ui.monitorList.children[0].children[4].children[1].onclick();
+  for (const rank of ["2","3","1"]) {
+    ui.backupPriority.value = rank;
+    ui.backupPriority.onchange();
+  }
+  assert.equal(ui.connectionsave.disabled, true);
+  ui.backupPriority.value = "3";
+  ui.backupPriority.onchange();
+  await ui.makeMain.onclick();
+  replies.push(doc, status);
+  await ui.connectionForm.onsubmit(submit);
+  assert.deepEqual(writes[0].config.additional.map(n => n.backup_priority), [undefined,2,3]);
+});
+
+test("overview caches remote history, marks partial outages and keeps the chart through failed refreshes", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const rack = {...dry, ups:"rack", state:{power:"on_battery"}};
+  const status = {...dry, additional:[rack]};
+  await app.login(status);
+  const page = {start:60000, end:3660000, history:[0,60000,3600000].map(at =>
+    ({at, power:"on_battery", load:20, battery:45}))};
+  ui.plot.clientWidth = 600;
+  ui.plotSource.value = "rack @ office:3493";
+  replies.push(page);
+  await ui.plotSource.onchange();
+  assert.match(ui.intervals.innerHTML, /at least 61 min/);
+  assert.match(ui.plot.innerHTML, /45%/);
+  const count = () => reads.filter(p => p.startsWith("/api/history?")).length;
+  app.advance(3000);
+  replies.push(status);
+  await app.poll();
+  assert.equal(count(), 1);
+  app.advance(30000);
+  await ui.plotSource.onchange();
+  assert.equal(count(), 2);
+  assert.match(ui.plot.innerHTML, /45%/);
+  assert.doesNotMatch(ui.intervals.innerHTML, /now/);
+  assert.equal(ui.plotStale.hidden, false);
+  await ui.plotSource.onchange();
+  assert.equal(count(), 2);
+  app.advance(30000);
+  replies.push(page);
+  await ui.plotSource.onchange();
+  assert.equal(count(), 3);
+  assert.equal(ui.plotStale.hidden, true);
+  ui.plotSource.value = "A @ office:3493";
+  await ui.plotSource.onchange();
+  assert.doesNotMatch(ui.plot.innerHTML, /45%/);
 });

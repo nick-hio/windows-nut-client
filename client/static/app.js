@@ -820,7 +820,7 @@ $("historyNav").onclick = () => openView("archive");
 $("plotSource").onchange = () => renderHistory(lastStatus);
 $("allEvents").onclick = async () => {
   await openView("archive", $("plotSource").value, {
-    end: plotPage?.data.generated_at_ms ?? lastStatus.generated_at_ms, range: minutes, filterEvents: true,
+    end: plotPage?.data?.generated_at_ms ?? lastStatus.generated_at_ms, range: minutes, filterEvents: true,
   });
   if (page === "archive") {
     $("eventSection").focus();
@@ -889,7 +889,11 @@ for (const button of document.querySelectorAll(".info")) {
     else hideHelp();
   };
 }
-document.onkeydown = event => { if (event.key === "Escape") hideHelp(); };
+document.onkeydown = event => {
+  if (event.key !== "Escape" || !helpButton || event.defaultPrevented) return;
+  if (help.matches(":popover-open")) event.preventDefault();
+  hideHelp();
+};
 document.onscroll = $("connection").onscroll = $("editor").onscroll = positionHelp;
 
 function editTarget(index) {
@@ -1016,6 +1020,7 @@ async function promote(devices, index, main) {
 $("makeMain").onclick = async () => {
   if (!targetIndex || saving || !$("connectionForm").reportValidity()) return;
   if (!await promote(connections, targetIndex, readTarget())) return;
+  restorePriorities();
   editTarget(0);
   updateDirty("connection");
   $("host").focus();
@@ -1043,11 +1048,17 @@ function setPriority(devices, selected, rank) {
   selected.backup_priority = rank;
 }
 
+// Connection edits only one UPS. Replay the final choice against saved
+// ranks, so browsing options cannot reorder the other devices.
+function restorePriorities() {
+  for (const nut of connections) nut.backup_priority = nut.original.backup_priority;
+  delete connections[0].backup_priority;
+}
+
 $("backupPriority").onchange = () => {
   if (!targetIndex || saving) return;
-  const selected = connections[targetIndex];
-  setPriority(connections, selected, Number($("backupPriority").value) || undefined);
-  priorityOptions($("backupPriority"), connections, selected);
+  restorePriorities();
+  setPriority(connections, connections[targetIndex], Number($("backupPriority").value) || undefined);
   showDevice(lastStatus);
   updateDirty("connection");
 };
@@ -1083,7 +1094,8 @@ $("removeUps").onclick = async () => {
   if (!targetIndex || saving) return;
   const {revision, config} = structuredClone(edit);
   const [removed] = config.additional.splice(targetIndex - 1, 1);
-  if (await confirmAction("Remove " + sourceName(removed) + "? Its history will be kept.", "Remove UPS"))
+  const warning = dirty ? " Unsaved changes will be discarded." : "";
+  if (await confirmAction("Remove " + sourceName(removed) + "? Its history will be kept." + warning, "Remove UPS"))
     await save("connection", {revision, config}, 0);
 };
 

@@ -1841,7 +1841,7 @@ summary:hover { color: var(--accent); }
 #shared .fields { padding: 10px 0 0; }
 #shared .formrow { min-height: 64px; }
 #sharedPoll { width: 84px; margin-left: auto; }
-#sharedHint, #inheritPoll { margin: 0; line-height: 1.45; }
+#sharedHint { margin: 0; line-height: 1.45; }
 #devicePicker .powerState.online { color: #046d4b; }
 #devicePicker meter { width: 100%; height: 11px; }
 #devicePicker meter::-webkit-meter-bar { background: #dfe5f1; border: none; }
@@ -1890,8 +1890,9 @@ summary:hover { color: var(--accent); }
 .configTools { flex-wrap: wrap; gap: 8px; }
 #savedConfig { margin-bottom: 16px; }
 #savedConfig pre { max-height: 45dvh; }
-#sharedFields { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 0; border-top: 1px solid var(--border); }
-#sharedFields .formrow { min-height: 0; gap: 10px; margin-left: auto; }
+#sharedFields { padding: 14px 0; border-top: 1px solid var(--border); }
+#sharedFields .formrow { min-height: 0; gap: 10px; }
+#poll_seconds { margin-left: auto; }
 #sharedFields label { margin: 0; }
 .info {
   min-height: 0;
@@ -1934,8 +1935,6 @@ summary:hover { color: var(--accent); }
 #connectionFields .actions button { padding-inline: 20px; }
 #removeUps { margin-right: auto; color: #a42c42; }
 @container (width < 580px) {
-  #sharedFields .formrow { width: 100%; order: -1; }
-  #poll_seconds { margin-left: auto; }
   .configTools button { font-size: 14px; padding-inline: 9px; gap: 5px; }
 }
 @container (width < 720px) {

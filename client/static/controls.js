@@ -57,6 +57,8 @@ if (HTMLElement.prototype.showPopover) customElements.define("wnc-picker", class
         return item;
       }));
       menu.showPopover();
+      window.addEventListener("scroll", close, true);
+      window.addEventListener("resize", close);
       menu.style.left = Math.max(8, Math.min(rect.left, innerWidth - menu.offsetWidth - 8)) + "px";
       menu.children[Math.max(0, select.selectedIndex)].focus({preventScroll:true});
       menu.scrollTop = Math.max(0, document.activeElement.offsetTop - menu.clientHeight / 2);
@@ -89,19 +91,22 @@ if (HTMLElement.prototype.showPopover) customElements.define("wnc-picker", class
         const after = items.slice(index + 1).concat(items.slice(0, index + 1));
         after.find(item => item.textContent.toLowerCase().startsWith(event.key.toLowerCase()))?.focus();
       } else if (event.key === "Tab" || event.key === "Escape") {
+        if (event.key === "Escape") event.preventDefault();
         menu.hidePopover();
         trigger.focus();
       }
     };
-    function close() { menu.hidePopover(); }
+    function close(event) {
+      if (event.target !== menu && menu.matches(":popover-open")) menu.hidePopover();
+    }
     menu.ontoggle = () => {
       const shown = menu.matches(":popover-open");
       trigger.setAttribute("aria-expanded", shown);
-      for (const event of ["resize", "scroll"]) {
-        if (shown) window.addEventListener(event, close);
-        else window.removeEventListener(event, close);
+      if (!shown) {
+        window.removeEventListener("scroll", close, true);
+        window.removeEventListener("resize", close);
+        menu.replaceChildren();
       }
-      if (!shown) menu.replaceChildren();
     };
   }
 });

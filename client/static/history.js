@@ -19,10 +19,13 @@ function historyWindow(history, start, end, currentPower) {
       events.push({ ...point, restored });
     }
     if (onBattery && !outage) {
-      outage = { start: point.at };
+      // The archive sends just one sample before the range. It may be
+      // mid-outage, and a recording gap also hides the actual start.
+      outage = { start: point.at, partial: !previous || !!point.gap };
       intervals.push(outage);
     }
     if (outage) {
+      if (restored) outage.restored = true;
       if (onBattery || restored) outage.end = point.at;
       if (!onBattery) outage = undefined;
     }
@@ -124,44 +127,55 @@ async function renderHistory(data) {
   }
   for (const m of [15, 60, 360, 720, 1440]) $("range" + m).setAttribute("aria-pressed", m === minutes);
   const source = select.value;
-  if (source === sourceName(data)) {
+  if (source === plotMain) {
     plotRequest = plotPage = undefined;
+    $("plotStale").hidden = true;
     $("allEvents").disabled = false;
     drawHistory(data);
     return;
   }
 
-  // Additional devices have a disk archive, while the status response
-  // already includes a day's readings for the main UPS.
-  function clearPlot(message) {
+  // Keep just the selected archive window. It can contain a full day of
+  // one-second samples, so avoid fetching and drawing it on each status poll.
+  const device = devices.find(d => sourceName(d) === source);
+  const matches = item => item?.source === source && item.range === minutes && item.session === session;
+  const layout = [$("plot").clientWidth, zone.value, localZone].join("|");
+  const cached = matches(plotPage) ? plotPage : undefined;
+  if (cached?.data && cached.layout !== layout) {
+    drawHistory(cached.data);
+    cached.layout = layout;
+  }
+  if (matches(plotRequest)) return;
+  if (cached && performance.now() < cached.refreshAt &&
+      (cached.failed || cached.data.state.power === device.state.power)) return;
+  if (!cached) {
     plotPage = undefined;
+    $("plotStale").hidden = true;
     $("allEvents").disabled = true;
     draw("intervals", "");
     draw("events", "");
     setText("dates", "");
-    draw("plot", '<p class="empty">' + message + '</p>');
+    draw("plot", '<p class="empty">Loading history…</p>');
   }
-  const matches = item => item?.source === source && item.range === minutes && item.session === session;
-  if (matches(plotPage)) {
-    drawHistory(plotPage.data);
-    if (plotPage.status === data) return;
-  } else {
-    clearPlot("Loading history…");
-  }
-  if (matches(plotRequest)) return;
-  const request = plotRequest = { source, range:minutes, session, status:data };
+  const request = plotRequest = { source, range:minutes, session };
   const active = () => plotRequest === request && request.session === session && page === "overview";
   try {
     const response = await api("history?source=" + encodeURIComponent(source) + "&minutes=" + minutes);
     if (!active()) return;
-    const device = devices.find(d => sourceName(d) === source);
-    request.data = { history:response.history, start:response.start, generated_at_ms:response.end, state:device.state };
-    plotPage = request;
+    const snapshot = { history:response.history, start:response.start, generated_at_ms:response.end, state:device.state };
+    drawHistory(snapshot);
+    plotPage = { ...request, data:snapshot, layout, refreshAt:performance.now() + 30000 };
+    $("plotStale").hidden = true;
     $("allEvents").disabled = false;
-    drawHistory(request.data);
   } catch {
     if (!active()) return;
-    clearPlot("History unavailable");
+    plotPage = { ...request, ...cached, failed:true, refreshAt:performance.now() + 30000 };
+    if (cached?.data) {
+      $("plotStale").hidden = false;
+      // A stale snapshot cannot confirm that an outage is still active.
+      plotPage.data = { ...cached.data, state:{} };
+      drawHistory(plotPage.data);
+    } else draw("plot", '<p class="empty">History unavailable</p>');
   } finally {
     if (plotRequest === request) plotRequest = undefined;
   }
@@ -185,8 +199,12 @@ function drawHistory(data) {
   draw("intervals", intervals
     .slice(-3)
     .map((i) => {
-      const seconds = Math.round((i.end - i.start) / 1000);
+      const seconds = Math.floor((i.end - i.start) / 1000);
       const duration = seconds >= 60 ? Math.floor(seconds / 60) + " min" : seconds + " sec";
+      if (i.partial) {
+        const when = i.active ? "now" : (i.restored ? "until " : "at ") + time(i.end);
+        return `<span class="event">${icon("battery-medium")} On battery ${when}${seconds ? " · at least " + duration : ""}</span>`;
+      }
       return `<span class="event">${icon("battery-medium")} On battery ${time(i.start)}${i.active ? " – now" : seconds ? " – " + time(i.end) : ""}${seconds ? " · " + duration : ""}</span>`;
     })
     .join(""));

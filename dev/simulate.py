@@ -359,6 +359,14 @@ def screenshots(url, output, sync_playwright, show_backup):
         page.locator("#connectionClose").click()
         page.locator("#addUps").click()
         capture("add-ups", page.locator("#connection"))
+        # Escape inside a popover must leave the modal and its draft intact.
+        page.locator("#poll_seconds").fill("7")
+        page.locator("#backupPriorityButton").click()
+        page.locator("#backupPriorityOptions").wait_for()
+        page.keyboard.press("Escape")
+        page.locator("#backupPriorityOptions").wait_for(state="hidden")
+        if not page.locator("#connection").is_visible() or page.locator("#poll_seconds").input_value() != "7":
+            raise RuntimeError("Closing the power source menu discarded the Add UPS draft")
         page.locator("#connectioncancel").click()
         page.locator("#electricalPanel summary").click()
         page.locator("#variablePanel summary").click()

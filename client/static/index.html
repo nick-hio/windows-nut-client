@@ -225,6 +225,7 @@
                 <button class="pointer" type="button" id="range1440">24 hours</button>
               </div>
             </div>
+            <div class="hint" id="plotStale" role="status" hidden>History refresh failed. Showing the last available readings.</div>
             <div class="row sub" id="intervals"></div>
             <div id="plot"></div>
           </section>
@@ -537,7 +538,7 @@
           <label class="formrow">Poll interval (seconds)
             <input id="sharedPoll" aria-describedby="sharedHint" type="number" min="1" max="60" required />
           </label>
-          <p class="hint" id="sharedHint">Applies to devices without an override. The main UPS and backups are checked together at the shortest interval.</p>
+          <p class="hint" id="sharedHint">The main UPS and backups use the shortest interval in their group.</p>
           <div role="alert" id="sharedProblem"></div>
           <footer class="actions">
             <button class="pointer" type="button" id="sharedcancel">Cancel</button>
@@ -624,9 +625,11 @@
             <span id="connectionStats"></span>
           </div>
           <div id="sharedFields">
-            <p class="hint" id="inheritPoll">Leave blank to use the shared poll interval.</p>
             <div class="formrow">
-              <label class="row" for="poll_seconds">Poll interval (seconds)</label>
+              <div>
+                <label class="row" for="poll_seconds">Poll interval (seconds)</label>
+                <span class="hint" id="inheritPoll">Leave blank to use the shared poll interval.</span>
+              </div>
               <button type="button" class="pointer info" id="pollInfo" aria-label="The main UPS and backups use the shortest interval in their group. The “Lost contact on battery” timeout must be at least twice the main UPS interval.">i</button>
               <input id="poll_seconds" aria-describedby="inheritPoll pollInfo" type="number" min="1" max="60" />
             </div>
