@@ -1462,10 +1462,6 @@ function closeHooks() {
 }
 $("openHooks").onclick = () => {
   if (saving || modal || hookBusy) return;
-  if (!["localhost", "[::1]"].includes(location.hostname) && !/^127(\.\d{1,3}){3}$/.test(location.hostname)) {
-    $("notice").textContent = "Open the dashboard on the monitor machine using localhost to manage hooks.";
-    return;
-  }
   closeHooks();
   editorRequest++;
   $("hookEditor").hidden = true;

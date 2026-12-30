@@ -94,7 +94,7 @@ Change the time zone on **Overview**, or preview it in **Preferences** and selec
 
 ## Manage settings
 
-In **Configuration**, select **Power hooks** to register programs for power events or edit `hooks.yaml`. Open the dashboard on the monitor machine via localhost and run `.\wnc.exe --edit-hooks` for a temporary code. See [power event commands](CONFIGURATION.md#power-event-commands) before enabling hooks. Service hooks run as SYSTEM.
+In **Configuration**, select **Power hooks** to register programs for power events or edit `hooks.yaml`. For remote editing, use an encrypted tunnel. Run `.\wnc.exe --edit-hooks` on the monitor PC for a temporary code. See [power event commands](CONFIGURATION.md#power-event-commands) before enabling hooks. Service hooks run as SYSTEM.
 
 In **Configuration**, select **Saved configuration** next to **Add UPS** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
 

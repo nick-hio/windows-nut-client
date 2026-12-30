@@ -12,7 +12,7 @@ const config = {
   status: { ...dry, dry_run: false, action: "idle", state: { power: "unknown" } },
 };
 
-function dashboard(passwordless = false, confirm) {
+function dashboard(passwordless = false, confirm, hostname = "localhost") {
   const ui = {};
   for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
@@ -45,7 +45,7 @@ function dashboard(passwordless = false, confirm) {
   let poll, tick, now = 0;
   const replies = [], writes = [], reads = [], document = {};
   const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
-    location: {hostname: "localhost"}, window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
+    location: {hostname}, window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
     document: Object.assign(document, {
       querySelectorAll() { return [info]; },
       querySelector() { return this.hovered; },
@@ -1142,8 +1142,8 @@ test("help returns to the hovered control on blur and closes on disconnect", asy
   assert.equal(app.ui.help.open, false);
 });
 
-test("hook YAML keeps its revision and pending writes cannot be dismissed", async () => {
-  const app = dashboard();
+test("remote hook YAML keeps its revision and pending writes cannot be dismissed", async () => {
+  const app = dashboard(false, undefined, "192.0.2.1");
   await app.login();
   const {ui, replies, writes} = app;
   replies.push(config);

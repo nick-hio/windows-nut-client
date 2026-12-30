@@ -75,6 +75,8 @@ class SimulationTest(unittest.TestCase):
             self.assertEqual(path.read_text(), saved["yaml"])
             with self.assertRaisesRegex(RuntimeError, "403"):
                 api(port, "hooks", token, {"code": code})
+            with self.assertRaisesRegex(RuntimeError, "403"):
+                api(port, "hooks", token, dict(draft, revision=saved["revision"], save=True))
             nut.change(["battery"])
             wait_for("event.txt")
             code = unlock()
