@@ -157,8 +157,10 @@ impl Server {
         // and polling schedules across unrelated edits and reorderings.
         let mut previous = std::mem::take(observers);
         for observer in &mut previous {
-            if !config.additional.iter().any(|n| observer.nut.same_poll(n))
-                || observer.interval != config.poll_seconds
+            if !config
+                .additional
+                .iter()
+                .any(|n| observer.nut.same_poll(n) && observer.interval == config.interval(n))
             {
                 observer.stop().await;
             }
@@ -167,8 +169,8 @@ impl Server {
             let history =
                 if let Some(index) = previous.iter().position(|o| o.nut.source() == nut.source()) {
                     let mut observer = previous.swap_remove(index);
-                    if observer.nut.same_poll(nut) && observer.interval == config.poll_seconds {
-                        observer.nut.backup_priority = nut.backup_priority;
+                    if observer.nut.same_poll(nut) && observer.interval == config.interval(nut) {
+                        observer.nut = nut.clone();
                         observers.push(observer);
                         continue;
                     }
@@ -179,7 +181,7 @@ impl Server {
                 };
             observers.push(monitor::Observer::start(
                 nut,
-                config.poll_seconds,
+                config.interval(nut),
                 secrets.clone(),
                 history,
             ));
@@ -227,7 +229,11 @@ impl Server {
             .map(|observer| {
                 let n = &observer.nut;
                 let state = observer.live.lock().unwrap();
-                let reading = state.current(&self.config);
+                let reading = state.current_at(if n.backup_priority.is_some() {
+                    self.config.main_interval()
+                } else {
+                    observer.interval
+                });
                 // Keep individual readings visible, but only credit a feed
                 // that has answered in this cycle, even during a slow poll.
                 if backup_poll.is_some_and(|start| state.replied_since(start))
@@ -673,8 +679,8 @@ async fn apply_edit(app: Shared, headers: HeaderMap, mut edit: Edit) -> Reply {
     // Backup edits require fresh readings, but the main UPS still owns
     // the outage, command history, countdowns and NUT registration.
     let backups_changed = !config.same_backups(&server.config);
-    let restart = if config.nut == server.config.nut
-        && config.poll_seconds == server.config.poll_seconds
+    let restart = if config.nut.same_poll(&server.config.nut)
+        && config.main_interval() == server.config.main_interval()
         && config.shutdown == server.config.shutdown
     {
         None

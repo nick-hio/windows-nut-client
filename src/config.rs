@@ -40,6 +40,8 @@ pub struct Nut {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_priority: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
@@ -187,13 +189,23 @@ impl Config {
             .filter(|n| n.backup_priority.is_some())
     }
 
+    pub fn interval(&self, nut: &Nut) -> u64 {
+        nut.poll_seconds.unwrap_or(self.poll_seconds)
+    }
+
+    pub fn main_interval(&self) -> u64 {
+        self.interval(&self.nut)
+    }
+
     // Device identities are unique. Rank and list order only choose
     // which online backup is displayed, so neither resets the rule engine.
     pub fn same_backups(&self, other: &Self) -> bool {
         self.backups().count() == other.backups().count()
-            && self
-                .backups()
-                .all(|n| other.backups().any(|old| old.same_poll(n)))
+            && self.backups().all(|n| {
+                other
+                    .backups()
+                    .any(|old| old.same_poll(n) && self.interval(n) == other.interval(old))
+            })
     }
 
     pub fn devices(&self) -> impl Iterator<Item = &Nut> {
@@ -207,15 +219,17 @@ impl Config {
 
 impl Nut {
     pub fn same_poll(&self, other: &Self) -> bool {
-        if self.backup_priority == other.backup_priority {
-            return self == other;
+        if self == other {
+            return true;
         }
-        self.backup_priority.is_some()
-            && other.backup_priority.is_some()
+        // Compare resolved intervals separately so pinning the current
+        // default does not restart polling or cancel a pending action.
+        self.backup_priority.is_some() == other.backup_priority.is_some()
             && self.ups == other.ups
             && self
                 == &Self {
                     backup_priority: self.backup_priority,
+                    poll_seconds: self.poll_seconds,
                     ..other.clone()
                 }
     }
@@ -306,7 +320,10 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
         }
     }
     ensure!(
-        (1..=60).contains(&config.poll_seconds),
+        (1..=60).contains(&config.poll_seconds)
+            && config
+                .devices()
+                .all(|n| (1..=60).contains(&config.interval(n))),
         "poll_seconds must be 1–60"
     );
     ensure!(
@@ -330,8 +347,8 @@ pub fn parse(raw: &str, secrets: &Secrets) -> Result<Config> {
     ensure!(
         rules
             .contact_loss_seconds
-            .is_none_or(|s| (config.poll_seconds * 2..=604800).contains(&s)),
-        "contact_loss_seconds must be null or between twice poll_seconds and 604800"
+            .is_none_or(|s| (config.main_interval() * 2..=604800).contains(&s)),
+        "contact_loss_seconds must be null or between twice the main UPS poll interval and 604800"
     );
     Ok(config)
 }
@@ -391,6 +408,25 @@ mod tests {
         assert_eq!(installation_hash(&path, &active).unwrap(), digest(saved));
         fs::write(&path, "shutdown: {dry_run: false}\r\n").unwrap();
         assert!(installation_hash(&path, &active).is_err());
+    }
+
+    #[test]
+    fn poll_overrides_inherit_and_validate_the_main_contact_timeout() {
+        let secrets = Secrets::test();
+        let raw = "nut: {host: server, ups: pc, poll_seconds: 4}
+additional: [{host: server, ups: rack}, {host: server, ups: floor, poll_seconds: 60}]
+poll_seconds: 15
+shutdown: {contact_loss_seconds: 8}";
+        let config = parse(raw, &secrets).unwrap();
+        assert_eq!(config.main_interval(), 4);
+        assert_eq!(config.interval(&config.additional[0]), 15);
+        assert_eq!(config.interval(&config.additional[1]), 60);
+        let saved = serde_saphyr::to_string(&config).unwrap();
+        assert_eq!(saved.matches("poll_seconds:").count(), 3);
+        assert!(parse(&raw.replace("seconds: 8", "seconds: 7"), &secrets).is_err());
+        for invalid in ["0", "61"] {
+            assert!(parse(&raw.replace("60", invalid), &secrets).is_err());
+        }
     }
 
     #[test]
