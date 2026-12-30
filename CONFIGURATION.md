@@ -10,7 +10,7 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 | --- | --- |
 | `WNC_HOST` | IP address, default `127.0.0.1`. Use `0.0.0.0` for all IPv4 interfaces. Without a password, WNC restricts the listener (including the power API) to loopback. Restart after setting a password to apply a network address. |
 | `WNC_PORT` | TCP port, default `8080`. If explicitly configured and busy, WNC chooses an available port and logs it. An explicit `--port` overrides the variable and pins the port. Without the variable WNC retries the requested port. Use `0` for OS selection. |
-| `WNC_ADMIN_TOKEN` | Optional initial dashboard password. Use a strong, unique value. WNC ignores an empty inherited value. Only the first monitor startup reads it for login. A passwordless start also records initialization. Later changes require [password recovery](README.md#change-or-recover-a-password). |
+| `WNC_ADMIN_TOKEN` | Optional initial dashboard password. Use a strong, unique value. WNC ignores an empty inherited value. Only the first monitor startup reads it for login. A passwordless start also records initialization. Later changes require [password recovery](OPERATIONS.md#change-or-recover-a-password). |
 | `NUT_USERNAME`, `NUT_PASSWORD` | Optional shared login for devices on the main NUT server without a saved device login. |
 
 **HTTP is unencrypted.** Keep the loopback default unless you have a trusted network or encrypted tunnel. Restrict inbound access with the firewall. Use a literal IP in the URL. The public power API shares the same listener.
@@ -47,7 +47,7 @@ The client reads [NUT variables](https://networkupstools.org/docs/developer-guid
 
 Under **Configuration**, select a UPS and turn on **Authentication**. Enter its username and password. Select **Test connection**, then save. A blank password field with **Saved** keeps the password. Enter a replacement to change it. Clearing both fields uses the shared environment credentials, which only work on the main server. Switching authentication off stops sending credentials. To remove a saved login, clear the username before turning authentication off. Save a main server change before testing a shared login on another UPS at that server.
 
-If shared environment credentials lock the main server, follow the [local recovery instructions](README.md#change-or-recover-a-password) before moving it, even when using a device login.
+If shared environment credentials lock the main server, follow the [local recovery instructions](OPERATIONS.md#change-or-recover-a-password) before moving it, even when using a device login.
 
 Each new UPS starts with authentication off. Enable it separately for each `additional` device that requires a login. Use the form to set passwords. WNC rejects a `password` property in YAML. A saved password is tied to the host, port and UPS name. Enter it again if any of these change.
 
@@ -155,6 +155,6 @@ You can also edit `hooks.yaml` beside the configuration. Protect the folder and 
 
 Use an absolute executable path and separate arguments. Repeat an event for multiple commands. Configure up to 64 entries. WNC allows 64 running or delayed commands in total. It logs and skips excess commands without blocking monitoring. No shell expansion is applied. Set `after_seconds` from 0 to 3600 to delay a command after detection. Delayed commands run even if the state changes again. Restarting cancels pending work.
 
-- The six [power states](README.md#read-ups-power-from-another-app) fire on the first sample and on transitions. `pending` fires when a countdown starts. **These hooks run even in dry run.**
+- The six [power states](OPERATIONS.md#read-ups-power-from-another-app) fire on the first sample and on transitions. `pending` fires when a countdown starts. **These hooks run even in dry run.**
 - Live power actions, including sleep and hibernation, use the existing hooks at `before_shutdown`, `shutdown` (dispatch) and `after_shutdown` (Windows accepted the request). For sleep and hibernation, Windows may report success only after wake, so `after_shutdown` can run on resume. Before hooks cannot have a delay. They share a two-second budget while polling continues. Other commands have 30 seconds. A shutdown may terminate them earlier.
 - Each retry runs the before and dispatch hooks again. Use commands that are safe to repeat. Hook failures are logged. They cannot veto a shutdown. Only run trusted programs. Test with harmless scripts first.

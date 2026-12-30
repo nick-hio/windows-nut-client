@@ -349,7 +349,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", choices=MODES, default="online", help="initial office UPS state")
     parser.add_argument("--record", action="store_true", help="start with dry run off, recording power actions")
-    parser.add_argument("--screenshots", type=Path, metavar="DIR", help="capture README views and exit")
+    parser.add_argument("--screenshots", type=Path, metavar="DIR", help="capture documentation views and exit")
     args = parser.parse_args()
     if args.screenshots:
         try:
