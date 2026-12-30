@@ -1131,7 +1131,12 @@ test("timeline aligns devices, filters events and ignores late replies after dri
   bar.onpointermove({clientX:50});
   assert.match(ui.timelineTip.textContent, /On battery/);
   assert.equal(ui.timelineTip.hidden, false);
-  bar.onpointerleave();
+  bar.onpointerleave({pointerType:"mouse"});
+  assert.equal(ui.timelineTip.hidden, true);
+  bar.onpointerdown({pointerType:"touch", clientX:50});
+  bar.onpointerleave({pointerType:"touch"});
+  assert.equal(ui.timelineTip.hidden, false);
+  app.document.onpointerdown({target:{closest:() => null}});
   assert.equal(ui.timelineTip.hidden, true);
   assert.match(ui.archiveEvents.innerHTML, /rack&lt;b>/);
   ui.eventDevice.value = "tower @ office:3493";
@@ -1797,6 +1802,29 @@ test("backup positions reflect configured feeds, including sparse YAML ranks", a
   assert.ok(options.includes("Backup 15"));
 });
 
+test("the first occurrence of a fall-back minute can precede an earlier clock cutoff", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-11-01T07:15Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "America/New_York";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(config, data);
+  await ui.historyNav.onclick();
+  assert.equal(ui.jump.value, "2026-11-01T01:15");
+  const count = reads.length;
+  ui.jump.value = "2026-11-01T02:00";
+  await ui.jump.onchange();
+  assert.equal(reads.length, count);
+  const at = Date.parse("2026-11-01T05:45Z");
+  ui.jump.value = "2026-11-01T01:45";
+  assert.ok(ui.jump.value <= ui.jump.max);
+  replies.push({...data, start:at, end:at+3600000});
+  await ui.jump.onchange();
+  assert.match(reads.at(-1), new RegExp("end=" + (at+3600000)));
+  assert.equal(ui.scrub.value, 105);
+});
+
 test("time navigation keeps one UPS chart and timeline together and previews without requests", async () => {
   const app = dashboard();
   const { ui, reads, replies } = app;
@@ -1848,6 +1876,31 @@ test("View history preserves the Overview window including older restorations", 
   await ui.allEvents.onclick();
   assert.match(reads.at(-1), /end=21600000&source=.*&minutes=360/);
   assert.match(ui.archiveEvents.innerHTML, /Power restored/);
+  replies.push({source:"A @ office:3493", sources:[], start:end-3600000, end, history:[]});
+  await ui.timeline60.onclick();
+  assert.match(reads.at(-1), /end=21600000&source=.*&minutes=60/);
+});
+
+test("a capped range preserves a chosen start until Now or an arrow changes the window", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-30T12:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "UTC";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  const chosen = {...data, start:end-7200000, end:end-3600000, older:end-7800000};
+  replies.push(config, data, chosen, {...data, start:end-21600000}, chosen);
+  await ui.historyNav.onclick();
+  ui.jump.value = "2026-12-30T10:00";
+  await ui.jump.onchange();
+  await ui.timeline360.onclick();
+  await ui.timeline60.onclick();
+  assert.match(reads.at(-1), new RegExp("end=" + chosen.end + "&"));
+  replies.push({...data, end:chosen.older, start:chosen.older-3600000});
+  await ui.older.onclick();
+  replies.push({...data, end:chosen.older, start:chosen.older-900000});
+  await ui.timeline15.onclick();
+  assert.match(reads.at(-1), new RegExp("end=" + chosen.older + "&"));
 });
 
 test("a delayed navigation cannot replace a main UPS confirmation", async () => {

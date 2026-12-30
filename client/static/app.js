@@ -849,7 +849,7 @@ async function openView(next, source, {end, range, focusConnection, filterEvents
       else if (next === "device" && focusConnection && (!source || savedSelection() === source)) openConnection();
       else if (next === "device") await refresh();
       if (next === "diagnostics") await loadDiagnostics();
-      if (next === "archive") await loadArchive(end, source, range, filterEvents);
+      if (next === "archive") await loadArchive({end, source, range}, filterEvents);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
@@ -940,6 +940,9 @@ document.onkeydown = event => {
   if (!helpButton) return;
   if (help.matches(":popover-open")) event.preventDefault();
   hideHelp();
+};
+document.onpointerdown = event => {
+  if (!$("timelineTip").hidden && !event.target.closest(".timelineBar")) $("timelineTip").hidden = true;
 };
 document.onscroll = () => {
   $("timelineTip").hidden = true;

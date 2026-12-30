@@ -80,7 +80,7 @@ History for additional devices refreshes about every 30 seconds and when their p
 - **Power history** plots battery charge and UPS load. Amber shows battery operation. Violet marks gaps during updates.
 - **Power Events** lists the latest status changes, including when power returned. Event numbers count from the start of the available history window, up to 24 hours.
 
-**History** shows the **Outage Timeline** and **Power history** together, even with one UPS. Each row shows one device and its current role. Hover over a colored interval to see the power state and exact times. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power Events** by UPS or event type.
+**History** shows the **Outage Timeline** and **Power history** together, even with one UPS. Each row shows one device and its current role. Hover over or tap a colored interval to see the power state and exact times. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power Events** by UPS or event type.
 
 ![Time controls, outage timeline and power history chart for four simulated UPS devices](docs/history.png)
 

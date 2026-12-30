@@ -333,8 +333,9 @@ function timelineBar(segments, start, end) {
     }
     return '<svg viewBox="0 0 100 1" preserveAspectRatio="none">' +
       Array.from(paths, ([power, path]) =>
-        `<g class="band-${power}"><path d="${path}"/></g>`).join("") + "</svg>";
+        `<g class="band-${power}" role="img" aria-label="${labels[power]}"><path d="${path}"/></g>`).join("") + "</svg>";
   }
+  const time = formatter(clockOptions).format;
   const bars = segments.map(segment => {
     const left = (segment.start - start) * scale;
     const width = (segment.end - segment.start) * scale;
@@ -342,7 +343,7 @@ function timelineBar(segments, start, end) {
     const duration = seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min";
     const text = segment.power === "online" || width < 12 ? "" :
       `<text x="${left + width / 2}%" y="21" text-anchor="middle">${duration}</text>`;
-    return `<g class="band-${segment.power}">
+    return `<g class="band-${segment.power}" role="img" aria-label="${labels[segment.power]} · ${time(segment.start)} – ${time(segment.end)}">
       <rect x="${left}%" width="${width}%" height="34"/>
       <rect x="${left}%" width="${width}%" y="30" height="4"/>${text}</g>`;
   }).join("");
@@ -365,12 +366,18 @@ function timelineHover(bar, segments, start, end) {
   const tip = $("timelineTip");
   const time = formatter(clockOptions).format;
   let current;
-  bar.onpointerleave = bar.onpointercancel = () => { tip.hidden = true; };
+  // Touch sends pointerleave on release. Keep the interval visible until
+  // the next tap, scroll or navigation.
+  const hide = () => { tip.hidden = true; };
+  bar.onpointercancel = hide;
+  bar.onpointerleave = event => {
+    if (event.pointerType !== "touch") tip.hidden = true;
+  };
   bar.onpointermove = bar.onpointerdown = event => {
     const rect = bar.getBoundingClientRect();
     const at = start + (end - start) * (event.clientX - rect.left) / rect.width;
     const segment = intervalAt(segments, at);
-    if (!segment) return bar.onpointerleave();
+    if (!segment) return hide();
     if (current !== segment || tip.hidden) {
       current = segment;
       tip.textContent = labels[segment.power] + "\n" + time(segment.start) + " – " + time(segment.end);
@@ -507,13 +514,17 @@ function timeNavigator(data, range, navigate) {
   const day = calendarDate(date, data.start);
   const start = endOfDay(new Date(Date.parse(day) - 86400000).toISOString().slice(0, 10), date) + 1;
   const dayEnd = endOfDay(day, date);
+  let latest;
   jump.min = "1970-01-01T00:00";
   scrub.min = 0;
   // Polls extend the selectable time without moving the displayed window.
   jump.updateBounds = now => {
-    const latest = Math.max(data.start, now - range * 60000);
-    // The first occurrence of a repeated hour can be later on the clock.
-    const max = [local(latest), local(data.start)].sort().at(-1);
+    latest = Math.max(data.start, now - range * 60000);
+    // During the second occurrence of an hour the native control cannot
+    // express the cutoff. Let the timestamp check below enforce it.
+    const wall = local(latest);
+    const repeated = latest - zonedMinute(wall, local) >= 60000;
+    const max = repeated ? calendarDate(date, latest) + "T23:59" : wall;
     if (jump.max !== max) jump.max = max;
     const finish = Math.min(dayEnd, latest);
     const minutes = Math.floor((finish - start) / 60000);
@@ -526,8 +537,8 @@ function timeNavigator(data, range, navigate) {
   function applyDate() {
     typing = false;
     const at = zonedMinute(jump.value, local);
-    if (jump.value < jump.min || jump.value > jump.max || at == null) {
-      $("notice").textContent = "Choose a valid start time up to " + jump.max.replace("T", " ") + ".";
+    if (jump.value < jump.min || at == null || at > latest) {
+      $("notice").textContent = "Choose a valid start time up to " + clock.format(latest) + " on " + calendarDate(date, latest) + ".";
       jump.value = requested;
       return;
     }
@@ -594,9 +605,9 @@ function cancelArchive() {
   finishArchive();
 }
 
-async function loadArchive(end, source, range = 60, filterEvents = false) {
+async function loadArchive({end, source, range = 60, start}, filterEvents = false) {
   const current = session, request = ++archiveRequest;
-  pendingArchive = {end, source, range};
+  pendingArchive = {end, source, range, start};
   updateNavigation?.(pendingArchive);
   const active = () => current === session && request === archiveRequest && page === "archive";
   const devices = [lastStatus, ...(lastStatus.additional ?? [])];
@@ -627,17 +638,19 @@ async function loadArchive(end, source, range = 60, filterEvents = false) {
     filter.value = data.source;
     // Live windows advance. Pinned windows use the server's actual cutoff,
     // including when a longer range was capped at the current time.
-    const shown = {end:end == null ? null : data.end, source:data.source, range};
+    const shown = {end:end == null ? null : data.end, source:data.source, range, start};
     // A second action (e.g. clicking a range as the date loses focus)
     // should refine the pending request. On failure keep the displayed values.
     function navigate(changes) {
       if (changes) $("notice").textContent = "";
-      const base = pendingArchive ?? shown;
-      const next = {...base, ...changes};
-      // The API takes an end time. Keep a pinned start when changing range.
-      if (changes?.start != null) next.end = changes.start + next.range * 60000;
-      else if (changes?.range && base.end != null) next.end += (next.range - base.range) * 60000;
-      return loadArchive(next.end, next.source, next.range);
+      const next = {...(pendingArchive ?? shown), ...changes};
+      // Only the Start field and slider pin a start. Keep it even when a
+      // larger window temporarily hits the server's current-time cutoff.
+      if (changes && "end" in changes) next.start = undefined;
+      if (next.start != null && (changes?.range || changes?.start != null)) {
+        next.end = next.start + next.range * 60000;
+      }
+      return loadArchive(next);
     }
     reloadArchive = () => navigate();
     const select = name => navigate({source:name});
