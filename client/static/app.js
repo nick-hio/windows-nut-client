@@ -599,10 +599,12 @@ function showUpdates(info) {
   setText("version", "Version " + info.current);
   const paused = info.install_paused;
   setText("updateMessage", paused
-    ? "Installs and history cleanup paused. Follow the recovery steps in OPERATIONS.md. " + info.message
+    ? "Installs and history cleanup paused. " + info.message
     : info.rollback && info.rollback !== info.current
     ? "Version " + info.rollback + " rolled back. " + info.message : info.message);
   $("checkUpdates").disabled = info.busy || !info.supported;
+  $("keepVersion").hidden = $("recoveryGuide").hidden = !paused;
+  $("keepVersion").disabled = info.busy;
   $("installUpdate").hidden = paused || !info.latest || info.busy;
   $("available").hidden = (!paused && !info.latest) || page === "prefs";
   setText("available", paused ? "Installs and history cleanup paused · View updates"
@@ -619,6 +621,29 @@ async function update(install) {
 $("available").onclick = () => openView("prefs");
 $("checkUpdates").onclick = () => update(false);
 $("installUpdate").onclick = () => update(true);
+$("keepVersion").onclick = async () => {
+  if (dirty || saving) {
+    $("notice").textContent = "Save or cancel changes first.";
+    return;
+  }
+  const { revision, config } = edit;
+  const version = lastStatus.updates.current;
+  let warning = "Keep version " + version + "? Future installs can replace the recovery backup.";
+  if (config.updates?.enabled) warning += " Automatic installs will resume.";
+  const days = config.history_days;
+  if (days) warning += " Readings older than " + days + (days === 1 ? " day" : " days") + " will be permanently deleted.";
+  if (!await confirmAction(warning, "Keep this version")) return;
+  const current = session;
+  try {
+    const updates = await api("update/resume", { version, revision });
+    if (session !== current) return;
+    lastStatus.updates = updates;
+    showUpdates(updates);
+    $("notice").textContent = "Recovery complete";
+  } catch (error) {
+    if (session === current) $("notice").textContent = error.message;
+  }
+};
 
 const criteria = [
   "battery_below",

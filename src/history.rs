@@ -833,7 +833,6 @@ impl Archive {
         self.recovered.get().is_some()
     }
 
-    #[cfg(any(windows, test))]
     pub fn resume_retention(&mut self, config: &Config) {
         self.retention_deferred = false;
         self.configure(config);

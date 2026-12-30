@@ -162,6 +162,15 @@ impl Ready {
 }
 
 #[test]
+fn released_helpers_use_these_event_names() {
+    assert_eq!(CANDIDATE_EVENT, r"Global\WNC-Ready-Candidate-");
+    assert_eq!(RESTORE_EVENT, r"Global\WNC-Ready-Restore-");
+    assert_eq!(BLOCKED_EVENT, r"Global\WNC-Ready-Restore-Blocked-");
+    assert!(!Ready::is_candidate(BLOCKED_EVENT));
+    assert!(!Ready::is_candidate(RESTORE_EVENT));
+}
+
+#[test]
 fn readiness_is_specific_to_one_launch() {
     let first = Ready::create().unwrap();
     let other = Ready::create().unwrap();

@@ -58,7 +58,7 @@ impl State {
         // it on rejection. Either way, treat that version as unconfirmed.
         let (rollback, pause) = match std::fs::read_to_string(path.with_added_extension("rollback"))
         {
-            Ok(tag) if tag.trim_start_matches('v') == CURRENT => {
+            Ok(tag) if names_current(&tag) => {
                 (None, Some("The rollback marker names this version."))
             }
             Ok(tag) if newer(&tag).is_err() => (None, Some("Invalid rollback marker.")),
@@ -102,6 +102,87 @@ pub async fn request(
     }
     launch(app.clone(), &mut server, request.install, false);
     Ok(Json(serde_json::json!(server.updates)))
+}
+
+fn names_current(tag: &str) -> bool {
+    tag.strip_prefix('v').unwrap_or(tag) == CURRENT
+}
+
+#[derive(Deserialize)]
+pub struct Resume {
+    version: String,
+    revision: String,
+}
+
+// Keeping this version can prune history and allow a future install to
+// replace the backup. Bind confirmation to the exact settings shown.
+pub async fn resume(
+    axum::extract::State(app): axum::extract::State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<Resume>,
+) -> Reply {
+    let conflict = |reason: &str| (StatusCode::CONFLICT, reason.to_owned());
+    let mut server = app.lock_owned().await;
+    server.authorize(&headers)?;
+    if !server.updates.install_paused
+        || server.updates.busy
+        || request.version != CURRENT
+        || request.revision != server.revision()
+    {
+        return Err(conflict("Update or settings changed. Reopen Preferences."));
+    }
+    tokio::task::spawn_blocking(move || {
+        let storage = || conflict("Cannot confirm saved history. Check storage and retry.");
+        let power =
+            || conflict("Wait for fresh mains power, UPS registration and idle shutdown rules.");
+        let ack = {
+            let live = server.live.lock().unwrap();
+            check_restart_power(&live, &server.config).map_err(|_| power())?;
+            live.history.checkpoint().map_err(|_| storage())?.1
+        };
+        if !ack.recv_timeout(Duration::from_secs(3)).unwrap_or(false) {
+            return Err(storage());
+        }
+        server
+            .auth
+            .identity()
+            .and_then(|id| verify_inputs(&server.path, &server.raw, &server.secrets, &id))
+            .map_err(|_| {
+                conflict(
+                    "Cannot verify saved settings, credentials or storage. Run wnc.exe --check.",
+                )
+            })?;
+        let marker = server.path.with_added_extension("rollback");
+        if !std::fs::read_to_string(&marker).is_ok_and(|tag| names_current(&tag)) {
+            return Err(conflict(
+                "Check the rollback marker. Follow the manual recovery steps.",
+            ));
+        }
+        if server
+            .path
+            .with_added_extension("update")
+            .try_exists()
+            .unwrap_or(true)
+        {
+            return Err(storage());
+        }
+        let config = server.config.clone();
+        check_restart_power(&server.live.lock().unwrap(), &config).map_err(|_| power())?;
+        let archive = server.archive.as_mut().ok_or_else(storage)?;
+        std::fs::remove_file(marker)
+            .map_err(|_| conflict("Cannot clear the rollback marker. Check file permissions."))?;
+        archive.resume_retention(&config);
+        server.updates.install_paused = false;
+        server.updates.rollback = None;
+        server.updates.message = "Recovery complete".into();
+        crate::log::record(
+            server.path.parent().unwrap(),
+            "Operator confirmed update recovery",
+        );
+        Ok(Json(serde_json::json!(server.updates)))
+    })
+    .await
+    .map_err(|_| conflict("Could not confirm update recovery."))?
 }
 
 #[derive(Default)]
@@ -282,8 +363,14 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                 // The helper also clears this file. Cover a helper exiting
                 // just after the signal, including retries from v0.2.222.
                 let rollback = path.with_added_extension("rollback");
-                if std::fs::read_to_string(&rollback).is_ok_and(|v| v == CURRENT) {
-                    let _ = std::fs::remove_file(rollback);
+                if std::fs::read_to_string(&rollback).is_ok_and(|v| names_current(&v))
+                    && let Err(error) = std::fs::remove_file(rollback)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    crate::log::record(
+                        path.parent().unwrap(),
+                        "Cannot remove rollback marker. Check recovery status after restart.",
+                    );
                 }
                 archive.resume_retention(config);
                 // A successful manual retry supersedes the old rejection.
@@ -565,7 +652,7 @@ struct Asset {
     digest: Option<String>,
 }
 fn newer(tag: &str) -> Result<Option<String>> {
-    let v = Version::parse(tag.trim_start_matches('v'))?;
+    let v = Version::parse(tag.strip_prefix('v').unwrap_or(tag))?;
     ensure!(
         v.major == 0 && v.pre.is_empty() && v.build.is_empty(),
         "Expected a stable 0.y.z release"

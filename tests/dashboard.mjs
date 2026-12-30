@@ -126,6 +126,25 @@ test("recovery stays visible through update checks and prevents installs", async
   assert.doesNotMatch(ui.available.textContent, /paused/);
 });
 
+test("keeping a recovered version requires confirmation of cleanup and automatic installs", async () => {
+  let accept = false;
+  const app = dashboard(false, () => accept);
+  const updates = { current: "0.2.3", supported: true, install_paused: true, message: "" };
+  await app.login({ ...dry, updates });
+  app.replies.push({ ...config, config: { ...config.config, history_days: 10, updates: {enabled:true} } });
+  await app.ui.available.onclick();
+  assert.equal(app.ui.keepVersion.hidden, false);
+  await app.ui.keepVersion.onclick();
+  assert.equal(app.writes.length, 0);
+  assert.match(app.ui.warningText.textContent, /10 days/);
+  assert.match(app.ui.warningText.textContent, /automatic installs/i);
+  accept = true;
+  app.replies.push({ ...updates, install_paused: false });
+  await app.ui.keepVersion.onclick();
+  assert.deepEqual(app.writes, [{ version: "0.2.3", revision: "a" }]);
+  assert.equal(app.ui.keepVersion.hidden, true);
+});
+
 test("a delayed update cannot restore dry run after a live save", async () => {
   const app = dashboard();
   await app.login();

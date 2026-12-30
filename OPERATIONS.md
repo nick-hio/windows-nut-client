@@ -210,6 +210,12 @@ After rollback or an interruption before the swap, automatic installs may skip t
 
 WNC protects `wnc.previous.exe` when the marker names the running version or cannot be read or validated. You can still check for releases. The pause survives restarts. If WNC could not save the marker after losing its helper, back up the previous executable before restarting.
 
+To keep the running version, verify its live readings and saved history. On mains power, sign in and select **Preferences → Keep this version**. Review the warning before confirming. WNC checks the saved settings, dashboard credentials, UPS status and history before clearing a marker that names this version. The saved cleanup policy takes effect immediately. Automatic installs resume if enabled. The next install can replace the previous executable.
+
+**Manual recovery**
+
+Use these steps if you cannot confirm recovery in Preferences or want to restore a different version.
+
 1. Check the running version, dashboard access, live readings and saved history.
 2. Stop WNC. After a terminal launch, use Task Manager to stop the restarted process. Back up the entire private directory, including SQLite sidecar files.
 3. To keep a verified version, move the rollback marker to the backup. Otherwise restore a trusted `wnc.exe`. Check file permissions if the marker was unreadable.
@@ -249,6 +255,8 @@ The integration test uses a simulated UPS. The `test-recorder` build requires `-
 To test the window and tray, sign in to Windows with Explorer running. Run `.\tests\desktop.ps1 .\target\release\wnc.exe`. It uses an isolated dry-run configuration.
 
 Keep in-app updates compatible with the previous executable. Both SQLite files currently use `user_version = 0`. Test changes against existing data and a failed restart. For an incompatible migration, build and verify a separate copy, keep the original usable for rollback and publish the new format only after acceptance. Never copy an active SQLite file without its pending transactions.
+
+Keep the readiness event names in `src/ready.rs` compatible with shipped helpers. Candidates have 15 seconds on desktop and 30 seconds as a service. A blocked restore must keep polling with installs and cleanup paused.
 
 Open pull requests against `dev`. Windows CI checks pull requests and pushes to `dev` and `main`. CI also checks the Windows service, update helper and runtime linkage.
 

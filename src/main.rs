@@ -840,6 +840,7 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
         .route("/api/diagnostics", get(diagnostics::read))
         .route("/api/history", get(archive))
         .route("/api/update", axum::routing::put(updates::request))
+        .route("/api/update/resume", axum::routing::put(updates::resume))
         .route("/api/countdown", axum::routing::put(countdown))
         .route("/api/status", get(status))
         .route("/api/hooks", axum::routing::put(hooks::edit))
