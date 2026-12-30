@@ -78,17 +78,19 @@ On **Overview**, select a UPS beside **Power history** and choose **15 min**, **
 History for additional devices refreshes about every 30 seconds and when their power state changes. If a refresh fails, the last chart stays visible with a warning. “At least” means the first available reading was already on battery.
 
 - **Power history** plots battery charge and UPS load. Amber shows battery operation. Violet marks gaps during updates.
-- **Power events** lists the latest status changes, including when power returned. Event numbers count from the start of the available history window, up to 24 hours.
+- **Power Events** lists the latest status changes, including when power returned. Event numbers count from the start of the available history window, up to 24 hours.
 
-**History** shows the **Outage timeline** and **Power history** together, even with one UPS. Each row shows one device over the same time range. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power events** by UPS or event type.
+**History** shows the **Outage Timeline** and **Power history** together, even with one UPS. Each row shows one device and its current role. Hover over or tap a colored interval to see the power state and exact times. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power Events** by UPS or event type.
 
 ![Time controls, outage timeline and power history chart for four simulated UPS devices](docs/history.png)
 
-Select a UPS name on the timeline or choose a saved source above the chart. Choose a range from 15 minutes to 24 hours. The date and slider set the end of that range in your selected time zone. Use the arrows to skip to adjacent windows with readings for the selected UPS. **Now** returns to the most recent readings. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
+Select a UPS name on the timeline or choose a saved source above the chart. Choose a range from 15 minutes to 24 hours. Set **Start** to a date and time in your selected time zone. Drag the slider to adjust the start within that day. If the clocks go back, use the slider to select the second occurrence of a time. Use the arrows to skip to adjacent windows with readings for the selected UPS. **Now** returns to the most recent readings. The overview condenses steady readings to 30-second intervals.
+
+Expand **Readings** for individual polls. Choose **Per page** separately for **Power Events** and **Readings**. The browser remembers each choice.
 
 WNC stores readings in `config.yaml.sqlite3` beside the configuration. New setups keep **90 days** of readings. Upgrades preserve your settings, including unlimited history. If WNC recreates a missing configuration beside an existing history database, it keeps all readings.
 
-In **History** under **Retention**, enter a number of days or leave the field blank to keep all readings. When you set a limit, WNC deletes older readings across all UPS sources on save and then hourly.
+In **History → Settings** under **Retention (days)**, enter a number of days or leave the field blank to keep all readings. When you set a limit, WNC deletes older readings across all UPS sources on save and then hourly.
 
 A storage warning means WNC could not save readings. It retries on the next poll and buffers up to 256 failed writes in memory. Longer outages can lose readings. The graph marks gaps in recorded data. Only fresh polls can trigger shutdown.
 

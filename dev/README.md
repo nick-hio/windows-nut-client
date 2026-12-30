@@ -74,4 +74,4 @@ python dev/simulate.py --screenshots target/screenshots
 python dev/simulate.py --state countdown --screenshots target/countdown
 ```
 
-This opens the dashboard in a clean browser. In the default online state it assigns `network` as **Backup 1** in **Edit rules**. It tests the rack connection and opens **Add UPS** without saving. It writes or replaces `overview.png`, `rack-history.png`, `shared-settings.png`, `yaml.png`, `rules.png`, `devices.png`, `history.png`, `connection.png` and `add-ups.png` in the selected folder, then exits. Review them before copying them into `docs`. Times use UTC. Timestamps and ports vary between runs.
+This opens the dashboard in a clean browser. In the default online state it assigns `network` as **Backup 1** in **Edit Rules**. It tests the rack connection and opens **Add UPS** without saving. It writes or replaces `overview.png`, `rack-history.png`, `shared-settings.png`, `yaml.png`, `rules.png`, `devices.png`, `history.png`, `connection.png` and `add-ups.png` in the selected folder, then exits. Review them before copying them into `docs`. Times use UTC. Timestamps and ports vary between runs.

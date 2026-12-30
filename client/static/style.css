@@ -856,6 +856,7 @@ dialog::backdrop {
 #editor { width: 1040px; }
 .rulesLayout {
   margin-top: 18px;
+  border-bottom: 1px solid var(--border);
   display: grid;
   grid-template-columns: minmax(0, 1fr) 36%;
   gap: 26px;
@@ -879,12 +880,16 @@ dialog::backdrop {
 #ruleDevices .source { font-size: 14px; }
 #ruleDevices select {
   grid-area: 1/2/3;
-  width: 100%;
-  font-size: 15px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  text-align-last: center;
+  width: auto;
+  justify-self: end;
+  min-height: 32px;
+  font-size: 14px;
 }
 #ruleDevices select:disabled {
-  background: var(--soft);
-  color: var(--accent);
   opacity: 1;
   cursor: default;
 }
@@ -893,6 +898,7 @@ dialog::backdrop {
 @media (max-width: 970px) {
   #editor { width: 665px; }
   .rulesLayout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .rulesLayout .safety { border-bottom: 1px solid var(--border); }
   .ruleSources { border: 0; padding: 0; }
 }
 .dry {
@@ -1011,7 +1017,6 @@ dialog h3 {
 }
 .safety {
   border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
   padding: 9px 15px 15px;
 }
 .criterion.loss {
@@ -1323,11 +1328,11 @@ button:disabled {
   }
   aside nav {
     grid-column: 1/-1;
-    flex-direction: row;
+    flex-flow: row wrap;
   }
   nav button {
     justify-content: center;
-    flex: 1;
+    flex: 1 0 30%;
     height: 40px;
     gap: 8px;
     padding: 0 8px;
@@ -1633,11 +1638,10 @@ th, td { padding: 9px; border-bottom: 1px solid var(--border); white-space: nowr
 th { position: sticky; top: 0; background: white; }
 summary { padding-bottom: 8px; font-weight: 600; }
 summary:hover { color: var(--accent); }
-#period, #retentionMessage { font-size: 15px; color: var(--muted); }
+#period { font-size: 15px; color: var(--muted); }
 #archivePlot .empty { padding: 60px 0; text-align: center; }
 #codeRow p { color: var(--muted); font-size: 15px; overflow-wrap: anywhere; }
 @media (max-width: 560px) {
-  aside nav { display: grid; grid-template-columns: 1fr 1fr; }
   nav button { flex-direction: row; }
   .entry { gap: 9px; }
   .entry .change { margin-left: auto; }
@@ -1655,14 +1659,12 @@ summary:hover { color: var(--accent); }
 .facts dt, #deviceState { font-size: 15px; color: var(--muted); }
 .facts dd { font-size: 19px; font-weight: 620; margin: 4px 0 0; font-variant-numeric: tabular-nums; }
 .facts dd, .heading .source { overflow-wrap: anywhere; }
-@media (max-width: 930px) {
-  aside nav { display: grid; grid-template-columns: repeat(3, 1fr); }
-}
 @media (max-width: 600px) {
-  aside nav { grid-template-columns: repeat(2, 1fr); }
+  aside nav button { flex-basis: 45%; }
 }
 #variableCount, #variableDescription { color: var(--muted); font-size: 15px; overflow-wrap: anywhere; }
-#variableFilter { max-width: 100%; width: 250px; margin: 0; }
+#variableFilter { height: 38px; min-width: 0; width: min(48%, 250px); margin-left: auto; font: 15px Figtree, sans-serif; cursor: text; }
+#variablePanel:not([open]) #variableFilter { display: none; }
 #variables button {
   color: var(--accent);
   font-family: inherit;
@@ -1836,11 +1838,12 @@ summary:hover { color: var(--accent); }
 .backupRole { background: #dff2ff; color: #12588c; }
 .monitorRole { background: #edf0f5; color: #465670; }
 #deviceConnection, #deviceHistory { padding-inline: 12px; gap: 7px; }
-#shared { width: 480px; }
-#shared .fields { padding: 10px 0 0; }
-#shared .formrow { min-height: 64px; }
-#sharedPoll { width: 84px; margin-left: auto; }
-#sharedHint { margin: 0; line-height: 1.45; }
+#shared, #retention { width: 490px; }
+:is(#shared, #retention) .fields { padding: 20px 0 0; }
+:is(#shared, #retention) .formrow { min-height: 0; align-items: start; }
+:is(#shared, #retention) label { font-weight: 600; }
+#sharedPoll { width: 84px; }
+#sharedHint, #retentionMessage { font-size: 14px; line-height: 1.35; }
 #devicePicker .powerState.online { color: #046d4b; }
 #devicePicker meter { width: 100%; height: 11px; }
 #devicePicker meter::-webkit-meter-bar { background: #dfe5f1; border: none; }
@@ -1960,13 +1963,32 @@ summary:hover { color: var(--accent); }
 
 #archive .row { flex-wrap: wrap; }
 #archive .heading > .row { min-width: 0; flex: 1; justify-content: flex-end; }
-#archive .heading select { min-width: 0; flex-shrink: 1; }
 #archive .heading button { flex-shrink: 0; }
 #period { text-align: center; }
-#eventCount { font-weight: 480; letter-spacing: 0; }
+#navigator label { font-weight: 580; }
+#jump { min-width: 0; padding-inline: 10px; }
+.pager { margin-top: 12px; gap: 12px; font-size: 15px; color: var(--muted); }
+.pager label { display: flex; align-items: center; gap: 8px; }
+.pager .row { gap: 8px; color: var(--ink); }
+.pager select { min-width: 76px; }
+.pager button { padding-inline: 12px; }
+#timelineTip {
+  position: fixed;
+  pointer-events: none;
+  z-index: 5;
+  background: var(--ink);
+  color: white;
+  border-radius: 10px;
+  padding: 10px 14px;
+  max-width: calc(100vw - 16px);
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-line;
+  box-shadow: 0 5px 18px #15223925;
+}
+#timelineTip::first-line { font-weight: 650; font-size: 15px; }
 #archiveEvents .ordinal { color: var(--ink); font-weight: 610; font-size: 16px; overflow-wrap: anywhere; }
 #archiveEvents .entry div { display: grid; grid-template-columns: minmax(0, 1fr) 1fr auto; gap: 12px; }
-#moreEvents { margin: 10px auto 0; }
 .timelineRow {
   display: grid;
   grid-template-columns: minmax(130px, 1fr) 3.5fr minmax(130px, 1fr);
@@ -1975,10 +1997,10 @@ summary:hover { color: var(--accent); }
   min-height: 68px;
 }
 .timelineRow button {
-  justify-content: flex-start;
+  flex-direction: column;
+  align-items: start;
   text-align: left;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
   overflow-wrap: anywhere;
   min-width: 0;
   padding: 6px 0;
@@ -1988,7 +2010,6 @@ summary:hover { color: var(--accent); }
   border: none;
 }
 .timelineRow button:hover { color: var(--accent); box-shadow: none; text-decoration: underline; }
-.timelineRow button span { font-size: 14px; color: var(--accent); }
 .timelineKey { min-height: 44px; font-size: 14px; font-weight: 520; color: var(--muted); }
 #ticks { display: flex; justify-content: space-between; margin-inline: -18px; }
 .timelineBar {
@@ -2032,6 +2053,16 @@ summary:hover { color: var(--accent); }
 
 #hooks { width: min(700px, 96vw); }
 #hooks .hint, #unlockHooks p { margin: 14px 0; line-height: 1.45; }
+#unlockHooks > code {
+  display: block;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 12px 14px;
+  border-radius: 9px;
+  user-select: all;
+  overflow-wrap: anywhere;
+  font: 15px "JetBrains Mono", monospace;
+}
 #hooks label { display: grid; gap: 6px; font-weight: 580; min-width: 0; }
 #hooks input, #hooks select { min-width: 0; width: 100%; font-weight: 450; }
 #hookList fieldset {
@@ -2061,11 +2092,14 @@ summary:hover { color: var(--accent); }
 #powerRole wnc-picker { margin-left: auto; }
 #connectionFields #poll_seconds { width: 80px; }
 #activeBackup {
-  display: block;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: start;
   width: auto;
   white-space: normal;
   overflow-wrap: anywhere;
-  background: #e4f6ef;
+  background: transparent;
   color: var(--success);
   font-size: 14px;
   padding: 5px 8px;
@@ -2136,6 +2170,8 @@ wnc-picker:has(#eventDevice) { max-width: min(100%, 250px); }
 #warningAccept:hover { background: #8c253c; }
 @supports (appearance: base-select) {
   select:not(wnc-picker select), ::picker(select) { appearance: base-select; }
+  #ruleDevices select:enabled { position: relative; padding-inline: 24px; }
+  #ruleDevices select::picker-icon { position: absolute; right: 9px; }
   .numfield select { align-items: center; justify-content: center; gap: 4px; }
   ::picker(select) {
     border: 1px solid var(--border);
@@ -2147,9 +2183,24 @@ wnc-picker:has(#eventDevice) { max-width: min(100%, 250px); }
   option { padding: 8px; border-radius: 7px; cursor: pointer; }
   option:hover, option:checked { background: var(--soft); color: var(--accent); }
 }
-.deviceDetails summary { font-size: 19px; padding: 0; font-weight: 640; }
-.deviceDetails summary::marker { color: var(--accent); font-size: 14px; }
-#variableFilter { margin-top: 12px; }
+summary { display: flex; align-items: center; gap: 8px; }
+summary::-webkit-details-marker { display: none; }
+summary::before {
+  content: "";
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: solid var(--accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+  margin: 0 4px 0 1px;
+}
+details[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.deviceDetails summary, #readingSection summary { font-size: 19px; padding: 0; font-weight: 640; }
+#readingSection[open] summary { margin-bottom: 12px; }
+#variablePanel summary { flex-wrap: wrap; }
+#variablePanel[open] summary { margin-bottom: 8px; }
+#variableCount { color: var(--muted); font-size: 15px; font-weight: 500; }
 #navigator button:is(#older, #newer) { font-size: 25px; line-height: 1; padding: 0; width: 38px; }
 #navigator #scrub { flex: 1; width: auto; min-width: 115px; padding: 0; accent-color: var(--accent); }
 #scrubTime { font-weight: 600; }
@@ -2157,9 +2208,20 @@ wnc-picker:has(#eventDevice) { max-width: min(100%, 250px); }
 #archivePlot { margin-top: 12px; }
 #archive[aria-busy=true] #period { opacity: .6; }
 @media (max-width: 720px) {
-  #navigator #scrub { flex-basis: 65%; order: 1; }
-  #scrubTime { order: 2; }
-  #navigator { justify-content: space-between; }
+  #navigator {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "label date date date" "older slider newer now" "time time time time";
+  }
+  #navigator label { grid-area: label; }
+  #jump { grid-area: date; width: 100%; }
+  #navigator #scrub { grid-area: slider; width: 100%; min-width: 0; }
+  #older { grid-area: older; }
+  #newer { grid-area: newer; }
+  #now { grid-area: now; }
+  #scrubTime { grid-area: time; text-align: center; }
+  #readingTable :is(th, td) { white-space: normal; padding: 7px 4px; font-size: 14px; }
+  .pager .row { margin-left: auto; }
   #device .configTools { justify-content: start; }
   #device .configTools button { flex: 1 0 auto; padding-inline: 10px; gap: 5px; }
 }

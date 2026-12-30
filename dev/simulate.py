@@ -371,6 +371,11 @@ def screenshots(url, output, sync_playwright, show_backup):
         page.locator("#electricalPanel summary").click()
         page.locator("#variablePanel summary").click()
         capture("devices")
+        # Some Chromium versions toggle the summary on Space keyup.
+        search = page.locator("#variableFilter")
+        search.press_sequentially("Summit Power")
+        if not search.is_visible() or search.input_value() != "Summit Power":
+            raise RuntimeError("Typing a space interrupted the variable search")
         page.locator("#showConfig").click()
         page.locator("#editYaml").click()
         capture("yaml", page.locator("#raw"))

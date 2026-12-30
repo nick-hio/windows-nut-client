@@ -319,10 +319,8 @@ function powerSegments(history, start) {
   return segments;
 }
 
-function timelineBar(data, time) {
-  const { history, start, end } = data;
+function timelineBar(segments, start, end) {
   const scale = 100 / (end - start);
-  const segments = powerSegments(history, start);
   // A flapping UPS can alternate at every poll. Bound the SVG node count
   // without filling gaps or hiding a brief change inside a longer state.
   if (segments.length > 1500) {
@@ -335,21 +333,59 @@ function timelineBar(data, time) {
     }
     return '<svg viewBox="0 0 100 1" preserveAspectRatio="none">' +
       Array.from(paths, ([power, path]) =>
-        `<g class="band-${power}"><title>${labels[power]}</title><path d="${path}"/></g>`).join("") + "</svg>";
+        `<g class="band-${power}" role="img" aria-label="${labels[power]}"><path d="${path}"/></g>`).join("") + "</svg>";
   }
+  const time = formatter(clockOptions).format;
   const bars = segments.map(segment => {
     const left = (segment.start - start) * scale;
     const width = (segment.end - segment.start) * scale;
     const seconds = Math.round((segment.end - segment.start) / 1000);
     const duration = seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min";
-    const title = labels[segment.power] + " · " + time(segment.start) + " – " + time(segment.end);
     const text = segment.power === "online" || width < 12 ? "" :
       `<text x="${left + width / 2}%" y="21" text-anchor="middle">${duration}</text>`;
-    return `<g class="band-${segment.power}"><title>${title}</title>
+    return `<g class="band-${segment.power}" role="img" aria-label="${labels[segment.power]} · ${time(segment.start)} – ${time(segment.end)}">
       <rect x="${left}%" width="${width}%" height="34"/>
       <rect x="${left}%" width="${width}%" y="30" height="4"/>${text}</g>`;
   }).join("");
   return bars ? `<svg>${bars}</svg>` : "No interval recorded";
+}
+
+// Look up the actual interval, including when dense lanes share one SVG path.
+function intervalAt(segments, at) {
+  let low = 0, high = segments.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (segments[mid].end <= at) low = mid + 1;
+    else high = mid;
+  }
+  const hit = segments[low];
+  return hit && hit.start <= at ? hit : undefined;
+}
+
+function timelineHover(bar, segments, start, end) {
+  const tip = $("timelineTip");
+  const time = formatter(clockOptions).format;
+  // Touch sends pointerleave on release. Keep the interval visible until
+  // the next tap, scroll or navigation.
+  const hide = () => { tip.hidden = true; };
+  bar.onpointercancel = hide;
+  bar.onpointerleave = event => {
+    if (event.pointerType !== "touch") tip.hidden = true;
+  };
+  bar.onpointermove = bar.onpointerdown = event => {
+    const rect = bar.getBoundingClientRect();
+    const at = start + (end - start) * (event.clientX - rect.left) / rect.width;
+    const segment = intervalAt(segments, at);
+    if (!segment) return hide();
+    if (tip.segment !== segment) {
+      tip.segment = segment;
+      tip.textContent = labels[segment.power] + "\n" + time(segment.start) + " – " + time(segment.end);
+    }
+    tip.hidden = false;
+    const {offsetWidth: width, offsetHeight: height} = tip;
+    tip.style.left = Math.max(8, Math.min(event.clientX - width / 2, innerWidth - width - 8)) + "px";
+    tip.style.top = (rect.top > height + 16 ? rect.top - height - 8 : rect.bottom + 8) + "px";
+  };
 }
 
 function refreshTimelineStatus(data) {
@@ -363,7 +399,8 @@ function refreshTimelineStatus(data) {
       row.status.textContent = "Not monitored";
       row.status.className = "";
     }
-    row.pcLabel.hidden = device !== data;
+    row.badge.hidden = !device;
+    if (device) roleBadge(row.badge, device, device !== data);
   }
 }
 
@@ -382,21 +419,48 @@ function renderTimeline(pages, names, end, select, current) {
     button.title = data.source;
     button.setAttribute("aria-pressed", data.source === current);
     button.onclick = () => select(data.source);
-    row.pcLabel = document.createElement("span");
-    row.pcLabel.textContent = "Main UPS";
-    button.append(row.pcLabel);
+    row.badge = document.createElement("span");
+    button.append(row.badge);
     const bar = document.createElement("div");
     bar.className = "timelineBar";
-    bar.innerHTML = timelineBar(data, time);
+    const segments = powerSegments(data.history, start);
+    bar.innerHTML = timelineBar(segments, start, end);
+    timelineHover(bar, segments, start, end);
     row.status = document.createElement("span");
     row.append(button, bar, row.status);
     return row;
   });
   const focused = document.activeElement?.closest("#lanes button")?.title;
+  $("timelineTip").hidden = true;
   $("lanes").replaceChildren();
   $("lanes").append(...rows);
   if (focused) rows.find(row => row.source === focused)?.firstElementChild.focus({preventScroll:true});
   refreshTimelineStatus(lastStatus);
+}
+
+function paginate(kind, count, drawPage) {
+  const size = $(kind + "Size");
+  const suffix = kind === "events" ? "Events" : "Rows";
+  const previous = $("previous" + suffix), next = $("next" + suffix);
+  function show(offset) {
+    const limit = Number(size.value) || 100;
+    const end = Math.min(offset + limit, count);
+    drawPage(offset, end);
+    $(kind + "Page").textContent = (count ? offset + 1 : 0) + "–" + end + " of " + count;
+    previous.disabled = offset === 0;
+    next.disabled = end === count;
+    previous.onclick = () => show(offset - limit);
+    next.onclick = () => show(end);
+  }
+  size.onchange = () => {
+    show(0);
+    try {
+      localStorage.setItem("wnc." + size.id, size.value);
+    } catch {
+      // The selection still applies in this tab.
+    }
+  };
+  show(0);
 }
 
 function archiveEvents(events, names, sources, initialSource) {
@@ -417,17 +481,25 @@ function archiveEvents(events, names, sources, initialSource) {
   function filter() {
     const matches = events.filter(e =>
       (!device.value || sources[e.device] === device.value) && (!type.value || eventName(e) === type.value));
-    $("eventCount").textContent = matches.length + " in this range";
-    let limit = 100;
-    function showEvents() {
-      $("archiveEvents").innerHTML = eventRows(matches.slice(0, limit), matches.length, true, names);
-      $("moreEvents").hidden = limit >= matches.length;
-    }
-    $("moreEvents").onclick = () => { limit += 100; showEvents(); };
-    showEvents();
+    paginate("events", matches.length, (from, to) => {
+      $("archiveEvents").innerHTML = eventRows(matches.slice(from, to), matches.length, true, names);
+      $("archiveEvents").scrollTop = 0;
+    });
   }
   device.onchange = type.onchange = filter;
   filter();
+}
+
+// datetime-local has no offset. Try both sides of a possible clock change
+// and round-trip the input to reject a skipped time. Prefer the first match.
+function zonedMinute(value, local) {
+  const utc = Date.parse(value + "Z");
+  if (!Number.isFinite(utc)) return;
+  for (const probe of [utc - 86400000, utc + 86400000]) {
+    const offset = Date.parse(local(probe) + "Z") - probe;
+    const at = utc - offset;
+    if (local(at) === value) return at;
+  }
 }
 
 // Use elapsed minutes within the selected calendar day. The two occurrences
@@ -436,35 +508,42 @@ function timeNavigator(data, range, navigate) {
   const date = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
   const clock = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short"});
   const jump = $("jump"), scrub = $("scrub");
-  const day = calendarDate(date, data.end);
+  const minute = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23"}).format;
+  const local = at => calendarDate(date, at) + "T" + minute(at);
+  const day = calendarDate(date, data.start);
   const start = endOfDay(new Date(Date.parse(day) - 86400000).toISOString().slice(0, 10), date) + 1;
   const dayEnd = endOfDay(day, date);
-  let finish;
-  jump.value = day;
-  jump.min = "1970-01-01";
+  let latest;
+  jump.min = "1970-01-01T00:00";
   scrub.min = 0;
   // Polls extend the selectable time without moving the displayed window.
   jump.updateBounds = now => {
-    const latest = Math.max(data.end, now);
-    const max = calendarDate(date, latest);
+    latest = Math.max(data.start, now - range * 60000);
+    // During the second occurrence of an hour the native control cannot
+    // express the cutoff. Let the timestamp check below enforce it.
+    const wall = local(latest);
+    const repeated = latest - zonedMinute(wall, local) >= 60000;
+    const max = repeated ? calendarDate(date, latest) + "T23:59" : wall;
     if (jump.max !== max) jump.max = max;
-    finish = Math.min(dayEnd, latest);
-    const minutes = Math.ceil((finish - start) / 60000);
+    const finish = Math.min(dayEnd, latest);
+    const minutes = Math.floor((finish - start) / 60000);
     if (Number(scrub.max) !== minutes || !scrub.max) scrub.max = minutes;
   };
   jump.updateBounds(lastStatus.generated_at_ms);
   // Native date fields can fire change after each digit of a segment.
   // Apply typed dates together and keep calendar selections immediate.
-  let typing = false, requestedDay = day;
+  let typing = false, requested = local(data.start);
   function applyDate() {
     typing = false;
-    if (jump.value < jump.min || jump.value > jump.max) {
-      jump.value = requestedDay;
+    const at = zonedMinute(jump.value, local);
+    if (jump.value < jump.min || at == null || at > latest) {
+      $("notice").textContent = "Choose a valid start time up to " + clock.format(latest) + " on " + calendarDate(date, latest) + ".";
+      jump.value = requested;
       return;
     }
     // Keep the pending value for the next keyboard step.
-    requestedDay = jump.value;
-    return navigate({end:endOfDay(requestedDay, date)});
+    requested = jump.value;
+    return navigate({start:at});
   }
   jump.onkeydown = event => {
     if (/^[0-9]$/.test(event.key)) typing = true;
@@ -476,31 +555,31 @@ function timeNavigator(data, range, navigate) {
   jump.onpointerdown = () => { typing = false; };
   jump.onblur = () => {
     typing = false;
-    if (jump.value !== requestedDay) return applyDate();
+    if (jump.value !== requested) return applyDate();
   };
   jump.onchange = () => { if (!typing) return applyDate(); };
-  const position = data.end === finish ? scrub.max : Math.floor((data.end - start) / 60000);
+  const position = Math.floor((data.start - start) / 60000);
   const preview = at => {
     $("scrubTime").textContent = clock.format(at);
     scrub.setAttribute("aria-valuetext", clock.format(at));
   };
-  const timestamp = () => Math.min(start + Number(scrub.value) * 60000, finish);
+  const timestamp = () => start + Number(scrub.value) * 60000;
   scrub.oninput = () => preview(timestamp());
   function reset() {
-    jump.value = requestedDay = day;
+    jump.value = requested = local(data.start);
     scrub.value = position;
-    preview(data.end);
+    preview(data.start);
   }
   reset();
   // Keep consecutive arrow presses relative to the pending position.
   scrub.resetPreview = reset;
-  scrub.onchange = () => navigate({end:timestamp()});
+  scrub.onchange = () => navigate({start:timestamp()});
   // Relative jumps depend on the requested UPS and window. The slider
   // can still take consecutive steps while its calendar day is unchanged.
   updateNavigation = pending => {
     $("older").disabled = !!pending || data.older == null;
     $("newer").disabled = !!pending || data.newer == null;
-    scrub.disabled = !!pending && calendarDate(date, pending.end ?? lastStatus.generated_at_ms) !== day;
+    scrub.disabled = !!pending && calendarDate(date, (pending.end ?? lastStatus.generated_at_ms) - pending.range * 60000) !== day;
   };
   $("older").onclick = () => navigate({end:data.older});
   $("newer").onclick = () => navigate({end:data.newer});
@@ -519,14 +598,15 @@ function finishArchive() {
   $("archive").removeAttribute("aria-busy");
 }
 function cancelArchive() {
+  $("timelineTip").hidden = true;
   archiveRequest++;
   $("scrub").resetPreview?.();
   finishArchive();
 }
 
-async function loadArchive(end, source, range = 60, filterEvents = false) {
+async function loadArchive({end, source, range = 60, start}, filterEvents = false) {
   const current = session, request = ++archiveRequest;
-  pendingArchive = {end, source, range};
+  pendingArchive = {end, source, range, start};
   updateNavigation?.(pendingArchive);
   const active = () => current === session && request === archiveRequest && page === "archive";
   const devices = [lastStatus, ...(lastStatus.additional ?? [])];
@@ -556,14 +636,20 @@ async function loadArchive(end, source, range = 60, filterEvents = false) {
     for (const name of new Set([...sources, ...data.sources])) filter.add(new Option(name, name));
     filter.value = data.source;
     // Live windows advance. Pinned windows use the server's actual cutoff,
-    // including when a jump to the end of today was capped at the current time.
-    const shown = {end:end == null ? null : data.end, source:data.source, range};
+    // including when a longer range was capped at the current time.
+    const shown = {end:end == null ? null : data.end, source:data.source, range, start};
     // A second action (e.g. clicking a range as the date loses focus)
     // should refine the pending request. On failure keep the displayed values.
     function navigate(changes) {
       if (changes) $("notice").textContent = "";
       const next = {...(pendingArchive ?? shown), ...changes};
-      return loadArchive(next.end, next.source, next.range);
+      // Only the Start field and slider pin a start. Keep it even when a
+      // larger window temporarily hits the server's current-time cutoff.
+      if (changes && "end" in changes) next.start = undefined;
+      if (next.start != null && (changes?.range || changes?.start != null)) {
+        next.end = next.start + next.range * 60000;
+      }
+      return loadArchive(next);
     }
     reloadArchive = () => navigate();
     const select = name => navigate({source:name});
@@ -595,17 +681,12 @@ async function loadArchive(end, source, range = 60, filterEvents = false) {
 
     const date = formatter({dateStyle:"medium",timeStyle:"medium"}).format;
     const percent = (value) => value == null ? "—" : value + "%";
-    function rows(offset) {
-      $("readings").innerHTML = points.slice(Math.max(0, points.length-offset-100), points.length-offset).reverse().map((p) =>
+    paginate("rows", points.length, (from, to) => {
+      $("readings").innerHTML = points.slice(points.length - to, points.length - from).reverse().map((p) =>
         `<tr><td>${date(p.at)}</td><td>${labels[p.power]}</td><td>${percent(p.battery)}</td><td>${percent(p.load)}</td></tr>`
       ).join("");
-      $("rowCount").textContent = (points.length ? offset + 1 : 0) + "–" + Math.min(offset+100,points.length) + " of " + points.length;
-      $("previousRows").disabled = offset === 0;
-      $("nextRows").disabled = offset + 100 >= points.length;
-      $("previousRows").onclick = () => rows(offset - 100);
-      $("nextRows").onclick = () => rows(offset + 100);
-    }
-    rows(0);
+      $("readingTable").scrollTop = 0;
+    });
   } catch (error) {
     if (active()) {
       $("scrub").resetPreview?.();
