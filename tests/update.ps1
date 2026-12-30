@@ -54,6 +54,8 @@ with sqlite3.connect(sys.argv[1]) as db:
             if ($i -eq 150 -or !$log.Contains('Update helper disappeared')) { throw 'Missing helper recovery failed' }
             $token = (Invoke-RestMethod "$($Matches[1])/api/login" -Method Put -ContentType application/json -Body '{}').token
             if (!$token) { throw 'Lost dashboard access when helper exited' }
+            $status = Invoke-RestMethod "$($Matches[1])/api/status" -Headers @{Authorization="Bearer $token"}
+            if (!$status.updates.install_paused) { throw 'Could overwrite the recovery binary' }
             continue
         }
         $ack = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)

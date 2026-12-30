@@ -59,7 +59,31 @@ pub struct Auth {
     hashing: Arc<tokio::sync::Mutex<()>>,
 }
 
+// Snapshot only the state that must survive a restart. An initialized
+// passwordless dashboard still needs its database to ignore old setup tokens.
+#[derive(PartialEq)]
+pub struct Identity(Option<String>, bool);
+
+impl Identity {
+    pub fn verify(&self, path: &Path) -> Result<()> {
+        let saved = Auth::check(path)?;
+        anyhow::ensure!(
+            *self == saved.identity()?
+                && (self.0.is_some() || path.with_added_extension("auth.sqlite3").try_exists()?),
+            "Dashboard credentials changed or missing"
+        );
+        Ok(())
+    }
+}
+
 impl Auth {
+    pub fn identity(&self) -> Result<Identity> {
+        anyhow::ensure!(
+            !self.locked && self.pending.is_none(),
+            "Dashboard credentials unavailable"
+        );
+        Ok(Identity(self.hash.clone(), self.pinned))
+    }
     pub fn warn_if_open(&self) {
         if self.passwordless() {
             eprintln!("No dashboard password. Any local user can control shutdown.");

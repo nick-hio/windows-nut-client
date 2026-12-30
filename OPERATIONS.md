@@ -196,6 +196,8 @@ The new monitor must bind the dashboard port, load credentials and save a main U
 
 Check `monitor.log` for the reason if startup fails. If Windows blocks rollback, the new helper tries to restart the installed monitor with history cleanup suspended. Check the running version and restore the backup manually if needed. When upgrading from v0.2.222, its older helper can leave the service stopped if Windows blocks the file replacement. Check the service and start it if needed.
 
+After a blocked rollback or loss of the helper, WNC can check for releases. It pauses manual and scheduled updates until restart to preserve `wnc.previous.exe`. Verify the installed version and dashboard access before restarting. WNC also cancels the handoff if the saved dashboard credentials are missing or differ from the running monitor.
+
 Use a private, writable directory with one monitor per executable. Rollback replaces the executable only. It does not undo database changes. If WNC reports an incompatible database, keep the files together and use a compatible version. Before manual recovery, stop WNC and back up its private directory, including SQLite sidecar files.
 
 Automatic installation skips that release after rollback. You can retry manually after WNC has saved the previous update gap in SQLite. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.

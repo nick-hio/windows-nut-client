@@ -996,8 +996,8 @@ impl std::fmt::Display for Preflight {
 }
 
 async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Result<()> {
-    // Leave margin before the shipped helper's 15 s desktop / 30 s service
-    // deadlines. Count configuration loading and listener binding too.
+    // Reserve time for process startup and exit within the shipped helper's
+    // 15 s desktop / 30 s service windows. Start counting before config load.
     #[cfg(windows)]
     let deadline = std::time::Instant::now()
         + std::time::Duration::from_secs(if args.service { 25 } else { 12 });
@@ -1176,6 +1176,8 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     Server::sync_observers(&mut observers, &config, archive.as_ref(), &secrets).await;
     let (live, worker) = Server::worker(path, &secrets, &config, history, &hooks, &observers);
     let (restart, mut restarting) = tokio::sync::watch::channel(false);
+    let mut updates = updates::State::new(restart, path, updating);
+    updates.install_paused = blocked;
     let server = Server {
         path: path.to_owned(),
         raw,
@@ -1187,7 +1189,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         auth,
         archive,
         hooks,
-        updates: updates::State::new(restart, path, updating),
+        updates,
     };
     let server = Arc::new(AsyncMutex::new(server));
     #[cfg(windows)]
@@ -1237,6 +1239,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
                             log::record(dir, "Dashboard locked. Restart WNC to retry credential storage.");
                         }
                         state.updates.busy = false;
+                        state.updates.install_paused = true;
                     }
                     updates::start(server.clone());
                 }

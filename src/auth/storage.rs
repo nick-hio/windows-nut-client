@@ -367,6 +367,30 @@ mod tests {
     }
 
     #[test]
+    fn handoff_requires_the_same_verifier_and_credential_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let file = path.with_added_extension("auth.sqlite3");
+        let open = Auth::load(&path, "", false).identity().unwrap();
+        open.verify(&path).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert!(open.verify(&path).is_err());
+        let auth = Auth::load(&path, "first password", false);
+        let original = auth.identity().unwrap();
+        original.verify(&path).unwrap();
+        assert!(open.verify(&path).is_err());
+        Connection::open(&file)
+            .unwrap()
+            .execute("UPDATE admin SET pin_nut=1", [])
+            .unwrap();
+        assert!(original.verify(&path).is_err());
+        fs::remove_file(&file).unwrap();
+        assert!(original.verify(&path).is_err());
+        fs::write(path.with_added_extension("password"), auth.hash.unwrap()).unwrap();
+        original.verify(&path).unwrap();
+    }
+
+    #[test]
     fn losing_the_helper_does_not_reseed_a_bound_dashboard() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");

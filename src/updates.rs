@@ -34,6 +34,7 @@ pub struct State {
     latest: Option<String>,
     rollback: Option<String>,
     supported: bool,
+    pub install_paused: bool,
     pub busy: bool,
     pub restarting: bool,
     message: String,
@@ -49,6 +50,7 @@ impl State {
                 .ok()
                 .filter(|tag| newer(tag).ok().flatten().is_some()),
             supported: SUPPORTED,
+            install_paused: false,
             busy: updating,
             restarting: false,
             message: String::new(),
@@ -378,6 +380,9 @@ async fn wait_for_poll(app: &Shared) {
 }
 
 fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: bool) {
+    // Staging replaces wnc.previous.exe. Preserve the last known good
+    // binary until the operator has verified recovery and restarted WNC.
+    let install = install && !server.updates.install_paused;
     server.updates.busy = true;
     server.updates.message = if install {
         "Preparing update…"
@@ -443,6 +448,10 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
                 server.updates.latest = None;
                 return Ok("Up to date".into());
             };
+            if server.updates.install_paused {
+                server.updates.latest = None;
+                return Ok(format!("Version {version} available. Verify the running version and restart WNC before installing updates."));
+            }
             server.updates.latest = Some(version.clone());
             let Some(helper) = helper else {
                 return Ok(format!("Version {version} available"));
@@ -457,10 +466,11 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, automatic: boo
             let path = server.path.clone();
             let raw = server.raw.clone();
             let secrets = server.secrets.clone();
+            let identity = server.auth.identity()?;
             // Serialize configuration edits during the final check, but keep
             // the runtime and independent UPS poller free of disk operations.
             tokio::task::spawn_blocking(move || {
-                helper.commit(&path, &raw, &secrets, &live, &config)
+                helper.commit(&path, &raw, &secrets, &live, &config, &identity)
             })
             .await??;
             server.updates.restarting = true;
@@ -663,7 +673,12 @@ fn cannot_overwrite_an_uncommitted_gap() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "123");
 }
 
-fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Result<()> {
+fn verify_inputs(
+    path: &Path,
+    raw: &str,
+    secrets: &crate::config::Secrets,
+    identity: &crate::auth::Identity,
+) -> Result<()> {
     let dir = path.parent().context("Missing configuration directory")?;
     ensure!(crate::config::read(path)? == raw, "Configuration changed");
     let fresh = crate::config::Secrets::load(dir)?;
@@ -673,7 +688,7 @@ fn verify_inputs(path: &Path, raw: &str, secrets: &crate::config::Secrets) -> Re
     );
     let mut config = crate::config::parse(raw, &fresh)?;
     crate::credentials::load(path, &mut config)?;
-    crate::auth::Auth::check(path)?;
+    identity.verify(path)?;
     crate::history::check(path)?;
     crate::hooks::Hooks::load(dir)?;
     Ok(())
@@ -693,15 +708,18 @@ fn changed_environment_cancels_the_update() {
     let token = "a".repeat(64);
     std::fs::write(&env, format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=127.0.0.1")).unwrap();
     let secrets = crate::config::Secrets::load(dir.path()).unwrap();
-    verify_inputs(&path, &raw, &secrets).unwrap();
+    let identity = crate::auth::Auth::load(&path, "", false)
+        .identity()
+        .unwrap();
+    verify_inputs(&path, &raw, &secrets, &identity).unwrap();
     std::fs::write(&env, "WNC_HOST=127.0.0.1").unwrap();
-    verify_inputs(&path, &raw, &secrets).unwrap();
+    verify_inputs(&path, &raw, &secrets, &identity).unwrap();
     std::fs::write(
         &env,
         format!("WNC_ADMIN_TOKEN={token}\nWNC_HOST=invalid\nEXTRA=changed"),
     )
     .unwrap();
-    assert!(verify_inputs(&path, &raw, &secrets).is_err());
+    assert!(verify_inputs(&path, &raw, &secrets, &identity).is_err());
 }
 
 fn cancel_gap(marker: &Path) {
@@ -751,6 +769,7 @@ impl Prepared {
         secrets: &crate::config::Secrets,
         live: &std::sync::Mutex<crate::Live>,
         config: &crate::Config,
+        identity: &crate::auth::Identity,
     ) -> Result<()> {
         let (sequence, ack) = {
             let state = live.lock().unwrap();
@@ -773,7 +792,7 @@ impl Prepared {
         let send: Result<()> = (|| {
             // A weekly install can have waited for mains power for an hour.
             // Re-read both .env locations and all startup files after staging.
-            verify_inputs(path, raw, secrets).context("Startup settings changed or unavailable. Check configuration, saved UPS logins, .env and hooks before updating.")?;
+            verify_inputs(path, raw, secrets, identity).context("Startup settings changed or unavailable. Check configuration, dashboard and UPS credentials, .env and hooks before updating.")?;
             let mut pipe = self.child.stdin.take().context("Missing helper pipe")?;
             let mut state = live.lock().unwrap();
             check_restart_power(&state, config)?;
@@ -961,7 +980,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         child.wait()?;
         Ok(false)
     };
-    let restore = |mode| -> Result<()> {
+    let retry_restore = |mode| -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         // Only retry a confirmed failure to start. A slow original binary
         // must keep running, even if its readiness event never arrives.
@@ -973,6 +992,14 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             sleep(Duration::from_millis(500));
         }
         Ok(())
+    };
+    let restore = |mode| {
+        let result = retry_restore(mode);
+        #[cfg(not(feature = "test-recorder"))]
+        if result.is_err() && !args.service && !args.no_window && crate::desktop::interactive() {
+            crate::desktop::recovery_failure();
+        }
+        result
     };
     if !replaced {
         return restore(Restart::Restore);

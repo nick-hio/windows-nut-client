@@ -214,6 +214,7 @@ public class Unresponsive : ServiceBase {
         # A real WNC service that cannot account for the gap must reject
         # startup. The helper supplies a fresh marker when it restores WNC.
         $blocked = $scenario -eq 'locked-rollback'
+        $priorLines = @(Get-Content -LiteralPath "$dir/monitor.log").Count
         if (!$blocked -and $scenario -ne 'missing-marker') { [IO.File]::WriteAllText($marker, [string]$gapStart) }
         # Deny rename while still allowing Windows to execute the helper.
         $lock = if ($blocked) { [IO.File]::OpenRead($previous) }
@@ -229,8 +230,10 @@ public class Unresponsive : ServiceBase {
         $admin = New-Session
         $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $admin"} -UseBasicParsing
         if (!$status.dry_run) { throw 'Update changed shutdown policy' }
+        if ([bool]$status.updates.install_paused -ne $blocked) { throw "Unexpected update permissions ($case)" }
         if ($blocked -or $scenario -eq 'missing-marker') {
-            if (!(Select-String -Path "$dir/monitor.log" -Pattern 'Update startup rejected: Missing update gap' -Quiet)) { throw 'Missing rejection reason' }
+            $lines = Get-Content -LiteralPath "$dir/monitor.log" | Select-Object -Skip $priorLines
+            if (!($lines -match 'Update startup rejected: Missing update gap')) { throw "Missing rejection reason ($case)" }
             if (!($status.history.update -ge $gapStart)) { throw 'Missing rollback gap' }
         } elseif ($status.history.update -notcontains $gapStart) { throw 'Update gap timestamp lost' }
     }
