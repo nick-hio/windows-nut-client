@@ -39,7 +39,16 @@ fn enqueue(dir: &Path, message: impl std::fmt::Display, done: Option<mpsc::Sende
     });
 }
 
+// Accelerated monitor tests can fill the shared queue before the writer
+// runs. Silence only the simulated task so other tests still see their logs.
+#[cfg(test)]
+tokio::task_local! { pub static SILENT: (); }
+
 pub fn record(dir: &Path, message: impl std::fmt::Display) {
+    #[cfg(test)]
+    if SILENT.try_with(|_| ()).is_ok() {
+        return;
+    }
     enqueue(dir, message, None);
 }
 
@@ -47,7 +56,7 @@ pub fn record(dir: &Path, message: impl std::fmt::Display) {
 // drain pending events and record the exit without hanging on a stalled disk.
 pub fn stopped(dir: &Path) {
     let (done, written) = mpsc::channel();
-    enqueue(dir, "Monitoring stopped from desktop", Some(done));
+    enqueue(dir, "Monitoring stopped", Some(done));
     let _ = written.recv_timeout(std::time::Duration::from_millis(250));
 }
 
@@ -71,4 +80,9 @@ fn append(dir: &Path, line: &str) -> io::Result<()> {
         OpenOptions::new().create(true).append(true).open(file)?,
         "{line}"
     )
+}
+
+#[cfg(windows)]
+pub fn update(dir: &Path, message: &str) {
+    let _ = append(dir, &format!("{} {message}", crate::nut::timestamp()));
 }

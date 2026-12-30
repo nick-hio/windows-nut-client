@@ -12,12 +12,11 @@ public static class MonitorWindow {
 '@
 $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 $token = [guid]::NewGuid().ToString('N')
-$auth = @{Authorization="Bearer $token"}
 $original = $env:WNC_ADMIN_TOKEN
 $client = $null
 try {
     New-Item -ItemType Directory -Path $root | Out-Null
-    $exe = Join-Path $root 'windows-nut-client.exe'
+    $exe = Join-Path $root 'wnc.exe'
     Copy-Item -LiteralPath $Binary -Destination $exe
     $env:WNC_ADMIN_TOKEN = $token
     @('nut: {host: 127.0.0.1, port: 1, ups: test}', 'shutdown: {dry_run: true}') |
@@ -35,6 +34,8 @@ try {
         }
         if ($i -eq 100) { throw 'Window or listener unavailable' }
         $base = $Matches[1]
+        $session = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body (@{password=$token} | ConvertTo-Json) -UseBasicParsing
+        $auth = @{Authorization="Bearer $($session.token)"}
         $prefs = Invoke-RestMethod "$base/api/config" -Headers $auth -UseBasicParsing
         if (!$prefs.desktop -or !$prefs.config.shutdown.dry_run -or !$prefs.config.keep_running_on_close) { throw 'Unsafe defaults' }
         if (!$keep) {
@@ -57,7 +58,7 @@ try {
             if (![MonitorWindow]::PostMessageW($window, 0x111, 101, 0)) { throw 'Cannot send Exit' }
         }
         if (!$client.WaitForExit(5000) -or $client.ExitCode -ne 0) { throw 'Monitor did not exit cleanly' }
-        if ((Get-Content "$root/monitor.log" -Raw) -notmatch 'Monitoring stopped from desktop') { throw 'Missing exit log' }
+        if ((Get-Content "$root/monitor.log" -Raw) -notmatch 'Monitoring stopped') { throw 'Missing exit log' }
         Remove-Item "$root/monitor.log"
         Write-Host "Close behavior passed (keep_running_on_close=$keep)"
     }

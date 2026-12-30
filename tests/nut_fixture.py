@@ -7,7 +7,34 @@ from pathlib import Path
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
-        if self.rfile.readline() != b"LIST VAR test\n":
+        command = self.rfile.readline()
+        if command == b'USERNAME "monitor"\n':
+            self.wfile.write(b"OK\n")
+            if self.rfile.readline() != b'PASSWORD "fixture"\n':
+                self.wfile.write(b"ERR ACCESS-DENIED\n")
+                return
+            self.wfile.write(b"OK\n")
+            command = self.rfile.readline()
+            if command == b"LOGIN test\n":
+                self.wfile.write(b"OK\n")
+                return
+        if command == b"LIST UPS\n":
+            self.wfile.write(b'BEGIN LIST UPS\nUPS test "Office UPS"\nUPS rack "Server rack"\nEND LIST UPS\n')
+            return
+        if command == b"VER\n":
+            self.wfile.write(b"Network UPS Tools upsd 2.8.2\n")
+            if self.rfile.readline() == b"NETVER\n":
+                self.wfile.write(b"1.3\n")
+            return
+        if command == b"LIST VAR rack\n":
+            self.wfile.write(b'BEGIN LIST VAR rack\nVAR rack ups.status "FSD"\n'
+                             b'VAR rack ups.serial "rack-42"\nVAR rack battery.charge "7"\n'
+                             b'VAR rack battery.runtime "110"\nVAR rack ups.load "30"\nEND LIST VAR rack\n')
+            return
+        if command == b"GET DESC rack ups.serial\n":
+            self.wfile.write(b'DESC rack ups.serial "Rack serial number"\n')
+            return
+        if command != b"LIST VAR test\n":
             return
         mode = Path("mode").read_text().strip()
         if mode == "stale":
@@ -22,6 +49,7 @@ class Handler(socketserver.StreamRequestHandler):
         elif mode == "duplicate":
             self.wfile.write(b'VAR test ups.status "OB"\nVAR test battery.charge "90"\nVAR test battery.charge "20"\n')
         else:
+            self.wfile.write(b'VAR test ups.serial "private-serial"\nVAR test input.voltage "121.4"\n')
             flags = mode.replace("_", " ")
             self.wfile.write(f'VAR test ups.status "{flags}"\n'.encode())
             self.wfile.write(b'VAR test battery.charge "20"\n')
@@ -29,6 +57,5 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
-    Path("port.tmp").write_text(str(server.server_address[1]))
-    Path("port.tmp").replace("port")
+    print(server.server_address[1], flush=True)
     server.serve_forever()
