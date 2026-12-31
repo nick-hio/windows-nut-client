@@ -533,7 +533,7 @@ async function connect(previous) {
       $("loginUpdate").hidden = false;
       $("loginUpdate").classList.toggle("success", !!probe.updated_to);
       setText("loginUpdate", probe.updated_to
-        ? "WNC has updated to " + probe.updated_to + ".\nPlease sign in again."
+        ? "WNC has updated to " + probe.updated_to + "."
         : "WNC restarted. Please sign in again.");
     } else if (previous) {
       setText("error", installing ? "Sign in to check update progress."

@@ -3,6 +3,9 @@
 *::after {
   box-sizing: border-box;
 }
+html {
+  overscroll-behavior-y: none;
+}
 body {
   margin: 0;
   min-height: 100dvh;
@@ -1059,7 +1062,6 @@ input[type=password]::-ms-reveal { display: none; }
   pointer-events: none;
 }
 #restartMessage:not(:empty) { margin-top: 10px; }
-#loginUpdate { text-align: center; white-space: pre-line; }
 #reconnect,
 #login {
   width: min(410px, 94vw);
@@ -1391,7 +1393,7 @@ button:disabled {
 }
 @media (max-width: 650px) {
   aside {
-    padding: 10px;
+    padding: 12px;
     gap: 8px;
   }
   .logo {
@@ -1431,8 +1433,7 @@ button:disabled {
     padding: 0 9px;
   }
   main {
-    margin: 0 6px 6px;
-    padding: 15px 10px;
+    padding: 15px 12px;
   }
   h1 {
     font-size: 27px;
@@ -1530,12 +1531,14 @@ button:disabled {
     flex: none;
   }
   .prefs .settings { padding-block: 0; }
+  #setPassword { flex: none; padding-inline: 9px; }
+  #weekday, #updateTime { padding-inline: 7px; }
   .zonePreview {
     width: 100%;
   }
   dialog {
     padding: 15px 12px;
-    max-width: 97vw;
+    max-width: calc(100% - 24px);
     max-height: 95dvh;
   }
   .dialoghead h2 {
@@ -1632,6 +1635,7 @@ button:disabled {
   font-family: "JetBrains Mono", monospace;
   font-size: 14px;
 }
+#loginUpdate { text-align: center; margin: 20px 0 0; }
 #loginUpdate.success, #result.success { background: #dcf8eb; color: #05604b; }
 #result.failure { background: #ffebeb; color: #a12435; }
 #available { margin-bottom: 12px; color: var(--accent); }
@@ -1645,7 +1649,15 @@ button:disabled {
 .browse { gap: 10px; padding-block: 12px; justify-content: flex-start; }
 .browse input { margin: 0; width: auto; max-width: 100%; }
 #history_days { width: 118px; }
-.version > span:first-child { flex: 1 1 180px; overflow-wrap: anywhere; }
+.version > span:first-child {
+  flex: 1 1 180px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+.version .hint { margin: 0; }
 .version .hint:empty { display: none; }
 .schedule { padding-block: 0 16px; }
 #monitorClock { margin: 0; overflow-wrap: anywhere; }
@@ -1958,6 +1970,9 @@ summary:hover { color: var(--accent); }
 #removeUps { margin-right: auto; color: #a42c42; }
 @container (width < 580px) {
   .configTools button { font-size: 14px; padding-inline: 9px; gap: 5px; }
+}
+@container (width >= 720px) {
+  #nutLogin .formrow { border-top: 0; }
 }
 @container (width < 720px) {
   .connectionGrid { grid-template-columns: minmax(0, 1fr); gap: 0; }

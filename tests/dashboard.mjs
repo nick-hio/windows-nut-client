@@ -453,7 +453,7 @@ test("the restart notice is separate from login errors and clears after sign-in"
   app.restart.updatedTo = "0.2.321";
   app.storage.set("wnc.restarted", JSON.stringify({until:90000, marker:""}));
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(app.ui.loginUpdate.textContent, "WNC has updated to 0.2.321.\nPlease sign in again.");
+  assert.equal(app.ui.loginUpdate.textContent, "WNC has updated to 0.2.321.");
   assert.equal(app.ui.loginUpdate.hidden, false);
   assert.equal(app.storage.size, 0);
   await app.login();
@@ -479,6 +479,19 @@ test("app closure is an explicit choice and preserves the force setting", async 
     assert.match(app.ui.forceHint.textContent, force ? /block shutdown/ : /Unsaved work/);
     await app.ui.editorForm.onsubmit(submit);
     assert.equal(app.writes[0].config.shutdown.force, !force);
+  }
+});
+
+test("the update status follows checks and shows the latest detected version", async () => {
+  const app = dashboard();
+  const updates = {current:"0.2.300", supported:true, message:"Up to date"};
+  await app.login({...dry, updates});
+  assert.equal(app.ui.updateMessage.textContent, "Up to date");
+  for (const message of ["Version 0.2.301 available", "Checking for updates…"]) {
+    app.replies.push({...dry, updates:{...updates, latest:"0.2.301", message}});
+    await app.poll();
+    assert.equal(app.ui.version.textContent, "Version 0.2.300");
+    assert.equal(app.ui.updateMessage.textContent, message);
   }
 });
 
