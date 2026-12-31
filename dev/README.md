@@ -71,7 +71,19 @@ Only screenshot capture needs Playwright and its Chromium headless shell.
 python -m pip install playwright
 python -m playwright install chromium --only-shell
 python dev/simulate.py --screenshots target/screenshots
-python dev/simulate.py --state countdown --screenshots target/countdown
+python dev/simulate.py --live --state countdown --action hibernate --delay 180 --endpoint office=192.168.10.20:3493 --endpoint rack=192.168.10.21:3494 --endpoint network=192.168.10.22:3493 --endpoint studio=192.168.10.23:3493 --screenshots target/countdown
 ```
 
-This opens the dashboard in a clean browser. In the default online state it assigns `network` as **Backup 1** in **Edit Rules**. It tests the rack connection and opens **Add UPS** without saving. It writes or replaces `overview.png`, `rack-history.png`, `shared-settings.png`, `yaml.png`, `rules.png`, `devices.png`, `history.png`, `connection.png` and `add-ups.png` in the selected folder, then exits. Review them before copying them into `docs`. Times use UTC. Timestamps and ports vary between runs.
+Repeat `--endpoint UPS=IP:PORT` for each address you want to show. IPv6 works too, for example `--endpoint "rack=[2001:db8::20]:3493"`. Devices without an override show the real loopback address and temporary port. The dashboard, YAML and history use the displayed addresses. All NUT traffic, including **Test connection**, goes to the private simulator on loopback.
+
+These options also work without `--screenshots`. The sidebar and rules reflect the monitor's actual state. Even in **Live** mode (`--live` or `--record`), the recorder only writes power requests to a file.
+
+| Options | Sidebar |
+| --- | --- |
+| `--live --state countdown --action hibernate --delay 180` | Live, Pending with a three-minute hibernate countdown |
+| `--state countdown --action sleep --delay 0` | Dry run, Would sleep |
+| `--live --state low` | Live, Sent once the recorder accepts the shutdown |
+
+The delay is in seconds (0–604800, default 60). Allow enough time for all captures. Low battery and forced shutdown bypass the delay and always request shutdown.
+
+Capture opens the dashboard in a clean browser. In the default online state it assigns `network` as **Backup 1** in **Edit Rules**. It tests the rack connection and opens **Add UPS** without saving. It writes or replaces `overview.png`, `rack-history.png`, `shared-settings.png`, `yaml.png`, `rules.png`, `devices.png`, `history.png`, `connection.png` and `add-ups.png` in the selected folder, then exits. Review them before copying them into `docs`. Times use UTC.
