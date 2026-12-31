@@ -53,9 +53,13 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
     hidePopover() { this.open = false; },
   });
   let poll, tick, now = 0;
+  const restart = { marker: "", reloads: 0, logins: 0 };
+  const storage = new Map();
   const replies = [], writes = [], reads = [], document = {};
   const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
-    location: {hostname}, window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
+    location: {hostname, reload() { restart.reloads++; }},
+    sessionStorage: {getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k)},
+    window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
     document: Object.assign(document, {
       querySelectorAll(selector) {
         return [info];
@@ -75,12 +79,16 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
     AbortSignal,
     performance: { now: () => now },
     Date: class extends Date { static now() { return now; } },
-    setTimeout(fn) { poll = fn; },
+    setTimeout(fn, delay) { poll = fn; restart.delay = delay; },
     clearTimeout() { poll = undefined; },
     setInterval(fn) { tick = fn; },
     clearInterval() { tick = undefined; },
     async fetch(path, options) {
-      if (path === "/api/login") return { ok: true, json: () => options.body ? {token:"test"} : passwordless };
+      if (path === "/api/login") {
+        if (options.body) restart.logins++;
+        if (restart.offline) throw Error("Offline");
+        return { ok: true, headers: {get: () => restart.marker}, json: () => options.body ? {token:"test"} : passwordless };
+      }
       if (options.body) writes.push(JSON.parse(options.body));
       else reads.push(path);
       const data = await replies.shift();
@@ -89,7 +97,7 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
     },
   });
   return {
-    ui, replies, writes, reads, document, history, info,
+    ui, replies, writes, reads, document, history, info, restart, storage,
     async openYaml() {
       await ui.editPrimary.onclick();
       ui.connectioncancel.onclick();
@@ -106,6 +114,327 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
     advance(ms) { now += ms; tick?.(); },
   };
 }
+
+test("install waits for login readiness, reloads once and never replays credentials", async () => {
+  const app = dashboard(false, () => true);
+  const updates = {current:"0.2.1", supported:true, latest:"0.2.2", time_zone:"Eastern Daylight Time (UTC-04:00)"};
+  await app.login({...dry, updates});
+  assert.equal(app.ui.token.value, "");
+  assert.equal(app.ui.monitorClock.textContent, "Monitor time · Eastern Daylight Time (UTC-04:00)");
+  const running = {...updates, busy:true, installing:true};
+  app.replies.push(running, {...dry, updates:running});
+  await app.ui.installUpdate.onclick();
+  assert.deepEqual(app.writes, [{install:true}]);
+  assert.equal(app.ui.updateToast.hidden, false);
+  app.restart.offline = true;
+  await app.poll();
+  assert.equal(app.ui.updateToast.hidden, true);
+  assert.equal(app.ui.login.hidden, true);
+  assert.match(app.ui.restartMessage.textContent, /restart/);
+  app.restart.offline = false;
+  app.restart.marker = "installing";
+  await app.poll();
+  assert.equal(app.restart.reloads, 0);
+  app.restart.marker = "123";
+  await app.poll();
+  assert.equal(app.restart.reloads, 1);
+  assert.equal(JSON.parse(app.storage.get("wnc.restarted")).until, 90000);
+  assert.equal(app.restart.logins, 1);
+});
+
+test("a fast scheduled restart reloads, an expired session on the same monitor does not", async () => {
+  for (const marker of ["123", "456"]) {
+    const app = dashboard();
+    await app.login({...dry, updates:{current:"0.2.1", update_id:"123"}});
+    app.restart.marker = marker;
+    await app.poll();
+    assert.equal(app.restart.reloads, marker === "456" ? 1 : 0);
+    assert.equal(app.ui.login.hidden, marker !== "123");
+  }
+});
+
+test("scheduled handoff between polls keeps probing through multiple offline attempts", async () => {
+  const app = dashboard();
+  await app.login({...dry, updates:{current:"0.2.1", supported:true}});
+  app.restart.offline = true;
+  for (let i = 0; i < 5; i++) {
+    await app.poll();
+    assert.equal(app.ui.login.hidden, true);
+    app.advance(1500);
+  }
+  app.restart.offline = false;
+  app.restart.marker = "new";
+  await app.poll();
+  assert.equal(app.restart.reloads, 1);
+});
+
+test("a dropped poll while preparing cannot be mistaken for a completed restart", async () => {
+  for (const marker of ["", "previous"]) {
+    const app = dashboard();
+    await app.login({...dry, updates:{installing:true, update_id:marker || null}});
+    app.restart.marker = marker;
+    await app.poll();
+    assert.equal(app.restart.reloads, 0);
+    assert.equal(app.ui.login.hidden, false);
+    assert.equal(app.storage.size, 0);
+  }
+});
+
+test("a sign-in screen sees a later handoff even after a dropped preparation poll", async () => {
+  const app = dashboard();
+  await app.login({...dry, updates:{installing:true}});
+  await app.poll();
+  assert.equal(app.ui.login.hidden, false);
+  assert.equal(app.restart.reloads, 0);
+  app.restart.marker = "replacement";
+  await app.poll();
+  assert.equal(app.restart.reloads, 1);
+});
+
+test("a scheduled update while signed out refreshes old assets, including a sign-in race", async () => {
+  for (const signIn of [false, true]) {
+    const app = dashboard();
+    app.restart.marker = "old";
+    await new Promise(resolve => setImmediate(resolve));
+    app.restart.marker = "new";
+    if (signIn) await app.login({...dry, updates:{update_id:"new"}});
+    else await app.poll();
+    assert.equal(app.restart.reloads, 1);
+    assert.equal(app.ui.dashboard.hidden, true);
+  }
+});
+
+test("a reachable passwordless dashboard automatically recovers from one dropped status", async () => {
+  const app = dashboard(true);
+  const data = {...dry, updates:{current:"0.2.1", installing:true}};
+  app.replies.push(data);
+  await new Promise(resolve => setImmediate(resolve));
+  app.replies.push(null, data);
+  await app.poll();
+  assert.equal(app.ui.dashboard.hidden, false);
+  assert.equal(app.ui.reconnect.hidden, true);
+  assert.equal(app.restart.logins, 2);
+  assert.equal(app.ui.updateToast.hidden, false);
+  app.restart.marker = "new";
+  await app.poll();
+  assert.equal(app.restart.reloads, 1);
+});
+
+test("missing update headers cannot cause repeated reloads on sign-in", async () => {
+  for (const passwordless of [true, false]) {
+    for (const returning of [true, false]) {
+      const app = dashboard(passwordless);
+      app.restart.marker = null;
+      if (returning) app.storage.set("wnc.restarted", JSON.stringify({until:90000, marker:"same"}));
+      const data = {...dry, updates:{supported:true, update_id:"same"}};
+      if (passwordless) app.replies.push(data);
+      await new Promise(resolve => setImmediate(resolve));
+      if (!passwordless) await app.login(data);
+      assert.equal(app.restart.reloads, 0);
+      assert.equal(app.ui.dashboard.hidden, false);
+      assert.equal(app.storage.size, 0);
+      app.replies.push(null);
+      const next = {...dry, updates:{supported:true, update_id:"next"}};
+      if (passwordless) app.replies.push(next);
+      await app.poll();
+      if (!passwordless) await app.login(next);
+      assert.equal(app.restart.reloads, 1);
+    }
+  }
+});
+
+test("passwordless sign-in detects an update between the login probe and first status", async () => {
+  const app = dashboard(true);
+  app.restart.marker = "old";
+  app.replies.push({...dry, updates:{supported:true, update_id:"old"}});
+  await new Promise(resolve => setImmediate(resolve));
+  app.replies.push(null, {...dry, updates:{update_id:"new"}});
+  await app.poll();
+  assert.equal(app.restart.reloads, 1);
+  assert.equal(app.ui.dashboard.hidden, true);
+});
+
+test("a failed passwordless sign-in resumes probing within the original restart deadline", async () => {
+  for (const timedOut of [false, true]) {
+    const app = dashboard(true);
+    app.replies.push({...dry, updates:{supported:true}});
+    await new Promise(resolve => setImmediate(resolve));
+    app.replies.push(null, null);
+    await app.poll();
+    assert.equal(app.ui.retry.hidden, true);
+    app.advance(timedOut ? 91000 : 1500);
+    if (!timedOut) app.restart.marker = "replacement";
+    await app.poll();
+    assert.equal(app.restart.reloads, timedOut ? 0 : 1);
+    if (timedOut) assert.equal(app.ui.retry.hidden, false);
+  }
+});
+
+test("a tab opened at sign-in can identify a new build after the update process exits", async () => {
+  for (const next of ["original", "replacement", "original:restore"]) {
+    const app = dashboard();
+    app.restart.marker = "original:install";
+    await new Promise(resolve => setImmediate(resolve));
+    app.restart.marker = next;
+    await app.poll();
+    assert.equal(app.restart.reloads, next === "original" ? 0 : 1);
+  }
+});
+
+test("returning to sign-in during a handoff preserves the original retry deadline", async () => {
+  const app = dashboard();
+  await app.login({...dry, updates:{installing:true}});
+  app.restart.offline = true;
+  await app.poll();
+  app.advance(60000);
+  app.restart.offline = false;
+  await app.poll();
+  app.advance(1500);
+  app.restart.marker = "replacement";
+  await app.poll();
+  assert.equal(JSON.parse(app.storage.get("wnc.restarted")).until, 90000);
+});
+
+test("install confirmation asks for a new sign-in only when a password is set", async () => {
+  for (const passwordless of [true, false]) {
+    let prompt;
+    const app = dashboard(passwordless, text => { prompt = text; return false; });
+    if (passwordless) {
+      app.replies.push(dry);
+      await new Promise(resolve => setImmediate(resolve));
+    } else await app.login();
+    await app.ui.installUpdate.onclick();
+    assert.equal(prompt.includes("sign in again"), !passwordless);
+  }
+});
+
+test("a different monitor responding after a reload gap refreshes the assets again", async () => {
+  const app = dashboard(true);
+  app.storage.set("wnc.restarted", JSON.stringify({until:90000, marker:"candidate:install"}));
+  app.replies.push(null);
+  app.restart.marker = "candidate:install";
+  await new Promise(resolve => setImmediate(resolve));
+  app.advance(1500);
+  app.restart.marker = "original:restore";
+  await app.poll();
+  assert.equal(app.restart.reloads, 1);
+  assert.deepEqual(JSON.parse(app.storage.get("wnc.restarted")), {until:90000, marker:"original:restore"});
+  assert.equal(app.ui.dashboard.hidden, true);
+});
+
+test("a post-reload failure retains the notice and the remaining retry window", async () => {
+  for (const timeout of [false, true]) {
+    const app = dashboard(true);
+    app.storage.set("wnc.restarted", JSON.stringify({until:3000, marker:""}));
+    app.replies.push(null);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(app.restart.delay, 1500);
+    assert.equal(JSON.parse(app.storage.get("wnc.restarted")).until, 3000);
+    if (timeout) {
+      app.advance(3100);
+      app.restart.offline = true;
+      await app.poll();
+      assert.equal(app.ui.retry.hidden, false);
+      app.restart.offline = false;
+    }
+    app.replies.push({...dry, updates:{current:"0.2.2"}});
+    if (timeout) await app.ui.retry.onclick();
+    else await app.poll();
+    assert.equal(app.ui.dashboard.hidden, false);
+    assert.equal(app.storage.size, 0);
+    assert.match(app.ui.updateToast.textContent, /reconnected/);
+  }
+});
+
+test("opening during handoff waits for the new monitor before automatic sign-in", async () => {
+  const app = dashboard(true);
+  app.restart.marker = "installing";
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.restart.logins, 0);
+  assert.equal(app.restart.delay, 1500);
+  app.restart.marker = "new";
+  await app.poll();
+  assert.equal(app.restart.reloads, 1);
+});
+
+test("a signed-out tab returns to normal polling after the restart window", async () => {
+  const app = dashboard();
+  await app.login({...dry, updates:{installing:true}});
+  await app.poll();
+  assert.equal(app.restart.delay, 1500);
+  app.advance(120000);
+  app.restart.offline = true;
+  await app.poll();
+  assert.equal(app.restart.delay, 30000);
+});
+
+test("a changed version triggers reload even after a reboot clears the update marker", async () => {
+  const app = dashboard();
+  await app.login({...dry, updates:{current:"0.2.1", supported:true}});
+  await app.poll();
+  await app.login({...dry, updates:{current:"0.2.2", supported:true}});
+  assert.equal(app.restart.reloads, 1);
+});
+
+test("passwordless dashboards get a notice after automatic reconnect", async () => {
+  const app = dashboard(true);
+  app.storage.set("wnc.restarted", JSON.stringify({until:90000, marker:""}));
+  app.replies.push({...dry, updates:{current:"0.2.2"}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.ui.updateToast.hidden, false);
+  assert.match(app.ui.updateToast.textContent, /reconnected/);
+  app.replies.push({...dry, updates:{current:"0.2.2"}});
+  await app.poll();
+  assert.equal(app.ui.updateToast.hidden, false);
+});
+
+test("an update timeout offers retry and unsaved rules can survive a restart", async () => {
+  const app = dashboard(false, () => false);
+  await app.login({...dry, updates:{current:"0.2.1", installing:true}});
+  app.replies.push(config);
+  await app.ui.rules.onclick();
+  app.ui.force.value = "force";
+  app.ui.editorForm.onchange();
+  app.restart.offline = true;
+  await app.poll();
+  app.advance(91000);
+  await app.poll();
+  assert.equal(app.ui.retry.hidden, false);
+  app.restart.offline = false;
+  app.restart.marker = "123";
+  await app.ui.retry.onclick();
+  assert.equal(app.restart.reloads, 0);
+  await app.ui.retry.onclick();
+  await app.login();
+  assert.equal(app.ui.editor.open, true);
+  assert.equal(app.ui.force.value, "force");
+});
+
+test("the restart notice is separate from login errors and clears after sign-in", async () => {
+  const app = dashboard();
+  app.storage.set("wnc.restarted", JSON.stringify({until:90000, marker:""}));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(app.ui.loginUpdate.textContent, /Sign in/);
+  assert.equal(app.ui.loginUpdate.hidden, false);
+  assert.equal(app.storage.size, 0);
+  await app.login();
+  assert.equal(app.ui.loginUpdate.hidden, true);
+});
+
+test("app closure is an explicit choice and preserves the force setting", async () => {
+  for (const force of [true, false]) {
+    const app = dashboard();
+    await app.login();
+    app.replies.push({...config, config:{nut:main, shutdown:{force, dry_run:true}}}, config, dry);
+    await app.ui.rules.onclick();
+    assert.equal(app.ui.force.value, force ? "force" : "normal");
+    app.ui.force.value = force ? "normal" : "force";
+    app.ui.force.onchange();
+    assert.match(app.ui.forceHint.textContent, force ? /block shutdown/ : /Unsaved work/);
+    await app.ui.editorForm.onsubmit(submit);
+    assert.equal(app.writes[0].config.shutdown.force, !force);
+  }
+});
 
 test("recovery stays visible through update checks and prevents installs", async () => {
   const { ui, login, replies, poll } = dashboard();

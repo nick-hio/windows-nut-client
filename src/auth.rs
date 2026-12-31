@@ -224,12 +224,19 @@ pub struct Login {
     code: Option<String>,
 }
 
-pub async fn passwordless(State(app): State<Shared>) -> Result<Json<bool>, StatusCode> {
+pub async fn passwordless(
+    State(app): State<Shared>,
+) -> Result<impl axum::response::IntoResponse, StatusCode> {
     let server = app.lock().await;
     if server.auth.pending.is_some() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    Ok(Json(server.auth.passwordless()))
+    let update = if server.updates.restarting {
+        "installing".to_owned()
+    } else {
+        server.updates.update_id.clone()
+    };
+    Ok(([("x-wnc-update", update)], Json(server.auth.passwordless())))
 }
 
 fn failure(_: impl std::fmt::Display) -> ApiError {

@@ -134,6 +134,10 @@ try {
     & $exe --record-shutdown --check
     if ($LASTEXITCODE) { throw 'Validation failed' }
     Start-Client -Busy
+    if ($IsWindows) {
+        $protected = [IO.File]::ReadAllText("$root/.env")
+        if ($protected.Contains($admin) -or !$protected.StartsWith('WNC_ADMIN_TOKEN_DPAPI=')) { throw 'Unprotected setup password' }
+    }
     Expect-Http status 401 @{Authorization="Bearer $admin"}
     $auth = Sign-In $admin
     Expect-Http password 409 $auth @{password='unauthorized-replacement'}
@@ -406,6 +410,10 @@ try {
     $env:WNC_ADMIN_TOKEN = 'late-seed'
     @('NUT_USERNAME=monitor','NUT_PASSWORD=fixture') | Set-Content "$openDir/.env" -Encoding ascii
     Start-Client
+    if ($IsWindows) {
+        $protected = [IO.File]::ReadAllText("$openDir/.env")
+        if ($protected.Contains('fixture') -or !$protected.Contains('NUT_PASSWORD_DPAPI=')) { throw 'Unprotected shared password' }
+    }
     $open = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}'
     $guest = @{Authorization="Bearer $($open.token)"}
     Expect-Http status 200 $guest

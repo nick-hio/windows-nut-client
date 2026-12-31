@@ -16,7 +16,7 @@ Extract the package to a private, writable folder. Protect the executable, setti
 Choose **one** way to run the monitor on each PC.
 
 - **While signed in**, open `wnc.exe` and select **Open dashboard**. Closing the window keeps monitoring in the tray by default. Choose **Exit** from the tray to stop. Signing out stops monitoring.
-- To monitor **before sign-in and after sign-out**, [install the Windows service](OPERATIONS.md#start-at-system-startup). To switch from the desktop app, save changes, put any environment credentials in `.env`, connect to mains and select **Run unattended**. The service runs as SYSTEM. History and hooks stay in the original folder.
+- To monitor **before sign-in and after sign-out**, [install the Windows service](OPERATIONS.md#start-at-system-startup). To switch from the desktop app, save UPS passwords in **Devices**, connect to mains and select **Run unattended**. The service runs as SYSTEM. History and hooks stay in the original folder.
 
 ## Connect to your UPS
 
@@ -78,7 +78,7 @@ Choose minutes or seconds for runtime and time on battery. Select **Save changes
 - Keep the NUT server and network powered during outages.
 - For the Windows service, verify monitoring after a restart and a cold start.
 - Check that the monitor account can shut down Windows. Open apps or signed-in users can block shutdown.
-- Review [unattended operation](CONFIGURATION.md#unattended-operation). **Lost contact on battery** bypasses the delay. **Force apps to close** can discard unsaved work. Both are off by default.
+- Review [unattended operation](CONFIGURATION.md#unattended-operation). **Shut down on UPS contact loss** skips the action delay during an outage. Under **Apps at shutdown**, **Force close** can discard unsaved work. Both are off by default.
 
 **Save your work first.** Turning off **Dry run** and saving can shut down Windows immediately. A rule may already apply.
 

@@ -509,6 +509,7 @@ async fn suspend_pc(action: PowerAction, _dir: &Path) -> CommandResult {
     {
         let output = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .args(["--suspend-helper", mode])
+            .stdin(std::process::Stdio::null())
             .creation_flags(0x08000000)
             .kill_on_drop(true)
             .output()

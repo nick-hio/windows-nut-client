@@ -1020,8 +1020,13 @@ dialog h3 {
   padding: 9px 15px 15px;
 }
 .criterion.loss {
-  height: 64px;
+  min-height: 64px;
+  height: auto;
+  padding-block: 10px;
 }
+#forceRow { flex-wrap: wrap; }
+#forceRow > span:nth-child(2) { flex: 1 1 180px; }
+#force { margin-left: auto; }
 .safety .formrow {
   min-height: 62px;
   gap: 10px;
@@ -1042,6 +1047,26 @@ dialog .actions {
   font-size: 15px;
   padding: 0 10px;
 }
+input[type=password]::-ms-reveal { display: none; }
+@keyframes dismissToast { to { visibility: hidden; } }
+#updateToast {
+  animation: dismissToast 0s 6s forwards;
+  position: fixed;
+  z-index: 10;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 13px 18px;
+  border-radius: 12px;
+  background: var(--ink);
+  color: white;
+  box-shadow: 0 4px 16px #192b5526;
+  pointer-events: none;
+}
+#restartMessage:not(:empty) { margin-top: 10px; }
+#loginUpdate { margin: 14px 0 6px; text-align: center; }
 #reconnect,
 #login {
   width: min(410px, 94vw);
@@ -1145,13 +1170,16 @@ select:hover,
 .switch:hover {
   box-shadow: 0 0 0 2px #4b47c44d;
 }
-.stamp select {
+.stamp, .prefs .formrow:has(.drop) {
+  flex-wrap: wrap;
+}
+.stamp select, .prefs .drop {
   field-sizing: content;
-  min-width: 88px;
-  max-width: 220px;
+  min-width: min(100%, 88px);
+  flex-shrink: 0;
 }
 .prefs .drop {
-  width: 207px;
+  min-width: min(100%, 207px);
 }
 textarea {
   width: 100%;
@@ -1629,10 +1657,11 @@ button:disabled {
 .browse input { margin: 0; width: auto; max-width: 100%; }
 #history_days { width: 118px; }
 .version > span:first-child { flex: 1 1 180px; overflow-wrap: anywhere; }
-.version .hint { display: block; color: var(--muted); margin-top: 4px; }
-.schedule { border-top: 1px solid var(--border); }
+.version .hint:empty { display: none; }
+.schedule { border-top: 1px solid var(--border); padding-block: 18px; }
+#monitorClock { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
 .reason { flex-wrap: wrap; padding-block: 8px; }
-.reason select { max-width: min(100%, 340px); }
+.reason select { field-sizing: content; }
 #archiveEvents { max-height: 460px; overflow: auto; }
 .tableWrap { overflow: auto; max-height: 340px; }
 table { width: 100%; text-align: left; border-collapse: collapse; font-variant-numeric: tabular-nums; }
@@ -2172,8 +2201,10 @@ wnc-picker:has(#eventDevice) { max-width: min(100%, 250px); }
 #warningAccept:hover { background: #8c253c; }
 @supports (appearance: base-select) {
   select:not(wnc-picker select), ::picker(select) { appearance: base-select; }
-  #ruleDevices select:enabled { position: relative; padding-inline: 24px; }
-  #ruleDevices select::picker-icon { position: absolute; right: 9px; }
+  #ruleDevices select:enabled { gap: 6px; padding-inline: 10px; }
+  select, option { white-space: normal; overflow-wrap: anywhere; }
+  select::picker-icon { flex: none; }
+  ::picker(select) { max-width: calc(100vw - 16px); }
   .numfield select { align-items: center; justify-content: center; gap: 4px; }
   ::picker(select) {
     border: 1px solid var(--border);

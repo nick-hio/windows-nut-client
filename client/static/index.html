@@ -14,7 +14,8 @@
   </head>
   <body>
     <div class="sheet" id="reconnect" hidden>
-      <h1>Disconnected</h1>
+      <h1 id="reconnectTitle">Disconnected</h1>
+      <div id="restartMessage" role="status"></div>
       <button class="pointer primary" id="retry" type="button">Reconnect</button>
     </div>
     <form class="sheet" id="login" hidden>
@@ -35,9 +36,11 @@
         <input required type="password" id="token" autocomplete="current-password" />
       </label>
       <button class="pointer primary">Open dashboard</button>
+      <div class="hint" id="loginUpdate" role="status" hidden></div>
       <button class="pointer" id="forgot" type="button">Forgot password?</button>
       <div role="alert" id="error"></div>
     </form>
+    <div id="updateToast" role="status" hidden></div>
     <div class="prismShell" id="dashboard" hidden>
       <aside>
         <div class="logo">
@@ -115,14 +118,14 @@
           <div class="row rule loss" id="contact_loss_secondsSummary">
             <span>
               <svg aria-hidden="true"><use href="/icons.svg#unplug" /></svg>
-              Lost contact on battery
+              UPS contact loss
             </span>
             <b id="contact_loss_secondsValue"></b>
           </div>
           <div class="row rule" id="forceSummary">
             <span>
               <svg aria-hidden="true"><use href="/icons.svg#triangle-exclamation-point" /></svg>
-              Force apps to close
+              Force close apps
             </span>
             <b>On</b>
           </div>
@@ -478,7 +481,7 @@
             </div>
             <h2>Updates</h2>
             <div class="settings sheet">
-              <div class="row browse version">
+              <div class="row browse version formrow">
                 <span><b id="version"></b><span class="hint" id="updateMessage" role="status"></span>
                   <a class="pointer" id="recoveryGuide" href="https://github.com/nick-hio/windows-nut-client/blob/main/OPERATIONS.md#in-app-updates" target="_blank" rel="noreferrer" hidden>Recovery steps</a>
                 </span>
@@ -493,8 +496,8 @@
               <div class="row browse schedule" id="schedule">
                 <label for="weekday">Weekly on</label>
                 <select class="pointer" id="weekday"></select>
-                <input class="pointer" type="time" id="updateTime" aria-label="Update time" required />
-                <span id="monitorClock">Monitor local time</span>
+                <input class="pointer" type="time" id="updateTime" aria-label="Update time" aria-describedby="monitorClock" required />
+                <span class="hint" id="monitorClock">Monitor local time</span>
               </div>
             </div>
             <h2>Dashboard</h2>
@@ -676,7 +679,7 @@
                 <label class="row" for="poll_seconds">Poll interval (seconds)</label>
                 <span class="hint" id="inheritPoll">Leave blank to use the shared poll interval.</span>
               </div>
-              <button type="button" class="pointer info" id="pollInfo" aria-label="The main UPS and backups use the shortest interval in their group. The “Lost contact on battery” timeout must be at least twice the main UPS interval.">i</button>
+              <button type="button" class="pointer info" id="pollInfo" aria-label="The main UPS and backups use the shortest interval in their group. The “UPS contact loss” timeout must be at least twice the main UPS interval.">i</button>
               <input id="poll_seconds" aria-describedby="inheritPoll pollInfo" type="number" min="1" max="60" />
             </div>
           </div>
@@ -833,8 +836,8 @@
                 <label class="fieldname" for="contact_loss_seconds">
                   <svg aria-hidden="true"><use href="/icons.svg#unplug" /></svg>
                   <span>
-                    Lost contact on battery
-                    <span class="hint">Bypasses the action delay.</span>
+                    Shut down on UPS contact loss
+                    <span class="hint">If the UPS stops responding during an outage, shut down after this timeout and two failed checks. Skip the action delay.</span>
                   </span>
                 </label>
                 <div class="numfield">
@@ -853,7 +856,7 @@
                   class="switch pointer"
                   role="switch"
                   id="contact_loss_secondsEnabled"
-                  aria-label="Enable lost contact on battery"
+                  aria-label="Enable shutdown on UPS contact loss"
                 />
               </div>
               <label class="formrow pointer" id="forceRow">
@@ -861,16 +864,13 @@
                   <svg aria-hidden="true"><use href="/icons.svg#triangle-exclamation-point" /></svg>
                 </span>
                 <span>
-                  <b>Force apps to close</b>
-                  <span class="hint">Unsaved work may be lost.</span>
+                  <b>Apps at shutdown</b>
+                  <span class="hint" id="forceHint"></span>
                 </span>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  class="switch pointer"
-                  id="force"
-                  aria-label="Force apps to close"
-                />
+                <select class="pointer" id="force" aria-describedby="forceHint">
+                  <option value="normal">Close normally</option>
+                  <option value="force">Force close</option>
+                </select>
               </label>
             </div>
           </div>

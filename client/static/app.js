@@ -419,6 +419,155 @@ async function fetchStatus() {
   return data;
 }
 
+// A scheduled handoff can finish between polls. Probe without credentials:
+// never retain the old session or replay a password across a restart.
+let installing = false, loginMarker, disconnectedVersion, reconnectUntil = 0;
+const reconnectWindow = 90000;
+async function probeLogin() {
+  const response = await fetch("/api/login", {redirect:"error", signal:AbortSignal.timeout(4000)});
+  if (!response.ok) throw Error("Monitor unavailable");
+  const passwordless = await response.json();
+  if (typeof passwordless !== "boolean") throw Error("Invalid login response");
+  return {passwordless, marker:response.headers.get("x-wnc-update") ?? ""};
+}
+
+// The event suffix disappears on an ordinary restart of the same build.
+// A new build or a new handoff (including a rollback) needs fresh assets.
+function changedMonitor(previous, marker) {
+  return marker && marker !== "installing" && marker !== previous && marker !== previous?.split(":")[0];
+}
+
+// A tab can sit on the login screen across a scheduled update. Stop
+// checking as soon as a sign-in starts, including a password reset.
+function watchLogin(marker) {
+  loginMarker = marker;
+  const current = session;
+  timer = setTimeout(async () => {
+    if (current !== session || $("login").hidden) return;
+    const probe = await probeLogin().catch(() => null);
+    if (current !== session || $("login").hidden) return;
+    if (changedMonitor(marker, probe?.marker)) {
+      await reloadAfterUpdate(probe.marker);
+      return;
+    }
+    watchLogin(marker);
+  }, installing && performance.now() < reconnectUntil ? 1500 : 30000);
+}
+
+function waitingForMonitor() {
+  $("reconnect").hidden = false;
+  $("retry").hidden = true;
+  setText("reconnectTitle", installing ? "Updating WNC" : "Reconnecting");
+  setText("restartMessage", installing ? "Waiting for the monitor to restart…" : "");
+}
+
+function retryReconnect(previous) {
+  waitingForMonitor();
+  if (performance.now() < reconnectUntil) {
+    timer = setTimeout(() => connect(previous), 1500);
+  } else {
+    setText("restartMessage", "The monitor has not reconnected. Check the monitor PC and try again.");
+    $("retry").hidden = false;
+    $("retry").onclick = () => {
+      reconnectUntil = performance.now() + reconnectWindow;
+      return connect(previous);
+    };
+  }
+}
+
+// Use the same retry window before and after loading the replacement assets.
+// Only the deadline and public update marker cross the reload.
+async function connect(previous) {
+  const current = session;
+  $("retry").hidden = true;
+  const probe = await probeLogin().catch(() => null);
+  if (current !== session) return;
+  let restarted;
+  try { restarted = JSON.parse(sessionStorage.getItem("wnc.restarted")); } catch { /* Storage disabled. */ }
+  if (restarted) {
+    if (!reconnectUntil) {
+      reconnectUntil = performance.now() + Math.min(reconnectWindow, restarted.until - Date.now());
+    }
+    // Another handoff may finish while this page is loading.
+    if (typeof restarted.marker === "string" && restarted.marker) {
+      previous ??= {update_id:restarted.marker};
+    }
+  }
+  const marker = probe?.marker;
+  if (marker === "installing") {
+    installing = true;
+    reconnectUntil ||= performance.now() + reconnectWindow;
+    return retryReconnect(previous ?? {});
+  }
+  const retry = restarted || installing || previous?.supported;
+  if (!probe && retry) return retryReconnect(previous);
+
+  $("retry").onclick = () => connect();
+  if (previous && changedMonitor(previous.update_id, marker)) {
+    $("retry").hidden = false;
+    return reloadAfterUpdate(marker);
+  }
+  setText("reconnectTitle", "Disconnected");
+  setText("restartMessage", "");
+  // Proxies may omit the response header. Only compare to a known marker.
+  const baseline = marker || previous?.update_id || "";
+  if (probe?.passwordless) {
+    // The monitor can exit between the probe, login and first status.
+    loginMarker = baseline;
+    if (await signIn(true) === false) {
+      if (retry) return retryReconnect(previous);
+      $("retry").hidden = false;
+      return;
+    }
+    if ($("dashboard").hidden) return;
+    if (restarted && !installing) {
+      setText("updateToast", "Monitor reconnected. Check the version in Preferences.");
+      $("updateToast").hidden = false;
+    }
+  } else if (probe || (previous && !$("logout").hidden)) {
+    $("reconnect").hidden = true;
+    $("login").hidden = false;
+    if (restarted) {
+      $("loginUpdate").hidden = false;
+      setText("loginUpdate", "The monitor is back. Sign in to check the update.");
+    } else if (previous) {
+      setText("error", installing ? "Sign in to check update progress."
+        : "Disconnected. Check the monitor and sign in again.");
+    }
+    watchLogin(baseline);
+  } else {
+    $("reconnect").hidden = $("retry").hidden = false;
+  }
+  if (restarted) {
+    try { sessionStorage.removeItem("wnc.restarted"); } catch { /* Storage disabled. */ }
+  }
+}
+
+async function reloadAfterUpdate(marker) {
+  loginMarker = marker;
+  // Preserve unsaved drafts on automatic installs until the user approves.
+  if ((dirty || saving || (modal && !$(modal + "save").disabled)) &&
+      !await confirmAction("The monitor is back. Reload the dashboard and discard unsaved changes?", "Reload")) {
+    disconnectedVersion = undefined;
+    if (!$("login").hidden) {
+      watchLogin(marker);
+      return false;
+    }
+    setText("reconnectTitle", "Monitor reconnected");
+    setText("restartMessage", "Reconnect to keep editing. Reload after saving.");
+    return;
+  }
+  // A signed-out tab may see a later update long after its last disconnect.
+  const now = performance.now();
+  const laterUpdate = !$("login").hidden && reconnectUntil <= now;
+  const remaining = reconnectUntil && !laterUpdate ? reconnectUntil - now : reconnectWindow;
+  try {
+    sessionStorage.setItem("wnc.restarted", JSON.stringify({until:Date.now() + remaining, marker}));
+  } catch { /* Storage disabled. */ }
+  location.reload();
+  return true;
+}
+
 async function refresh() {
   clearTimeout(timer);
   const request = ++statusRequest;
@@ -448,8 +597,10 @@ async function refresh() {
       updateAuthentication();
       updateDirty("connection");
     }
+    const previous = lastStatus?.updates;
     token = undefined;
     lastStatus = undefined;
+    $("updateToast").hidden = true;
     if (modal) $(modal).close();
     if ($("hooks").open) closeHooks();
     $("passwordDialog").close();
@@ -457,12 +608,10 @@ async function refresh() {
     for (const menu of document.querySelectorAll(".choiceMenu")) menu.hidePopover?.();
     hideHelp();
     $("dashboard").hidden = true;
-    if ($("logout").hidden) {
-      $("reconnect").hidden = false;
-    } else {
-      $("login").hidden = false;
-      $("error").textContent = "Disconnected. Check the monitor and sign in again.";
-    }
+    disconnectedVersion = previous?.current;
+    reconnectUntil = performance.now() + reconnectWindow;
+    waitingForMonitor();
+    await connect(previous ?? {});
   }
 }
 $("login").onsubmit = async (event) => {
@@ -471,17 +620,19 @@ $("login").onsubmit = async (event) => {
 };
 async function signIn(passwordless) {
   const current = ++session;
+  clearTimeout(timer);
   try {
     const length = Array.from($("token").value).length;
     if (!$("codeRow").hidden && (length < 12 || length > 256)) throw Error("Use a password of 12–256 characters.");
-    const result = await api("login", passwordless ? {} : {
+    const login = api("login", passwordless ? {} : {
       password: $("token").value,
       code: $("codeRow").hidden ? undefined : $("code").value,
     });
-    if (current !== session) return;
-    token = result.token;
     $("code").value = "";
     $("token").value = "";
+    const result = await login;
+    if (current !== session) return;
+    token = result.token;
     $("logout").hidden = passwordless;
     $("passwordRow").hidden = !passwordless;
     loginMode(false);
@@ -494,7 +645,16 @@ async function signIn(passwordless) {
       data = await fetchStatus();
       if (current !== session) return;
     } while (request !== statusRequest);
+    // Sign-in may have raced the next background check.
+    const {update_id: marker, current: version} = data.updates ?? {};
+    const newMonitor = loginMarker && changedMonitor(loginMarker, marker);
+    // A sleeping tab can miss the handoff and a subsequent reboot.
+    const newVersion = version && disconnectedVersion && version !== disconnectedVersion;
+    if ((newMonitor || newVersion) && await reloadAfterUpdate(marker ?? "")) return;
+    loginMarker = disconnectedVersion = undefined;
+    reconnectUntil = 0;
     $("error").textContent = "";
+    $("loginUpdate").hidden = true;
     $("login").hidden = $("reconnect").hidden = true;
     $("token").value = "";
     $("dashboard").hidden = false;
@@ -505,11 +665,13 @@ async function signIn(passwordless) {
   } catch (error) {
     if (current === session) {
       if (passwordless) {
+        token = undefined;
         $("reconnect").hidden = false;
-        return;
+        return false;
       }
       $("login").hidden = false;
       $("error").textContent = error.message;
+      if (loginMarker !== undefined) watchLogin(loginMarker);
     }
   }
 }
@@ -529,22 +691,7 @@ function loginMode(reset) {
   $("error").textContent = "";
 }
 loginMode(false);
-async function connect() {
-  const current = session;
-  $("retry").disabled = true;
-  try {
-    const passwordless = await api("login");
-    if (current !== session) return;
-    if (passwordless) return await signIn(true);
-    $("reconnect").hidden = true;
-    $("login").hidden = false;
-  } catch {
-    if (current === session) $("reconnect").hidden = false;
-  } finally {
-    $("retry").disabled = false;
-  }
-}
-$("retry").onclick = connect;
+$("retry").onclick = () => connect();
 connect();
 
 $("setPassword").onclick = () => {
@@ -573,6 +720,7 @@ $("passwordForm").onsubmit = async (event) => {
   clearTimeout(timer);
   statusRequest++;
   try {
+    $("newPassword").value = $("confirmPassword").value = "";
     const result = await api("password", { password });
     if (current !== session) return;
     token = result.token;
@@ -596,7 +744,17 @@ $("autoUpdate").onchange = () => {
   $("updateTime").required = $("autoUpdate").checked;
 };
 function showUpdates(info) {
+  const preparing = !!(info.installing || info.restarting);
+  if (installing !== preparing || (preparing && $("updateToast").hidden)) {
+    const toast = $("updateToast");
+    toast.hidden = true;
+    void toast.offsetWidth; // Restart the dismiss animation after a reconnect notice.
+    toast.hidden = !preparing;
+    if (preparing) setText("updateToast", "Preparing update. WNC will reconnect after restart.");
+    installing = preparing;
+  }
   setText("version", "Version " + info.current);
+  setText("monitorClock", info.time_zone ? "Monitor time · " + info.time_zone : "Monitor local time");
   const paused = info.install_paused;
   setText("updateMessage", info.rollback && info.rollback !== info.current
     ? "Version " + info.rollback + " rolled back. " + info.message : info.recovery_message ?? info.message);
@@ -610,12 +768,22 @@ function showUpdates(info) {
     : "Version " + info.latest + " available · View updates");
 }
 async function update(install) {
-  if (install && (dirty || !await confirmAction("Restart monitoring to install the latest version? You’ll need to sign in again.", "Install now"))) {
+  const prompt = "Restart monitoring to install the latest version?" +
+    ($("logout").hidden ? "" : " You’ll need to sign in again.");
+  if (install && (dirty || !await confirmAction(prompt, "Install now"))) {
     if (dirty) $("notice").textContent = "Save or cancel changes first.";
     return;
   }
-  try { showUpdates(await api("update", { install })); }
-  catch (error) { $("notice").textContent = error.message; }
+  const current = session;
+  try {
+    const info = await api("update", { install });
+    if (current !== session) return;
+    lastStatus.updates = info;
+    showUpdates(info);
+    await refresh();
+  } catch (error) {
+    if (current === session) $("notice").textContent = error.message;
+  }
 }
 $("available").onclick = () => openView("prefs");
 $("checkUpdates").onclick = () => update(false);
@@ -733,7 +901,14 @@ function fillRules(config) {
     $("reason").add(new Option(label + " (" + code + ")", code));
   $("reasonRow").hidden = !Object.keys(edit.reasons ?? {}).length;
   $("reason").value = rules.reason ?? "";
-  for (const key of ["dry_run", "force"]) $(key).checked = rules[key];
+  $("dry_run").checked = rules.dry_run;
+  $("force").value = rules.force ? "force" : "normal";
+  $("force").onchange = () => {
+    setText("forceHint", $("force").value === "force"
+      ? "Windows closes apps without warning. Unsaved work can be lost."
+      : "Apps can ask you to save and block shutdown.");
+  };
+  $("force").onchange();
   for (const key of criteria) {
     const input = $(key),
       value = rules[key];
@@ -1293,7 +1468,8 @@ function draft(kind) {
     [config.nut, ...config.additional] = ruleDevices.map(({original, ...nut}) => nut);
     if ("action" in config.shutdown) config.shutdown.action = $("powerAction").value;
     if ("reason" in config.shutdown) config.shutdown.reason = $("reason").value || null;
-    for (const key of ["dry_run", "force"]) config.shutdown[key] = $(key).checked;
+    config.shutdown.dry_run = $("dry_run").checked;
+    config.shutdown.force = $("force").value === "force";
     for (const key of criteria) {
       const scale = $(key + "Unit").value === "min" ? 60 : 1;
       config.shutdown[key] = $(key).disabled ? null : $(key).valueAsNumber * scale;

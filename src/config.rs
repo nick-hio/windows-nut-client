@@ -109,11 +109,135 @@ fn enabled() -> bool {
     true
 }
 
+#[cfg(windows)]
+fn unseal_env(value: &str) -> Result<String> {
+    use base64::prelude::*;
+    let sealed = BASE64_STANDARD
+        .decode(value)
+        .context("Invalid protected environment setting")?;
+    let bytes = crate::auth::protect(&sealed, false)?;
+    String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Invalid protected environment setting"))
+}
+
+#[cfg(not(windows))]
+fn unseal_env(_: &str) -> Result<String> {
+    anyhow::bail!("Encrypted environment settings require Windows DPAPI")
+}
+
+// Offline checks and unaccepted updates must leave inputs usable for rollback.
+#[cfg(windows)]
+pub fn migrate_env(dir: &Path) {
+    let config_file = dir.join(".env");
+    let executable = env::current_exe().map(|path| path.with_file_name(".env"));
+    let executable_failed = match executable {
+        Ok(file) => file != config_file && protect_env(&file).is_err(),
+        Err(_) => true,
+    };
+    if protect_env(&config_file).is_err() || executable_failed {
+        // A read-only legacy file must not stop UPS protection.
+        crate::log::record(
+            dir,
+            "Could not encrypt legacy .env passwords. Check file permissions, remove plaintext credentials and use Devices.",
+        );
+    }
+}
+
+#[cfg(windows)]
+fn protect_env(path: &Path) -> Result<()> {
+    use base64::prelude::*;
+    use std::{os::windows::ffi::OsStrExt, ptr::null};
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(path)?;
+    let body = raw.trim_start_matches('\u{feff}');
+    let mut output = raw[..raw.len() - body.len()].to_owned();
+    for line in body.split_inclusive('\n') {
+        let text = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        if let Some((key, value)) = text.split_once('=')
+            && matches!(
+                key.trim().to_ascii_uppercase().as_str(),
+                "NUT_PASSWORD" | "WNC_ADMIN_TOKEN"
+            )
+            && !value.is_empty()
+        {
+            let sealed = crate::auth::protect(value.as_bytes(), true)?;
+            let encoded = BASE64_STANDARD.encode(sealed);
+            ensure!(
+                unseal_env(&encoded)? == value,
+                "Cannot verify protected environment setting"
+            );
+            output.push_str(key.trim());
+            output.push_str("_DPAPI=");
+            output.push_str(&encoded);
+            output.push_str(&line[text.len()..]);
+        } else {
+            output.push_str(line);
+        }
+    }
+    if output == raw {
+        return Ok(());
+    }
+    ensure!(!path.is_symlink(), "Cannot migrate linked .env");
+    let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
+    file.write_all(output.as_bytes())?;
+    file.as_file().sync_all()?;
+    // keep() clears FILE_ATTRIBUTE_TEMPORARY before the Windows swap.
+    // Restore cleanup on failure, since ReplaceFileW takes a path.
+    let temp = tempfile::TempPath::try_from_path(file.into_temp_path().keep()?)?;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (original, replacement) = (wide(path), wide(&temp));
+    ensure!(
+        fs::read_to_string(path)? == raw,
+        "Environment changed during migration"
+    );
+    // SAFETY: both paths are NUL terminated and live through the call.
+    // ReplaceFile preserves the original .env ACL. Never create a cleartext backup.
+    if unsafe {
+        ReplaceFileW(
+            original.as_ptr(),
+            replacement.as_ptr(),
+            null(),
+            0,
+            null(),
+            null(),
+        )
+    } == 0
+    {
+        let error = std::io::Error::last_os_error();
+        // ERROR_UNABLE_TO_MOVE_REPLACEMENT can leave only the temporary
+        // file. Never discard that copy, even if restoring the name fails.
+        if !path.try_exists().unwrap_or(false) {
+            let mut temp = temp;
+            temp.disable_cleanup(true);
+            temp.persist_noclobber(path)?;
+            return Ok(());
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 #[derive(PartialEq)]
-pub struct Secrets(HashMap<String, String>);
+pub struct Secrets {
+    values: HashMap<String, String>,
+    shared_password_unreadable: bool,
+}
 
 impl Secrets {
     pub fn load(dir: &Path) -> Result<Self> {
+        Self::read(dir, None)
+    }
+
+    pub fn for_monitor(path: &Path) -> Result<Self> {
+        Self::read(path.parent().unwrap(), Some(path))
+    }
+
+    fn read(dir: &Path, recovery: Option<&Path>) -> Result<Self> {
         let file = dir.join(".env");
         let mut values = HashMap::new();
         let executable_env = env::current_exe()?.with_file_name(".env");
@@ -127,7 +251,12 @@ impl Secrets {
                     continue;
                 }
                 let (key, value) = line.split_once('=').context("Expected KEY=value in .env")?;
-                values.insert(key.trim().to_ascii_uppercase(), value.to_owned());
+                let key = key.trim().to_ascii_uppercase();
+                if matches!(key.as_str(), "NUT_PASSWORD_DPAPI" | "WNC_ADMIN_TOKEN_DPAPI") {
+                    values.insert(key.trim_end_matches("_DPAPI").to_owned(), unseal_env(value));
+                } else {
+                    values.insert(key, Ok(value.to_owned()));
+                }
             }
         }
         values.extend(env::vars_os().filter_map(|(k, v)| {
@@ -139,33 +268,74 @@ impl Secrets {
                 key.as_str(),
                 "WNC_HOST" | "WNC_PORT" | "WNC_ADMIN_TOKEN" | "NUT_USERNAME" | "NUT_PASSWORD"
             )
-            .then(|| (key, v.to_string_lossy().into_owned()))
+            .then(|| (key, Ok(v.to_string_lossy().into_owned())))
         }));
-        Ok(Self(values))
+
+        // Respect the usual precedence even if a lower-priority file came
+        // from a different PC. Never fall back to an overridden password.
+        let mut resolved = HashMap::new();
+        let mut shared_password_unreadable = false;
+        for (key, value) in values {
+            match value {
+                Ok(value) => {
+                    resolved.insert(key, value);
+                }
+                Err(error) => {
+                    let error = error.context(format!(
+                        "Cannot decrypt {key}_DPAPI. Remove or replace that entry in .env."
+                    ));
+                    let Some(path) = recovery else {
+                        return Err(error);
+                    };
+                    // A bad seed must never initialize a passwordless dashboard.
+                    if key == "WNC_ADMIN_TOKEN"
+                        && !path.with_added_extension("auth.sqlite3").try_exists()?
+                    {
+                        return Err(error);
+                    }
+                    // Even a disabled login pins its server. A later successful
+                    // decrypt must not redirect the password to a new host.
+                    shared_password_unreadable |= key == "NUT_PASSWORD";
+                    // parse() still requires a usable shared login if configured.
+                    crate::log::record(
+                        dir,
+                        format_args!("Cannot decrypt {key}_DPAPI. Check .env on this PC."),
+                    );
+                }
+            }
+        }
+        Ok(Self {
+            values: resolved,
+            shared_password_unreadable,
+        })
     }
 
     pub fn has_nut_login(&self) -> bool {
-        !self.get("NUT_USERNAME").is_empty() && !self.get("NUT_PASSWORD").is_empty()
+        self.shared_password_unreadable
+            || (!self.get("NUT_USERNAME").is_empty() && !self.get("NUT_PASSWORD").is_empty())
     }
 
     pub fn same_runtime_settings(&self, other: &Self) -> bool {
-        self.0
-            .keys()
-            .chain(other.0.keys())
-            .all(|key| key == "WNC_ADMIN_TOKEN" || self.0.get(key) == other.0.get(key))
+        self.shared_password_unreadable == other.shared_password_unreadable
+            && self.values.keys().chain(other.values.keys()).all(|key| {
+                key == "WNC_ADMIN_TOKEN" || self.values.get(key) == other.values.get(key)
+            })
     }
 
     pub fn get(&self, key: &str) -> &str {
-        self.0.get(key).map(String::as_str).unwrap_or_default()
+        self.values.get(key).map(String::as_str).unwrap_or_default()
     }
 
     #[cfg(test)]
     pub fn test() -> Self {
-        Self(HashMap::from([
-            ("WNC_ADMIN_TOKEN".into(), "A".repeat(32)),
-            ("NUT_USERNAME".into(), "monitor".into()),
-            ("NUT_PASSWORD".into(), "a\"b".into()),
-        ]))
+        Self {
+            shared_password_unreadable: false,
+            values: HashMap::from([
+                ("WNC_ADMIN_TOKEN".into(), "A".repeat(32)),
+                ("NUT_USERNAME".into(), "monitor".into()),
+                ("NUT_PASSWORD".into(), "a\"b".into()),
+            ]),
+        }
     }
 }
 
@@ -399,6 +569,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unreadable_environment_credentials_never_open_an_uninitialized_dashboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let file = dir.path().join(".env");
+        fs::write(
+            &file,
+            "WNC_ADMIN_TOKEN_DPAPI=broken\nNUT_PASSWORD_DPAPI=broken",
+        )
+        .unwrap();
+        if env::var_os("WNC_ADMIN_TOKEN").is_none_or(|v| v.is_empty()) {
+            assert!(Secrets::for_monitor(&path).is_err());
+        }
+        crate::auth::Auth::load(&path, "existing password", false);
+        let loaded = Secrets::for_monitor(&path).unwrap();
+        if env::var_os("NUT_PASSWORD").is_none() {
+            assert!(loaded.has_nut_login());
+            assert!(loaded.get("NUT_PASSWORD").is_empty());
+        }
+        assert!(
+            !crate::auth::Auth::load(&path, loaded.get("WNC_ADMIN_TOKEN"), false).passwordless()
+        );
+        assert!(parse(include_str!("../config.example.yaml"), &loaded).is_ok());
+        fs::write(&file, "NUT_PASSWORD_DPAPI=bad\nNUT_PASSWORD=override").unwrap();
+        assert!(Secrets::load(dir.path()).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn migrate_passwords_without_changing_environment_or_storing_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".env");
+        let raw = "\u{feff}# keep\r\n NUT_password =a=b λ \r\nWNC_PORT=8081\nWNC_ADMIN_TOKEN=initial secret";
+        fs::write(&file, raw).unwrap();
+        let before = Secrets::load(dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), raw);
+        protect_env(&file).unwrap();
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TEMPORARY;
+        let attrs = fs::metadata(&file).unwrap().file_attributes();
+        assert_eq!(attrs & FILE_ATTRIBUTE_TEMPORARY, 0);
+        let saved = fs::read_to_string(&file).unwrap();
+        assert!(saved.starts_with("\u{feff}# keep\r\nNUT_password_DPAPI="));
+        assert!(saved.contains("\r\nWNC_PORT=8081\nWNC_ADMIN_TOKEN_DPAPI="));
+        assert!(!saved.contains("initial secret") && !saved.contains("a=b λ"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(Secrets::load(dir.path()).unwrap() == before);
+        protect_env(&file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+        fs::write(&file, "NUT_PASSWORD_DPAPI=broken").unwrap();
+        assert!(Secrets::load(dir.path()).is_err());
+    }
+
+    #[test]
     fn installation_requires_the_active_settings_and_hashes_exact_file_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
@@ -513,7 +736,7 @@ shutdown: {contact_loss_seconds: 8}";
         ] {
             assert!(parse(&minimal.replace("{}", &format!("{{{bad}}}")), &secrets).is_err());
         }
-        secrets.0.remove("WNC_ADMIN_TOKEN");
+        secrets.values.remove("WNC_ADMIN_TOKEN");
         assert!(parse(example, &secrets).is_ok());
     }
 }
