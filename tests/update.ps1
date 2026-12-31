@@ -20,13 +20,14 @@ function Get-RestartStatus($root, $loginBody, $live, [switch]$WaitForArchive) {
     if (!$token) { throw 'Lost dashboard access after restart' }
     for ($i=0; $i -lt 60; $i++) {
         $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $token"}
-        if ($status.history.Count -and $status.history[0].update -and (!$live -or $status.state.power -eq 'online')) {
-            if (!$WaitForArchive -or $status.archive_available) { return $status }
+        $hasUpdate = $status.history.Count -and $status.history[0].update
+        if ($hasUpdate -and (!$live -or $status.state.power -eq 'online') -and
+            (!$WaitForArchive -or $status.archive_available)) {
+            return $status
         }
         Start-Sleep -Milliseconds 100
     }
-    if ($WaitForArchive -and !$status.archive_available) { throw 'Published monitor archive unavailable after restart' }
-    throw 'Missing history or live power after restart'
+    throw "Restart timed out (update in history=$hasUpdate, power=$($status.state.power), archive available=$($status.archive_available))"
 }
 
 foreach ($scenario in $scenarios) {
