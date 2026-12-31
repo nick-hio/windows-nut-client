@@ -1234,8 +1234,7 @@ button:disabled {
 .sub,
 .heading,
 .history > .row,
-.code > .row,
-.example {
+.code > .row {
   flex-wrap: wrap;
 }
 .fields .actions button {

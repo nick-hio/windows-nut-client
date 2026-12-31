@@ -3113,8 +3113,11 @@ test("Add UPS keeps fetching the selected device's details until the dialog is d
   ui.connectionForm.oninput({target:ui.ups});
   ui.backupPriority.value = "1";
   ui.backupPriority.onchange();
-  replies.push(status);
+  const updated = structuredClone(status);
+  updated.additional[0].state.battery_percent = 43;
+  replies.push(updated);
   await app.poll();
+  assert.equal(ui.deviceMetrics.children[0].lastElementChild.textContent, "43%");
   assert.match(ui.backupPriority.className, /upsRole backupRole/);
   assert.equal(ui.devicePicker.children.length, 2);
   assert.equal(ui.devicePicker.children[1]["aria-pressed"], true);
