@@ -138,6 +138,9 @@ try {
         $protected = [IO.File]::ReadAllText("$root/.env")
         if ($protected.Contains($admin) -or !$protected.StartsWith('WNC_ADMIN_TOKEN_DPAPI=')) { throw 'Unprotected setup password' }
     }
+    $probe = Invoke-RestMethod "$base/api/login?state"
+    if ($probe.passwordless -ne $false -or $probe.marker -notmatch '^[a-f0-9]{64}$') { throw 'Invalid dashboard login state' }
+    if (Invoke-RestMethod "$base/api/login") { throw 'Legacy login probe did not require a password' }
     Expect-Http status 401 @{Authorization="Bearer $admin"}
     $auth = Sign-In $admin
     Expect-Http password 409 $auth @{password='unauthorized-replacement'}

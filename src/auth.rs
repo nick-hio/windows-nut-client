@@ -226,17 +226,26 @@ pub struct Login {
 
 pub async fn passwordless(
     State(app): State<Shared>,
-) -> Result<impl axum::response::IntoResponse, StatusCode> {
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Result<Json<serde_json::Value>, StatusCode> {
     let server = app.lock().await;
     if server.auth.pending.is_some() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let update = if server.updates.restarting {
-        "installing".to_owned()
+    let passwordless = server.auth.passwordless();
+    // Preserve the boolean response expected by older dashboards. Include
+    // the marker in JSON on request so proxies cannot drop a custom header.
+    if query.as_deref() != Some("state") {
+        return Ok(Json(json!(passwordless)));
+    }
+    let marker = if server.updates.restarting {
+        "installing"
     } else {
-        server.updates.update_id.clone()
+        &server.updates.update_id
     };
-    Ok(([("x-wnc-update", update)], Json(server.auth.passwordless())))
+    Ok(Json(
+        json!({"passwordless": passwordless, "marker": marker}),
+    ))
 }
 
 fn failure(_: impl std::fmt::Display) -> ApiError {

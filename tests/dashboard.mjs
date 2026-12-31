@@ -53,7 +53,7 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
     hidePopover() { this.open = false; },
   });
   let poll, tick, now = 0;
-  const restart = { marker: "", reloads: 0, logins: 0 };
+  const restart = { marker: "", reloads: 0, logins: 0, logouts: 0 };
   const storage = new Map();
   const replies = [], writes = [], reads = [], document = {};
   const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
@@ -84,10 +84,18 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
     setInterval(fn) { tick = fn; },
     clearInterval() { tick = undefined; },
     async fetch(path, options) {
-      if (path === "/api/login") {
+      if (path === "/api/logout") {
+        assert.equal(options.headers.Authorization, "Bearer test");
+        restart.logouts++;
+        return {ok:true, json: () => ({})};
+      }
+      if (path === "/api/login" || path === "/api/login?state") {
         if (options.body) restart.logins++;
         if (restart.offline) throw Error("Offline");
-        return { ok: true, headers: {get: () => restart.marker}, json: () => options.body ? {token:"test"} : passwordless };
+        if (options.body) return {ok:true, json: () => ({token:"test"})};
+        assert.equal(path, "/api/login?state");
+        assert.equal(options.headers?.Authorization, undefined);
+        return {ok:true, json: () => restart.marker === null ? passwordless : {passwordless, marker:restart.marker}};
       }
       if (options.body) writes.push(JSON.parse(options.body));
       else reads.push(path);
@@ -200,6 +208,7 @@ test("a scheduled update while signed out refreshes old assets, including a sign
     if (signIn) await app.login({...dry, updates:{update_id:"new"}});
     else await app.poll();
     assert.equal(app.restart.reloads, 1);
+    assert.equal(app.restart.logouts, signIn ? 1 : 0);
     assert.equal(app.ui.dashboard.hidden, true);
   }
 });
@@ -220,7 +229,7 @@ test("a reachable passwordless dashboard automatically recovers from one dropped
   assert.equal(app.restart.reloads, 1);
 });
 
-test("missing update headers cannot cause repeated reloads on sign-in", async () => {
+test("legacy boolean login responses cannot cause repeated reloads on sign-in", async () => {
   for (const passwordless of [true, false]) {
     for (const returning of [true, false]) {
       const app = dashboard(passwordless);
@@ -250,6 +259,7 @@ test("passwordless sign-in detects an update between the login probe and first s
   await new Promise(resolve => setImmediate(resolve));
   app.replies.push(null, {...dry, updates:{update_id:"new"}});
   await app.poll();
+  assert.equal(app.restart.logouts, 1);
   assert.equal(app.restart.reloads, 1);
   assert.equal(app.ui.dashboard.hidden, true);
 });

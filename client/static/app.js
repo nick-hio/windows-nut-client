@@ -424,11 +424,13 @@ async function fetchStatus() {
 let installing = false, loginMarker, disconnectedVersion, reconnectUntil = 0;
 const reconnectWindow = 90000;
 async function probeLogin() {
-  const response = await fetch("/api/login", {redirect:"error", signal:AbortSignal.timeout(4000)});
+  const response = await fetch("/api/login?state", {redirect:"error", signal:AbortSignal.timeout(4000)});
   if (!response.ok) throw Error("Monitor unavailable");
-  const passwordless = await response.json();
-  if (typeof passwordless !== "boolean") throw Error("Invalid login response");
-  return {passwordless, marker:response.headers.get("x-wnc-update") ?? ""};
+  const state = await response.json();
+  // Older monitors ignore the query and return a boolean after rollback.
+  if (typeof state === "boolean") return {passwordless:state, marker:""};
+  if (typeof state?.passwordless !== "boolean" || typeof state.marker !== "string") throw Error("Invalid login response");
+  return state;
 }
 
 // The event suffix disappears on an ordinary restart of the same build.
@@ -509,7 +511,7 @@ async function connect(previous) {
   }
   setText("reconnectTitle", "Disconnected");
   setText("restartMessage", "");
-  // Proxies may omit the response header. Only compare to a known marker.
+  // Only compare to a known marker.
   const baseline = marker || previous?.update_id || "";
   if (probe?.passwordless) {
     // The monitor can exit between the probe, login and first status.
@@ -557,9 +559,18 @@ async function reloadAfterUpdate(marker) {
     setText("restartMessage", "Reconnect to keep editing. Reload after saving.");
     return;
   }
+  const onLoginScreen = !$("login").hidden;
+  // If sign-in raced the handoff, revoke the session we just created.
+  // Do this only after the user has agreed to discard any unsaved edits.
+  if (token) {
+    $("login").hidden = true;
+    waitingForMonitor();
+    await api("logout", {}).catch(() => {});
+    token = undefined;
+  }
   // A signed-out tab may see a later update long after its last disconnect.
   const now = performance.now();
-  const laterUpdate = !$("login").hidden && reconnectUntil <= now;
+  const laterUpdate = onLoginScreen && reconnectUntil <= now;
   const remaining = reconnectUntil && !laterUpdate ? reconnectUntil - now : reconnectWindow;
   try {
     sessionStorage.setItem("wnc.restarted", JSON.stringify({until:Date.now() + remaining, marker}));

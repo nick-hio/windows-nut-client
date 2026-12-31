@@ -24,8 +24,8 @@ function Get-RestartStatus($root, $loginBody, $live, [switch]$WaitForArchive, [s
         if ($hasUpdate -and (!$live -or $status.state.power -eq 'online') -and
             (!$WaitForArchive -or $status.archive_available)) {
             if ($CheckUpdateId) {
-                $probe = Invoke-WebRequest "$base/api/login" -UseBasicParsing
-                if ($status.updates.update_id -notmatch '^[a-f0-9]{64}:[a-f0-9]{64}$' -or [string]$probe.Headers['x-wnc-update'] -ne $status.updates.update_id) {
+                $probe = Invoke-RestMethod "$base/api/login?state" -UseBasicParsing
+                if ($status.updates.update_id -notmatch '^[a-f0-9]{64}:[a-f0-9]{64}$' -or $probe.marker -ne $status.updates.update_id) {
                     throw 'Missing or inconsistent dashboard restart marker'
                 }
             }
