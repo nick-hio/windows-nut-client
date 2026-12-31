@@ -1065,8 +1065,16 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         ensure_config(path)?;
     }
     let raw = config::read(path).context(Preflight("Cannot read the configuration file"))?;
-    let secrets =
-        Arc::new(Secrets::load(dir).context(Preflight("Cannot load environment settings"))?);
+    let secrets = Arc::new(
+        if strict() {
+            Secrets::load(dir)
+        } else {
+            Secrets::for_monitor(path)
+        }
+        .context(Preflight(
+            "Cannot load environment settings. Check .env and encrypted credentials on this PC.",
+        ))?,
+    );
     let mut config =
         config::parse(&raw, &secrets).context(Preflight("Invalid monitor configuration"))?;
     if let Err(error) = credentials::load(path, &mut config) {
@@ -1191,6 +1199,18 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     #[cfg(not(windows))]
     let blocked = false;
     updates.install_paused |= blocked;
+    #[cfg(windows)]
+    if let Some(event) = &args.ready_event
+        && (updating || event.starts_with(ready::RESTORE_EVENT))
+    {
+        // Each candidate and restore has a unique event. Keep its name private.
+        updates.update_id.push(':');
+        updates.update_id.push_str(&config::digest(event));
+    }
+    #[cfg(windows)]
+    if !updating && !updates.install_paused {
+        config::migrate_env(dir);
+    }
     if (updating || updates.install_paused)
         && let Some(archive) = &mut archive
     {

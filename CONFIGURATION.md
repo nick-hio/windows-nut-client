@@ -4,7 +4,7 @@ Keep the YAML file and `.env` together in a private, writable directory. The def
 
 ## Environment
 
-Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrounding spaces. Lines starting with `#` are comments. WNC reads the file beside the executable, then the file beside the YAML. The process environment takes priority. Restart after changes. A direct launch inherits user and system variables. The SYSTEM service has its own environment and cannot read your personal variables. Windows may require a reboot before the service sees new system variables. To apply them sooner, edit the protected service `.env` file and restart the service.
+Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrounding spaces. WNC leaves comments starting with `#` unchanged. Remove any passwords from comments and old backups. WNC reads the file beside the executable, then the file beside the YAML. The process environment takes priority. Restart after changes. A direct launch inherits user and system variables. The SYSTEM service has its own environment and cannot read your personal variables. Windows may require a reboot before the service sees new system variables. To apply them sooner, edit the protected service `.env` file and restart the service.
 
 | Variable | Behavior |
 | --- | --- |
@@ -12,6 +12,12 @@ Use UTF-8 and one literal `KEY=value` per line in `.env`. Omit quotes and surrou
 | `WNC_PORT` | TCP port, default `8080`. If explicitly configured and busy, WNC chooses an available port and logs it. An explicit `--port` overrides the variable and pins the port. Without the variable WNC retries the requested port. Use `0` for OS selection. |
 | `WNC_ADMIN_TOKEN` | Optional initial dashboard password. Use a strong, unique value. WNC ignores an empty inherited value. Only the first monitor startup reads it for login. A passwordless start also records initialization. Later changes require [password recovery](OPERATIONS.md#change-or-recover-a-password). |
 | `NUT_USERNAME`, `NUT_PASSWORD` | Optional shared login for devices on the main NUT server without a saved device login. |
+
+Use **Devices → Connection** for new UPS passwords and **Preferences → Access** for a dashboard password. Password fields stay masked. Saved passwords are never sent back to the form. To replace a UPS password, enter the new value and save.
+
+On Windows, WNC replaces nonempty legacy `NUT_PASSWORD` and `WNC_ADMIN_TOKEN` entries in both startup files with machine-encrypted `_DPAPI` entries. Windows manages the key. Keep each folder private and writable. An offline `--check` leaves the files intact. During an upgrade, conversion waits for acceptance or **Keep this version** so the previous monitor can still start if rollback is needed.
+
+If migration fails, WNC logs a warning and keeps monitoring. Remove remaining plaintext passwords from the source and backups. Restore file permissions and restart, or enter the login in **Devices**. Other PCs and older releases cannot read protected entries. On a new PC, start in dry run on loopback with a fresh dashboard password. Remove the old `_DPAPI` entries from the destination files. If the YAML requires a shared login, temporarily disable authentication and secondary registration for those devices. Set new passwords in **Devices** and verify readings before enabling live rules. For downgrades, supply credentials that the old release can read. Do not put credentials in YAML comments or hook arguments.
 
 **HTTP is unencrypted.** Keep the loopback default unless you have a trusted network or encrypted tunnel. Restrict inbound access with the firewall. Use a literal IP in the URL. The public power API shares the same listener.
 
@@ -106,7 +112,7 @@ Set these properties under `shutdown`. Use [config.example.yaml](config.example.
 | `action` | `shutdown` | Ordinary battery action. Choose `shutdown`, `hibernate` or `sleep`. |
 | `dry_run` | `true` | Report the shutdown decision without sending a shutdown command |
 | `reason` | `null` | Optional quoted `shutdown.exe /d` code from this machine’s `shutdown.exe /?` list. For example, `"6:12"` for a power environment failure if available. |
-| `force` | `false` | Force applications to close during shutdown. Unsaved work can be lost. |
+| `force` | `false` | Under **Apps at shutdown**, choose **Close normally** (false) or **Force close** (true). Forced closure can discard unsaved work. |
 | `contact_loss_seconds` | `null` | Shut down after losing UPS data during an outage. Set at least twice the main UPS poll interval, up to 604800 seconds, or leave disabled. |
 | `battery_below` | `null` | Trigger at or below this percentage, 0–100 |
 | `runtime_below_seconds` | `null` | Trigger at or below this remaining battery runtime |

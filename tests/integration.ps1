@@ -134,6 +134,17 @@ try {
     & $exe --record-shutdown --check
     if ($LASTEXITCODE) { throw 'Validation failed' }
     Start-Client -Busy
+    if ($IsWindows) {
+        $protected = [IO.File]::ReadAllText("$root/.env")
+        if ($protected.Contains($admin) -or !$protected.StartsWith('WNC_ADMIN_TOKEN_DPAPI=')) { throw 'Unprotected setup password' }
+    }
+    $probe = Invoke-RestMethod "$base/api/login?state"
+    if ($probe.passwordless -ne $false -or $probe.marker -notmatch '^[a-f0-9]{64}$') { throw 'Invalid dashboard login state' }
+    foreach ($query in 'state=', 'x=1&state', 'state&_=1') {
+        $normalized = Invoke-RestMethod "$base/api/login?$query"
+        if ($normalized.marker -ne $probe.marker) { throw 'Login state lost through proxy query normalization' }
+    }
+    if (Invoke-RestMethod "$base/api/login") { throw 'Legacy login probe did not require a password' }
     Expect-Http status 401 @{Authorization="Bearer $admin"}
     $auth = Sign-In $admin
     Expect-Http password 409 $auth @{password='unauthorized-replacement'}
@@ -406,6 +417,10 @@ try {
     $env:WNC_ADMIN_TOKEN = 'late-seed'
     @('NUT_USERNAME=monitor','NUT_PASSWORD=fixture') | Set-Content "$openDir/.env" -Encoding ascii
     Start-Client
+    if ($IsWindows) {
+        $protected = [IO.File]::ReadAllText("$openDir/.env")
+        if ($protected.Contains('fixture') -or !$protected.Contains('NUT_PASSWORD_DPAPI=')) { throw 'Unprotected shared password' }
+    }
     $open = Invoke-RestMethod "$base/api/login" -Method Put -ContentType application/json -Body '{}'
     $guest = @{Authorization="Bearer $($open.token)"}
     Expect-Http status 200 $guest

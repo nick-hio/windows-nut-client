@@ -49,6 +49,7 @@ function Start-WncProcess([string]$Arguments) {
 $eventName = 'Global\WNC-Ready-' + [guid]::NewGuid().ToString('N')
 $event = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::AutoReset, $eventName)
 $desktop = $null
+$dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 try {
     @('nut: {host: 127.0.0.1, port: 1, ups: migrated}', 'shutdown: {dry_run: true}') | Set-Content -LiteralPath $config -Encoding ascii
     $env:WNC_ADMIN_TOKEN = $seed
@@ -100,9 +101,26 @@ try {
     $desktop = Start-Process $binary -ArgumentList ('--no-window --config "{0}" --port {1}' -f $config,$port) -PassThru -NoNewWindow
     $arguments = $arguments.Replace("--install-service $oldId ", "--install-service $($desktop.Id) ")
     $arguments = $arguments.Replace("--port $port ", "--preferred-port $port ")
+    # Let desktop migration finish first so the installer must encrypt the fixture.
+    for ($i=0; $i -lt 20; $i++) {
+        try {
+            $null = Invoke-RestMethod "$base/api/login" -UseBasicParsing -TimeoutSec 2
+            break
+        } catch { if ($i -eq 19 -or $desktop.HasExited) { throw }; Start-Sleep -Milliseconds 250 }
+    }
+    $sourceEnv = Join-Path (Split-Path -Parent $binary) '.env'
+    if (Test-Path $sourceEnv) { throw 'Unexpected test environment file' }
+    $shared = [guid]::NewGuid().ToString('N')
+    "NUT_PASSWORD=$shared" | Set-Content -LiteralPath $sourceEnv -Encoding ascii
     $installer = Start-WncProcess $arguments
     # The controller approves by consuming the request before exiting.
     if (!$event.WaitOne(60000)) { throw 'Installer did not retry the handoff' }
+    # Check the installer output before the activated service can migrate it.
+    $imported = [IO.File]::ReadAllText("$dir/.env")
+    if ($imported.Contains($shared) -or $imported -notmatch 'NUT_PASSWORD_DPAPI=([^\r\n]+)') { throw 'Installer wrote a plaintext password or dropped the login' }
+    Add-Type -AssemblyName System.Security
+    $bytes = [Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($Matches[1]), $null, 'LocalMachine')
+    if ([Text.Encoding]::UTF8.GetString($bytes) -ne $shared) { throw 'Wrong imported password' }
     foreach ($file in $config,"$config.auth.sqlite3","$config.nut-credentials") {
         try {
             [IO.File]::OpenWrite($file).Dispose()
@@ -113,10 +131,10 @@ try {
     $desktop.WaitForExit()
     if (!$installer.WaitForExit(60000) -or $installer.ExitCode -ne 0) { throw 'Service handoff failed' }
 } finally {
+    if ($shared) { Remove-Item -LiteralPath $sourceEnv -ErrorAction SilentlyContinue }
     $event.Dispose()
     if ($desktop -and !$desktop.HasExited) { $desktop.Kill(); $desktop.WaitForExit() }
 }
-$dir = Join-Path $env:ProgramFiles 'WindowsNUTClient'
 try {
     $service = Get-CimInstance Win32_Service -Filter "Name='WindowsNUTMonitor'"
     if ($service.State -ne 'Running' -or $service.StartMode -ne 'Auto' -or $service.StartName -ne 'LocalSystem') { throw 'Unexpected service state' }

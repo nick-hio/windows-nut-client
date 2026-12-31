@@ -224,12 +224,28 @@ pub struct Login {
     code: Option<String>,
 }
 
-pub async fn passwordless(State(app): State<Shared>) -> Result<Json<bool>, StatusCode> {
+pub async fn passwordless(
+    State(app): State<Shared>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
     let server = app.lock().await;
     if server.auth.pending.is_some() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    Ok(Json(server.auth.passwordless()))
+    let passwordless = server.auth.passwordless();
+    // Preserve the boolean response expected by older dashboards. Include
+    // the marker in JSON on request so proxies cannot drop a custom header.
+    if !query.contains_key("state") {
+        return Ok(Json(json!(passwordless)));
+    }
+    let marker = if server.updates.restarting {
+        "installing"
+    } else {
+        &server.updates.update_id
+    };
+    Ok(Json(
+        json!({"passwordless": passwordless, "marker": marker}),
+    ))
 }
 
 fn failure(_: impl std::fmt::Display) -> ApiError {

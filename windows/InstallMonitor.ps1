@@ -38,11 +38,21 @@ if ($FromConfig) { $FromConfig = (Resolve-Path -LiteralPath $FromConfig).Provide
 $fixedPort = $PSBoundParameters.ContainsKey('Port')
 $lines = @()
 if ($FromConfig) {
+    Add-Type -AssemblyName System.Security
     $folders = @((Split-Path -Parent $Binary), (Split-Path -Parent $FromConfig)) | Select-Object -Unique
     $lines = @(foreach ($folder in $folders) {
         $file = Join-Path $folder '.env'
         if (Test-Path -LiteralPath $file) {
-            [IO.File]::ReadAllLines($file) | Where-Object { $_ -match '^\s*(WNC_HOST|WNC_PORT|NUT_USERNAME|NUT_PASSWORD)\s*=' }
+            foreach ($line in [IO.File]::ReadAllLines($file)) {
+                if ($line -match '^\s*NUT_PASSWORD\s*=(.+)$') {
+                    # A manual import can precede the first desktop migration.
+                    $bytes = [Text.Encoding]::UTF8.GetBytes($Matches[1])
+                    $sealed = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, 'LocalMachine')
+                    'NUT_PASSWORD_DPAPI=' + [Convert]::ToBase64String($sealed)
+                } elseif ($line -match '^\s*(WNC_HOST|WNC_PORT|NUT_USERNAME|NUT_PASSWORD_DPAPI)\s*=' -or $line -match '^\s*NUT_PASSWORD\s*=$') {
+                    $line
+                }
+            }
         }
     })
     # Desktop passes its original preference, even if it had to fall back.

@@ -38,6 +38,9 @@ pub struct State {
     can_resume: bool,
     pub busy: bool,
     pub restarting: bool,
+    installing: bool,
+    // The UI fingerprint survives a reboot. A handoff adds a unique event suffix.
+    pub update_id: String,
     message: String,
     #[serde(skip)]
     restart: watch::Sender<bool>,
@@ -53,11 +56,52 @@ pub fn protect_legacy_candidate(path: &Path) -> Result<()> {
     Ok(())
 }
 
+// The weekly schedule uses the monitor clock, even for a remote browser.
+fn monitor_zone() -> String {
+    let offset = Local::now().format("UTC%:z").to_string();
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Time::{
+            GetTimeZoneInformation, TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION,
+        };
+        let mut zone = TIME_ZONE_INFORMATION::default();
+        // SAFETY: Windows writes one time zone record into the supplied buffer.
+        let state = unsafe { GetTimeZoneInformation(&mut zone) };
+        if state != TIME_ZONE_ID_INVALID {
+            let name = if state == 2 {
+                zone.DaylightName
+            } else {
+                zone.StandardName
+            };
+            let name = String::from_utf16_lossy(&name);
+            let name = name.trim_end_matches('\0');
+            if !name.is_empty() {
+                return format!("{name} ({offset})");
+            }
+        }
+    }
+    offset
+}
+
+// Login probes are public. Identify the assets a tab needs to refresh
+// without publishing the running release number or a hash of that number.
+fn dashboard_id() -> String {
+    let hash = Sha256::new()
+        .chain_update(include_bytes!("../client/static/index.html").as_slice())
+        .chain_update(include_bytes!("../client/static/style.css").as_slice())
+        .chain_update(include_bytes!("../client/static/controls.js").as_slice())
+        .chain_update(include_bytes!("../client/static/history.js").as_slice())
+        .chain_update(include_bytes!("../client/static/app.js").as_slice())
+        .finalize();
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 impl State {
     // An open v0.2.222 tab signs in again without fetching the new scripts.
     // It only understands message and shows Install whenever latest is set.
     pub fn status(&self) -> serde_json::Value {
         let mut status = serde_json::json!(self);
+        status["time_zone"] = monitor_zone().into();
         if self.install_paused {
             status["latest"] = serde_json::Value::Null;
             let advice = if self.can_resume {
@@ -104,6 +148,8 @@ impl State {
             can_resume,
             busy: updating,
             restarting: false,
+            installing: false,
+            update_id: dashboard_id(),
             message: String::new(),
             restart,
         }
@@ -232,6 +278,8 @@ pub async fn resume(
         server.updates.can_resume = false;
         server.updates.rollback = None;
         server.updates.message = "Recovery complete".into();
+        #[cfg(windows)]
+        crate::config::migrate_env(server.path.parent().unwrap());
         crate::log::record(
             server.path.parent().unwrap(),
             "Operator confirmed update recovery",
@@ -472,6 +520,7 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                     archive.as_mut().unwrap().resume_retention(config);
                     server.updates.install_paused = false;
                     server.updates.can_resume = false;
+                    crate::config::migrate_env(server.path.parent().unwrap());
                 }
                 server.updates.busy = false;
                 return Ok(());
@@ -649,7 +698,9 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, deadline: Opti
     // binary until recovery has been verified.
     let install = install && !server.updates.install_paused;
     server.updates.busy = true;
-    server.updates.message = if install {
+    // A scheduled check may find nothing to install.
+    server.updates.installing = install && !automatic;
+    server.updates.message = if server.updates.installing {
         "Preparing update…"
     } else {
         "Checking for updates…"
@@ -664,6 +715,11 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, deadline: Opti
         if let Some(end) = deadline
             && matches!(&result, Ok(Ok((Some(_), Some(_)))))
         {
+            {
+                let mut server = app.lock().await;
+                server.updates.installing = true;
+                server.updates.message = "Preparing update…".into();
+            }
             // Keep the verified candidate while power or registration recovers.
             // Bound retries so a weekly maintenance window cannot drift indefinitely.
             let mut delay = 15;
@@ -749,6 +805,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, deadline: Opti
         });
         server.updates.message = message;
         server.updates.busy = server.updates.restarting;
+        server.updates.installing = server.updates.restarting;
     });
 }
 
@@ -881,7 +938,6 @@ fn stage(
 #[cfg(windows)]
 fn validate_candidate(staged: &Path, path: &Path, port: Option<u16>) -> Result<()> {
     let mut cmd = validation_command(staged, path, port);
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
     let mut child = cmd.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -903,13 +959,78 @@ fn validate_candidate(staged: &Path, path: &Path, port: Option<u16>) -> Result<(
 }
 
 #[cfg(any(windows, test))]
+fn update_command(exe: &Path) -> std::process::Command {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(exe);
+    // FreeConsole leaves invalid inherited standard handles on desktop launches.
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
+    cmd
+}
+
+#[cfg(any(windows, test))]
 fn validation_command(exe: &Path, path: &Path, port: Option<u16>) -> std::process::Command {
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = update_command(exe);
     cmd.arg("--check").arg("--config").arg(path);
     if let Some(port) = port {
         cmd.arg("--port").arg(port.to_string());
     }
     cmd
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn updater_can_launch_after_console_detach() {
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe().unwrap();
+    // Isolate the detach from the test runner and its other tests.
+    const DETACHED_OK: i32 = 42;
+    if std::env::var_os("WNC_TEST_DETACH").is_none() {
+        // The harness exits zero if a renamed filter matches no tests.
+        assert_eq!(
+            Command::new(exe)
+                .args([
+                    "--exact",
+                    "updates::updater_can_launch_after_console_detach"
+                ])
+                .env("WNC_TEST_DETACH", "1")
+                .status()
+                .unwrap()
+                .code(),
+            Some(DETACHED_OK)
+        );
+        return;
+    }
+    use windows_sys::Win32::System::Console::{
+        FreeConsole, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
+    // SAFETY: this dedicated process owns its console handles. Emulate stale
+    // handles even on CI runners where stdout and stderr were redirected.
+    unsafe {
+        FreeConsole();
+        for slot in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            assert_ne!(SetStdHandle(slot, 0x1234usize as _), 0);
+        }
+    }
+    assert!(
+        update_command(&exe)
+            .arg("--list")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut helper = update_command(&exe)
+        .stdin(Stdio::piped())
+        .arg("--list")
+        .spawn()
+        .unwrap();
+    assert!(helper.stdin.is_some());
+    assert!(helper.wait().unwrap().success());
+    // Do not let the test harness print to the invalid handles.
+    std::process::exit(DETACHED_OK);
 }
 
 #[test]
@@ -1101,16 +1222,12 @@ fn prepare_helper(
     version: &str,
     deadline: Option<Instant>,
 ) -> Result<Prepared> {
-    use std::{
-        os::windows::process::CommandExt,
-        process::{Command, Stdio},
-    };
+    use std::process::Stdio;
     let previous = std::env::current_exe()?.with_file_name("wnc.previous.exe");
     let ready = crate::ready::Ready::create()?;
-    let mut cmd = Command::new(&previous);
+    let mut cmd = update_command(&previous);
     let args = <crate::Args as clap::Parser>::parse();
-    cmd.creation_flags(0x08000000)
-        .stdin(Stdio::piped())
+    cmd.stdin(Stdio::piped())
         .env("WNC_HELPER_READY", &ready.name)
         .env("WNC_HELPER_PARENT", std::process::id().to_string())
         .arg("--finish-update")
@@ -1253,7 +1370,7 @@ fn await_commit(ready: &str) -> Result<String> {
 #[cfg(windows)]
 pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
     use crate::ready::Restart;
-    use std::{fs, process::Command, thread::sleep};
+    use std::{fs, thread::sleep};
     let previous = std::env::current_exe()?;
     ensure!(
         previous.file_name() == Some("wnc.previous.exe".as_ref())
@@ -1312,7 +1429,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         if args.service {
             return restart_service(&event, &exe, candidate);
         }
-        let mut child = match Command::new(&exe)
+        let mut child = match update_command(&exe)
             .env_remove("WNC_HELPER_READY")
             .env_remove("WNC_HELPER_PARENT")
             .arg("--ready-event")

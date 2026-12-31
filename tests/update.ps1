@@ -8,7 +8,7 @@ if ($LiveHandoff) {
     if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run the live handoff on a disposable CI runner' }
     $scenarios += 'live'
 }
-function Get-RestartStatus($root, $loginBody, $live, [switch]$WaitForArchive) {
+function Get-RestartStatus($root, $loginBody, $live, [switch]$WaitForArchive, [switch]$CheckUpdateId) {
     for ($i=0; $i -lt 60; $i++) {
         $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
         if ($log -match 'Dashboard listening on (http://127\.0\.0\.1:\d+)/') { break }
@@ -23,6 +23,12 @@ function Get-RestartStatus($root, $loginBody, $live, [switch]$WaitForArchive) {
         $hasUpdate = $status.history.Count -and $status.history[0].update
         if ($hasUpdate -and (!$live -or $status.state.power -eq 'online') -and
             (!$WaitForArchive -or $status.archive_available)) {
+            if ($CheckUpdateId) {
+                $probe = Invoke-RestMethod "$base/api/login?state" -UseBasicParsing
+                if ($status.updates.update_id -notmatch '^[a-f0-9]{64}:[a-f0-9]{64}$' -or $probe.marker -ne $status.updates.update_id) {
+                    throw 'Missing or inconsistent dashboard restart marker'
+                }
+            }
             return $status
         }
         Start-Sleep -Milliseconds 100
@@ -244,7 +250,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         if (Test-Path "$root/config.yaml.update") { throw 'Update gap was not persisted' }
         $expected = if ($scenario -in 'normal','live') { $Binary } else { $Previous }
         if ((Get-FileHash $exe).Hash -ne (Get-FileHash $expected).Hash) { throw 'Wrong binary after restart' }
-        $status = Get-RestartStatus $root $loginBody $live
+        $status = Get-RestartStatus $root $loginBody $live -CheckUpdateId:($expected -eq $Binary)
         if ($scenario -eq 'normal' -and $status.updates.install_paused) { throw 'Transient lock prevented acceptance' }
         if ($status.dry_run -eq $live -or $status.history[0].update -ne $gapStart) { throw "Wrong mode or missing gap ($scenario)" }
         if ($live -and ($status.history[0].power -ne 'unknown' -or $status.state.power -ne 'online' -or
