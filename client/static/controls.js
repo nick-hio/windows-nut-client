@@ -1,5 +1,5 @@
 // Keep option values and form state in the select. Use the same popup for
-// discovery, backup positions, saved sources and event filters.
+// discovery, saved sources and event filters.
 if (HTMLElement.prototype.showPopover) customElements.define("wnc-picker", class extends HTMLElement {
   connectedCallback() {
     const select = this.querySelector("select");
@@ -17,17 +17,9 @@ if (HTMLElement.prototype.showPopover) customElements.define("wnc-picker", class
     trigger.setAttribute("aria-controls", menu.id);
     trigger.setAttribute("aria-expanded", "false");
     this.append(trigger, menu);
-    function showChoice(element, option) {
-      element.textContent = option?.text ?? "";
-      if (select.id !== "backupPriority" || !option) return;
-      const badge = document.createElement("span");
-      badge.className = "upsRole " + (option.value ? "backupRole" : "monitorRole");
-      badge.textContent = option.text.split(" · ")[0];
-      element.replaceChildren(badge, option.text.slice(badge.textContent.length));
-    }
     function sync() {
       trigger.disabled = select.disabled;
-      showChoice(trigger, select.selectedOptions[0]);
+      trigger.textContent = select.selectedOptions[0]?.text ?? "";
       trigger.setAttribute("aria-label", label + ": " + trigger.textContent);
       if (menu.matches(":popover-open")) menu.hidePopover();
     }
@@ -52,7 +44,7 @@ if (HTMLElement.prototype.showPopover) customElements.define("wnc-picker", class
         item.className = "pointer";
         item.setAttribute("role", "option");
         item.setAttribute("aria-selected", option.selected);
-        showChoice(item, option);
+        item.textContent = option.text;
         item.onclick = () => {
           menu.hidePopover();
           trigger.focus({preventScroll:true});

@@ -96,7 +96,7 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
         if (options.body) return {ok:true, json: () => ({token:"test"})};
         assert.equal(path, "/api/login?state");
         assert.equal(options.headers?.Authorization, undefined);
-        return {ok:true, json: () => restart.marker === null ? passwordless : {passwordless, marker:restart.marker}};
+        return {ok:true, json: () => restart.marker === null ? passwordless : {passwordless, marker:restart.marker, updated_to:restart.updatedTo}};
       }
       if (options.body) writes.push(JSON.parse(options.body));
       else reads.push(path);
@@ -450,13 +450,21 @@ test("an update timeout offers retry and unsaved rules can survive a restart", a
 
 test("the restart notice is separate from login errors and clears after sign-in", async () => {
   const app = dashboard();
+  app.restart.updatedTo = "0.2.321";
   app.storage.set("wnc.restarted", JSON.stringify({until:90000, marker:""}));
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(app.ui.loginUpdate.textContent, /Sign in/);
+  assert.equal(app.ui.loginUpdate.textContent, "WNC has updated to 0.2.321.\nPlease sign in again.");
   assert.equal(app.ui.loginUpdate.hidden, false);
   assert.equal(app.storage.size, 0);
   await app.login();
   assert.equal(app.ui.loginUpdate.hidden, true);
+});
+
+test("a rollback does not announce a successful update", async () => {
+  const app = dashboard();
+  app.storage.set("wnc.restarted", JSON.stringify({until:90000, marker:""}));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.ui.loginUpdate.textContent, "WNC restarted. Please sign in again.");
 });
 
 test("app closure is an explicit choice and preserves the force setting", async () => {
@@ -1186,8 +1194,9 @@ test("countdown extension is bound to the displayed timer", async () => {
 test("diagnostics filter the log without changing the export snapshot", async () => {
   const app = dashboard();
   await app.login();
-  app.replies.push({ versions: ["upsd 2.8.2","1.3"], lines: ["UPS Online", "UPS Unknown: stale"], report: { generated_at: 1 } });
+  app.replies.push({ versions: ["Network UPS Tools upsd 2.8.2 - https://www.networkupstools.org/","1.3"], lines: ["UPS Online", "UPS Unknown: stale"], report: { generated_at: 1 } });
   await app.ui.diagnosticsNav.onclick();
+  assert.equal(app.ui.health.children[0].lastElementChild.textContent, "Network UPS Tools upsd 2.8.2");
   assert.equal(app.ui.exportReport.disabled, false);
   app.ui.logFilter.value = "STALE";
   app.ui.logFilter.oninput();
@@ -1387,6 +1396,9 @@ test("Add UPS keeps secondary registration and the PC connection separate", asyn
   ui.addUps.onclick();
   assert.equal(ui.connection.open, true);
   assert.equal(ui.connectionTitle.textContent, "Add UPS");
+  assert.equal(ui.devicePicker.children.length, 1);
+  assert.equal(ui.deviceName.textContent, "desktop");
+  assert.match(ui.backupPriority.className, /upsRole monitorRole/);
   assert.equal(ui.removeUps.hidden, true);
   assert.equal(ui.secondaryRow.hidden, true);
   ui.host.value = "remote";
@@ -1411,6 +1423,7 @@ test("Add UPS keeps secondary registration and the PC connection separate", asyn
   assert.equal(ui.connection.open, false);
   ui.deviceConnection.onclick();
   assert.equal(ui.connectionTitle.textContent, "Connection · rack");
+  assert.equal(ui.devicePicker.children.length, 2);
   replies.push(doc, {...dry, ...nut});
   await ui.removeUps.onclick();
   assert.deepEqual(writes[2].config, doc.config);
@@ -2686,7 +2699,7 @@ test("clearing a newly promoted main UPS cannot remove it when switching devices
   const app = dashboard(false, () => true);
   const {ui, replies} = app;
   await app.login();
-  replies.push(config);
+  replies.push({...config, config:{nut:main, additional:[{...main, ups:"aux"}]}});
   await ui.editPrimary.onclick();
   ui.addUps.onclick();
   ui.ups.value = "rack";
@@ -2700,6 +2713,8 @@ test("clearing a newly promoted main UPS cannot remove it when switching devices
   await app.poll();
   assert.equal(ui.dashboard.hidden, false);
   assert.equal(ui.devicePicker.children.length, 2);
+  assert.equal(ui.deviceName.textContent, main.ups);
+  assert.equal(ui.makeMain.hidden, true);
   assert.equal(ui.devicePicker.children[0]["aria-pressed"], true);
   assert.equal(ui.ups.value, "");
   assert.equal(ui.connectionsave.disabled, false);
@@ -3081,8 +3096,17 @@ test("Add UPS keeps fetching the selected device's details until the dialog is d
   await ui.deviceNav.onclick();
   await ui.devicePicker.children[1].onclick();
   ui.addUps.onclick();
+  ui.ups.value = "new";
+  ui.connectionForm.oninput({target:ui.ups});
+  ui.backupPriority.value = "1";
+  ui.backupPriority.onchange();
   replies.push(status);
   await app.poll();
+  assert.match(ui.backupPriority.className, /upsRole backupRole/);
+  assert.equal(ui.devicePicker.children.length, 2);
+  assert.equal(ui.devicePicker.children[1]["aria-pressed"], true);
+  assert.equal(ui.deviceName.textContent, "rack");
+  assert.equal(ui.connectionStats.textContent, "");
   assert.match(reads.at(-1), /source=rack%20%40%20office%3A3493/);
   ui.connectioncancel.onclick();
   assert.equal(ui.identity.children[1].lastElementChild.textContent, "Rack 2200");

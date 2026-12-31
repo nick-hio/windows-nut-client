@@ -41,6 +41,8 @@ pub struct State {
     installing: bool,
     // The UI fingerprint survives a reboot. A handoff adds a unique event suffix.
     pub update_id: String,
+    #[serde(skip)]
+    pub accepted_at: Option<Instant>,
     message: String,
     #[serde(skip)]
     restart: watch::Sender<bool>,
@@ -150,6 +152,7 @@ impl State {
             restarting: false,
             installing: false,
             update_id: dashboard_id(),
+            accepted_at: None,
             message: String::new(),
             restart,
         }
@@ -518,6 +521,7 @@ pub async fn confirm_startup(app: &Shared, name: &str, deadline: Instant) -> Res
                     } = &mut *server;
                     // The listener has not started serving edits yet.
                     archive.as_mut().unwrap().resume_retention(config);
+                    server.updates.accepted_at = Some(Instant::now());
                     server.updates.install_paused = false;
                     server.updates.can_resume = false;
                     crate::config::migrate_env(server.path.parent().unwrap());

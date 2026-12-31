@@ -510,12 +510,11 @@
                   <b>Time zone</b>
                   <span class="hint">Saved in this browser</span>
                 </span>
-                <select class="pointer drop" id="prefZone"></select>
+                <span class="zonePreview">
+                  <select class="pointer drop" id="prefZone" aria-label="Time zone" aria-describedby="timePreview"></select>
+                  <time id="timePreview" aria-label="Time preview"></time>
+                </span>
               </label>
-              <div class="example">
-                Time preview
-                <time id="timePreview"></time>
-              </div>
             </div>
             <footer class="actions">
               <button class="pointer" type="button" id="prefscancel">Cancel</button>
@@ -608,7 +607,7 @@
           <div class="formrow" id="powerRole">
             <label for="backupPriority">Power source</label>
             <button class="pointer info" type="button" aria-label="Only choose UPS devices that power this machine. Only a current online reading blocks shutdown. A missed reading can allow shutdown. Priority 1 is preferred. Monitor-only devices never block a shutdown.">i</button>
-            <wnc-picker><select class="pointer" id="backupPriority"></select></wnc-picker>
+            <select class="pointer" id="backupPriority"></select>
             <button class="pointer" type="button" id="makeMain">Assign as Main UPS</button>
           </div>
           <div class="connectionGrid">
@@ -833,13 +832,14 @@
             </div>
             <div class="safety">
               <div class="criterion loss">
-                <label class="fieldname" for="contact_loss_seconds">
+                <div class="fieldname">
                   <svg aria-hidden="true"><use href="/icons.svg#unplug" /></svg>
                   <span>
-                    Shut down on UPS contact loss
-                    <span class="hint">If the UPS stops responding during an outage, shut down after this timeout and two failed checks. Skip the action delay.</span>
+                    <label for="contact_loss_seconds">Shut down on UPS contact loss</label>
+                    <button class="pointer info" type="button" aria-label="If the UPS stops responding during an outage, WNC shuts down after this timeout and at least two consecutive failed checks.">i</button>
+                    <span class="hint">Skips the action delay.</span>
                   </span>
-                </label>
+                </div>
                 <div class="numfield">
                   <input
                     id="contact_loss_seconds"

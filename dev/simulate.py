@@ -111,7 +111,7 @@ class NutHandler(socketserver.StreamRequestHandler):
                 rows = [f'UPS {name} "{model}"' for name, (model, *_) in DEVICES.items()]
                 reply = "\n".join(["BEGIN LIST UPS", *rows, "END LIST UPS"])
             elif command == "VER":
-                reply = "Network UPS Tools upsd 2.8.2"
+                reply = "Network UPS Tools upsd 2.8.2 - https://www.networkupstools.org/"
             elif command in ("NETVER", "PROTVER"):
                 reply = "1.3"
             elif command == "LOGOUT":
@@ -359,12 +359,10 @@ def screenshots(url, output, sync_playwright, show_backup):
         page.locator("#connectionClose").click()
         page.locator("#addUps").click()
         capture("add-ups", page.locator("#connection"))
-        # Escape inside a popover must leave the modal and its draft intact.
+        # Escape inside a picker must leave the modal and its draft intact.
         page.locator("#poll_seconds").fill("7")
-        page.locator("#backupPriorityButton").click()
-        page.locator("#backupPriorityOptions").wait_for()
+        page.locator("#backupPriority").click()
         page.keyboard.press("Escape")
-        page.locator("#backupPriorityOptions").wait_for(state="hidden")
         if not page.locator("#connection").is_visible() or page.locator("#poll_seconds").input_value() != "7":
             raise RuntimeError("Closing the power source menu discarded the Add UPS draft")
         page.locator("#connectioncancel").click()

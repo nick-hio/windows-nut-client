@@ -512,9 +512,6 @@ main {
   pointer-events: none;
   mask-image: linear-gradient(transparent, black 24%);
 }
-.formrow:has(.drop) {
-  min-height: 117px;
-}
 .stamp,
 .dates {
   font-size: 15px;
@@ -652,11 +649,13 @@ nav button svg {
 }
 .prefs h2 {
   font-size: 19px;
-  margin: 30px 0 14px;
+  margin: 22px 0 10px;
 }
 .prefs .formrow {
-  min-height: 104px;
+  min-height: 68px;
+  padding-block: 12px;
 }
+.prefs .hint { margin-top: 3px; }
 .prefs .square {
   background: #e6eeff;
   color: #1c56bf;
@@ -790,20 +789,14 @@ time {
   top: 0;
   border-top: 1px solid var(--border);
 }
-.prefs .example {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 20px 0;
-  border-top: 1px solid var(--border);
-  font-size: 16px;
-  color: var(--muted);
+.zonePreview {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  margin-left: auto;
+  max-width: 100%;
 }
-.prefs .example time {
-  color: var(--ink);
-  font-size: 16px;
-  font-weight: 560;
-}
+.zonePreview select { width: 100%; }
 .prefs h2:first-child {
   margin-top: 23px;
 }
@@ -878,14 +871,13 @@ dialog::backdrop {
 }
 #ruleDevices label + label { border-top: 1px solid var(--border); }
 #ruleDevices .source { font-size: 14px; }
-#ruleDevices select {
-  grid-area: 1/2/3;
+#ruleDevices select { grid-area: 1/2/3; justify-self: end; }
+select.upsRole {
   align-items: center;
   justify-content: center;
   text-align: center;
   text-align-last: center;
   width: auto;
-  justify-self: end;
   min-height: 32px;
   font-size: 14px;
 }
@@ -894,7 +886,7 @@ dialog::backdrop {
   cursor: default;
 }
 #ruleDevices select:disabled::picker-icon { display: none; }
-#ruleDevices select:enabled:hover { border-color: var(--accent); }
+select.upsRole:enabled:hover { border-color: var(--accent); }
 @media (max-width: 970px) {
   #editor { width: 665px; }
   .rulesLayout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
@@ -1024,6 +1016,7 @@ dialog h3 {
   height: auto;
   padding-block: 10px;
 }
+.loss .info { display: inline-flex; margin-left: 4px; }
 #forceRow { flex-wrap: wrap; }
 #forceRow > span:nth-child(2) { flex: 1 1 180px; }
 #force { margin-left: auto; }
@@ -1066,7 +1059,7 @@ input[type=password]::-ms-reveal { display: none; }
   pointer-events: none;
 }
 #restartMessage:not(:empty) { margin-top: 10px; }
-#loginUpdate { margin: 14px 0 6px; text-align: center; }
+#loginUpdate { text-align: center; white-space: pre-line; }
 #reconnect,
 #login {
   width: min(410px, 94vw);
@@ -1091,6 +1084,7 @@ input[type=password]::-ms-reveal { display: none; }
   width: 100%;
   margin-top: 8px;
 }
+#loginUpdate,
 [role="alert"]:not(:empty),
 #warning,
 #notice:not(:empty),
@@ -1535,14 +1529,9 @@ button:disabled {
   .fields input:not(.switch) {
     flex: none;
   }
-  .prefs .formrow:has(.drop) {
-    flex-wrap: wrap;
-  }
-  .prefs .drop {
+  .prefs .settings { padding-block: 0; }
+  .zonePreview {
     width: 100%;
-  }
-  .prefs .example {
-    gap: 6px;
   }
   dialog {
     padding: 15px 12px;
@@ -1643,7 +1632,7 @@ button:disabled {
   font-family: "JetBrains Mono", monospace;
   font-size: 14px;
 }
-#result.success { background: #dcf8eb; color: #05604b; }
+#loginUpdate.success, #result.success { background: #dcf8eb; color: #05604b; }
 #result.failure { background: #ffebeb; color: #a12435; }
 #available { margin-bottom: 12px; color: var(--accent); }
 #recoveryGuide { color: var(--accent); }
@@ -1658,8 +1647,8 @@ button:disabled {
 #history_days { width: 118px; }
 .version > span:first-child { flex: 1 1 180px; overflow-wrap: anywhere; }
 .version .hint:empty { display: none; }
-.schedule { border-top: 1px solid var(--border); padding-block: 18px; }
-#monitorClock { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.schedule { padding-block: 0 16px; }
+#monitorClock { margin: 0; overflow-wrap: anywhere; }
 .reason { flex-wrap: wrap; padding-block: 8px; }
 .reason select { field-sizing: content; }
 #archiveEvents { max-height: 460px; overflow: auto; }
@@ -2120,7 +2109,7 @@ summary:hover { color: var(--accent); }
 #nutLogin p { margin: 0 0 14px; }
 
 #powerRole { flex-wrap: wrap; padding-block: 12px; border-bottom: 1px solid var(--border); }
-#powerRole wnc-picker { margin-left: auto; }
+#backupPriority { margin-left: auto; }
 #connectionFields #poll_seconds { width: 80px; }
 #activeBackup {
   display: flex;
@@ -2201,7 +2190,7 @@ wnc-picker:has(#eventDevice) { max-width: min(100%, 250px); }
 #warningAccept:hover { background: #8c253c; }
 @supports (appearance: base-select) {
   select:not(wnc-picker select), ::picker(select) { appearance: base-select; }
-  #ruleDevices select:enabled { gap: 6px; padding-inline: 10px; }
+  select.upsRole:enabled { gap: 6px; padding-inline: 10px; }
   select, option { white-space: normal; overflow-wrap: anywhere; }
   select::picker-icon { flex: none; }
   ::picker(select) { max-width: calc(100vw - 16px); }
