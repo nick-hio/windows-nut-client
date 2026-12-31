@@ -512,7 +512,7 @@
                 </span>
                 <span class="zonePreview">
                   <select class="pointer drop" id="prefZone" aria-label="Time zone" aria-describedby="timePreview"></select>
-                  <time id="timePreview" aria-label="Time preview"></time>
+                  <time id="timePreview"></time>
                 </span>
               </label>
             </div>
@@ -837,7 +837,7 @@
                   <span>
                     <label for="contact_loss_seconds">Shut down on UPS contact loss</label>
                     <button class="pointer info" type="button" aria-label="If the UPS stops responding during an outage, WNC shuts down after this timeout and at least two consecutive failed checks.">i</button>
-                    <span class="hint">Skips the action delay.</span>
+                    <span class="hint" id="contactLossHint">Skips the action delay.</span>
                   </span>
                 </div>
                 <div class="numfield">
@@ -847,7 +847,7 @@
                     inputmode="numeric"
                     required
                     min="0"
-                    aria-describedby="contact_loss_secondsUnit"
+                    aria-describedby="contact_loss_secondsUnit contactLossHint"
                   />
                   <span id="contact_loss_secondsUnit"></span>
                 </div>
