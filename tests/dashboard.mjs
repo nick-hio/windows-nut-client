@@ -87,6 +87,7 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
       if (path === "/api/logout") {
         assert.equal(options.headers.Authorization, "Bearer test");
         restart.logouts++;
+        now += restart.logoutDelay ?? 0;
         return {ok:true, json: () => ({})};
       }
       if (path === "/api/login" || path === "/api/login?state") {
@@ -259,9 +260,36 @@ test("passwordless sign-in detects an update between the login probe and first s
   await new Promise(resolve => setImmediate(resolve));
   app.replies.push(null, {...dry, updates:{update_id:"new"}});
   await app.poll();
-  assert.equal(app.restart.logouts, 1);
+  assert.equal(app.restart.logouts, 2);
   assert.equal(app.restart.reloads, 1);
   assert.equal(app.ui.dashboard.hidden, true);
+});
+
+test("failed first statuses release sessions instead of consuming all 16 slots", async () => {
+  const app = dashboard(true);
+  app.replies.push({...dry, updates:{supported:true}});
+  await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 18; i++) {
+    app.advance(1500);
+    await app.poll();
+  }
+  assert.equal(app.restart.logins, 19);
+  assert.equal(app.restart.logouts, app.restart.logins);
+  app.replies.push(dry);
+  await app.poll();
+  assert.equal(app.ui.dashboard.hidden, false);
+  assert.equal(app.restart.logins - app.restart.logouts, 1);
+});
+
+test("a delayed logout cannot renew a handoff deadline during sign-in", async () => {
+  const app = dashboard();
+  await app.login({...dry, updates:{installing:true, update_id:"old"}});
+  app.restart.marker = "old";
+  await app.poll();
+  app.advance(89000);
+  app.restart.logoutDelay = 2000;
+  await app.login({...dry, updates:{update_id:"replacement"}});
+  assert.equal(JSON.parse(app.storage.get("wnc.restarted")).until, 90000);
 });
 
 test("a failed passwordless sign-in resumes probing within the original restart deadline", async () => {

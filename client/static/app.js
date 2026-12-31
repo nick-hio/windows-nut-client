@@ -545,6 +545,15 @@ async function connect(previous) {
   }
 }
 
+// Clear the local token immediately. A stopped monitor has already lost
+// its sessions, but a failed status request can leave a live one behind.
+function releaseSession() {
+  if (!token) return;
+  const logout = api("logout", {}).catch(() => {});
+  token = undefined;
+  return logout;
+}
+
 async function reloadAfterUpdate(marker) {
   loginMarker = marker;
   // Preserve unsaved drafts on automatic installs until the user approves.
@@ -559,21 +568,20 @@ async function reloadAfterUpdate(marker) {
     setText("restartMessage", "Reconnect to keep editing. Reload after saving.");
     return;
   }
-  const onLoginScreen = !$("login").hidden;
+  // Capture the deadline before logout, which can finish after it expires.
+  const now = performance.now();
+  const laterUpdate = !$("login").hidden && reconnectUntil <= now;
+  const remaining = reconnectUntil && !laterUpdate ? reconnectUntil - now : reconnectWindow;
+  const until = Date.now() + remaining;
   // If sign-in raced the handoff, revoke the session we just created.
   // Do this only after the user has agreed to discard any unsaved edits.
   if (token) {
     $("login").hidden = true;
     waitingForMonitor();
-    await api("logout", {}).catch(() => {});
-    token = undefined;
+    await releaseSession();
   }
-  // A signed-out tab may see a later update long after its last disconnect.
-  const now = performance.now();
-  const laterUpdate = onLoginScreen && reconnectUntil <= now;
-  const remaining = reconnectUntil && !laterUpdate ? reconnectUntil - now : reconnectWindow;
   try {
-    sessionStorage.setItem("wnc.restarted", JSON.stringify({until:Date.now() + remaining, marker}));
+    sessionStorage.setItem("wnc.restarted", JSON.stringify({until, marker}));
   } catch { /* Storage disabled. */ }
   location.reload();
   return true;
@@ -609,7 +617,8 @@ async function refresh() {
       updateDirty("connection");
     }
     const previous = lastStatus?.updates;
-    token = undefined;
+    // Probe immediately even if the old monitor cannot answer logout.
+    void releaseSession();
     lastStatus = undefined;
     $("updateToast").hidden = true;
     if (modal) $(modal).close();
@@ -675,8 +684,10 @@ async function signIn(passwordless) {
     if (modal) $(modal).showModal();
   } catch (error) {
     if (current === session) {
+      // Login may have succeeded before the first status request failed.
+      await releaseSession();
+      if (current !== session) return;
       if (passwordless) {
-        token = undefined;
         $("reconnect").hidden = false;
         return false;
       }

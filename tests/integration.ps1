@@ -140,6 +140,10 @@ try {
     }
     $probe = Invoke-RestMethod "$base/api/login?state"
     if ($probe.passwordless -ne $false -or $probe.marker -notmatch '^[a-f0-9]{64}$') { throw 'Invalid dashboard login state' }
+    foreach ($query in 'state=', 'x=1&state', 'state&_=1') {
+        $normalized = Invoke-RestMethod "$base/api/login?$query"
+        if ($normalized.marker -ne $probe.marker) { throw 'Login state lost through proxy query normalization' }
+    }
     if (Invoke-RestMethod "$base/api/login") { throw 'Legacy login probe did not require a password' }
     Expect-Http status 401 @{Authorization="Bearer $admin"}
     $auth = Sign-In $admin

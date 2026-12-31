@@ -226,7 +226,7 @@ pub struct Login {
 
 pub async fn passwordless(
     State(app): State<Shared>,
-    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let server = app.lock().await;
     if server.auth.pending.is_some() {
@@ -235,7 +235,7 @@ pub async fn passwordless(
     let passwordless = server.auth.passwordless();
     // Preserve the boolean response expected by older dashboards. Include
     // the marker in JSON on request so proxies cannot drop a custom header.
-    if query.as_deref() != Some("state") {
+    if !query.contains_key("state") {
         return Ok(Json(json!(passwordless)));
     }
     let marker = if server.updates.restarting {
