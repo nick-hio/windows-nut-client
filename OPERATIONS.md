@@ -190,6 +190,8 @@ Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Rest
 
 WNC selects the highest published stable `0.y.z` version on GitHub. Each release includes a complete executable, so one install skips all intermediate versions. Manual and scheduled installs both check again before downloading. If the newest release cannot be verified, WNC keeps the current version.
 
+Changing GitHub’s **Latest** label does not withdraw a release. To stop new installs, mark the affected release as a prerelease. Publish the fix with a higher version so clients that already installed it can upgrade.
+
 Windows x64 builds check GitHub at startup and every six hours. In **Preferences**, select **Check for updates** or **Install now**. Automatic installation defaults to off. Enable it and save a weekday and time in the monitor PC’s local time zone. The monitor supplies the time zone and current UTC offset shown with the schedule. Changing the dashboard time zone only changes the displayed timestamps. The monitor must be running during that minute.
 
 If an older desktop build reports “The handle is invalid” during installation, update manually once. On mains power, exit the desktop monitor, replace `wnc.exe` with the verified release, then reopen it and check UPS readings. The running version launches the installer, so it can fail before the new code runs.

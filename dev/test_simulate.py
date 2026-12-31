@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 from unittest.mock import DEFAULT, patch
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 from simulate import DEVICES, api, runtime_directory, simulation
 
@@ -527,6 +527,8 @@ class SimulationTest(unittest.TestCase):
             self.assertEqual((status["host"], status["port"]), ("192.0.2.10", 3493))
             self.assertEqual((rack["host"], rack["port"]), ("2001:db8::20", 4493))
             self.assertEqual(status["additional"][1]["host"], "127.0.0.1")
+            query = urlencode({"source": "rack @ 2001:db8::20:4493"})
+            self.assertGreaterEqual(len(api(port, "history?" + query, token)["history"]), 120)
             doc = api(port, "config", token)
             self.assertIn("2001:db8::20", doc["yaml"])
             api(port, "test-connection", token, dict(revision=doc["revision"], config=doc["config"]))

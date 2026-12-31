@@ -7,7 +7,8 @@ permissions:
   contents: read
 jobs:
   windows:
-    timeout-minutes: 30
+    # Release builds on main compile every dependency from scratch.
+    timeout-minutes: ${{ github.ref == 'refs/heads/main' && 60 || 30 }}
     env:
       WNC_VERSION: 0.2.${{ github.run_number }}
     runs-on: windows-latest
