@@ -243,9 +243,16 @@ pub async fn passwordless(
     } else {
         &server.updates.update_id
     };
-    Ok(Json(
-        json!({"passwordless": passwordless, "marker": marker}),
-    ))
+    let mut state = json!({"passwordless": passwordless, "marker": marker});
+    // Limit the public version notice to the dashboard's reconnect window.
+    if server
+        .updates
+        .accepted_at
+        .is_some_and(|at| at.elapsed() < Duration::from_secs(90))
+    {
+        state["updated_to"] = crate::updates::CURRENT.into();
+    }
+    Ok(Json(state))
 }
 
 fn failure(_: impl std::fmt::Display) -> ApiError {

@@ -28,6 +28,8 @@ function Get-RestartStatus($root, $loginBody, $live, [switch]$WaitForArchive, [s
                 if ($status.updates.update_id -notmatch '^[a-f0-9]{64}:[a-f0-9]{64}$' -or $probe.marker -ne $status.updates.update_id) {
                     throw 'Missing or inconsistent dashboard restart marker'
                 }
+                $updatedTo = if ($scenario -in 'normal','live') { $status.updates.current }
+                if ($probe.updated_to -ne $updatedTo) { throw "Incorrect sign-in notice after $scenario" }
             }
             return $status
         }

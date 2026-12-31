@@ -531,7 +531,10 @@ async function connect(previous) {
     $("login").hidden = false;
     if (restarted) {
       $("loginUpdate").hidden = false;
-      setText("loginUpdate", "The monitor is back. Sign in to check the update.");
+      $("loginUpdate").classList.toggle("success", !!probe.updated_to);
+      setText("loginUpdate", probe.updated_to
+        ? "WNC has updated to " + probe.updated_to + "."
+        : "WNC restarted. Please sign in again.");
     } else if (previous) {
       setText("error", installing ? "Sign in to check update progress."
         : "Disconnected. Check the monitor and sign in again.");
@@ -903,7 +906,6 @@ function fillSources(config) {
     for (const {nut, choice} of rows) {
       choice.disabled = nut === ruleDevices[0];
       priorityOptions(choice, ruleDevices, nut, true);
-      choice.className = "pointer " + roleClass(nut, !choice.disabled);
     }
   }
   sync();
@@ -1200,6 +1202,7 @@ function editTarget(index) {
 // Offer occupied positions for reordering, plus the next available slot.
 // Keep sparse priorities from hand-edited YAML selectable.
 function priorityOptions(priority, devices, selected, includeMain = false) {
+  priority.className = "pointer " + roleClass(selected, selected !== devices[0]);
   const current = selected.backup_priority;
   const ranks = new Set(devices.map(n => n.backup_priority).filter(Boolean));
   let next = 1;
@@ -1339,6 +1342,7 @@ $("backupPriority").onchange = () => {
   if (!targetIndex || saving) return;
   restorePriorities();
   setPriority(connections, connections[targetIndex], Number($("backupPriority").value) || undefined);
+  priorityOptions($("backupPriority"), connections, connections[targetIndex]);
   showDevice(lastStatus);
   updateDirty("connection");
 };
@@ -1346,7 +1350,7 @@ $("backupPriority").onchange = () => {
 let previousSelection;
 function openConnection(adding = false) {
   editorRequest++;
-  previousSelection = savedSelection();
+  previousSelection = targetIndex;
   modal = "connection";
   $("connectionTitle").textContent = adding ? "Add UPS" : "Connection · " + connections[targetIndex].ups;
   $("connectionsave").textContent = adding ? "Add UPS" : "Save changes";
@@ -1692,7 +1696,7 @@ $("deviceSearch").oninput = () => {
   $("noDevice").hidden = !!matches;
 };
 
-function showDirectory(drafts, readings) {
+function showDirectory(drafts, readings, selectedIndex) {
   const picker = $("devicePicker");
   $("deviceSearch").hidden = drafts.length < 2;
   if ($("deviceSearch").hidden) $("deviceSearch").value = "";
@@ -1729,7 +1733,7 @@ function showDirectory(drafts, readings) {
   }
   drafts.forEach((nut, i) => {
     const button = picker.children[i];
-    button.setAttribute("aria-pressed", i === targetIndex);
+    button.setAttribute("aria-pressed", i === selectedIndex);
     button.title = (nut.ups || "New UPS") + " · " + endpoint(nut);
     button.setAttribute("aria-label", roleName(nut, i) + " " + button.title);
     const [title, address, status, charge] = button.children;
@@ -1771,21 +1775,26 @@ async function refreshDevices(request) {
 }
 
 function showDevice(primary) {
-  const drafts = connections.with(targetIndex, readTarget());
+  // Keep the saved devices live behind Add UPS, even if the new UPS
+  // takes over a backup position or becomes the main UPS in the draft.
+  const adding = !connections[targetIndex].original.ups;
+  const index = adding ? previousSelection : targetIndex;
+  const drafts = adding ? [edit.config.nut, ...(edit.config.additional ?? [])]
+    : connections.with(targetIndex, readTarget());
   const live = [primary, ...(primary.additional ?? [])];
   // Never pair a draft with a reading from another endpoint or login.
   const readings = drafts.map((nut, i) => {
-    const original = nut.original;
+    const original = nut.original ?? nut;
     if (!original.ups || (i === 0) !== (original === edit.config.nut) ||
         JSON.stringify(deviceValues(nut)) !== JSON.stringify(deviceValues(original))) return null;
     return live.find((device, j) => (i === 0) === (j === 0) && sourceName(device) === sourceName(nut) &&
       (device.backup_priority ?? null) === (nut.backup_priority ?? null));
   });
-  showDirectory(drafts, readings);
-  const nut = drafts[targetIndex];
-  const selected = targetIndex !== 0;
+  showDirectory(drafts, readings, index);
+  const nut = drafts[index];
+  const selected = index !== 0;
   const source = sourceName(nut);
-  const data = readings[targetIndex];
+  const data = readings[index];
   // Keep polling the device behind the dialog, even while adding a new
   // UPS or promoting an unsaved draft. Cancel can then restore its details.
   if (modal !== "connection") selectedDevice = selected ? savedSelection() : "";
@@ -1793,7 +1802,7 @@ function showDevice(primary) {
   setText("deviceName", nut.ups || "New UPS");
   roleBadge($("deviceRole"), nut, selected);
   setText("deviceSource", endpoint(nut));
-  setText("connectionStats", data?.state.sampled_at && !data.nut_error ? summary(data.state) : "");
+  setText("connectionStats", !adding && data?.state.sampled_at && !data.nut_error ? summary(data.state) : "");
   const [battery, duration, percent] = metrics(data?.state ?? {});
   facts("deviceMetrics", [["Battery charge", battery], ["Runtime", duration], ["UPS load", percent]]);
   for (const id of ["devicePower", "infoPanel", "electricalPanel", "variablePanel"]) $(id).hidden = !data;
@@ -1801,7 +1810,7 @@ function showDevice(primary) {
     clearDeviceReading();
     renderVariables({});
     for (const id of ["identity", "electrical"]) $(id).replaceChildren();
-    $("deviceState").textContent = readings[targetIndex] === null ? "Unsaved connection" : "No current UPS data";
+    $("deviceState").textContent = data === null ? "Unsaved connection" : "No current UPS data";
     return;
   }
   if (source !== variableSource || !data.state.sampled_at) {
@@ -1914,8 +1923,10 @@ function showHealth(data) {
     diagnosticSource = source;
   }
   const [server, protocol] = diagnostics?.versions ?? [];
+  // Some upsd versions append the project URL to the VER reply.
   facts("health", [
-    ["NUT server", server], ["Protocol", protocol], ["Secondary", registrationStatus(data)],
+    ["NUT server", server?.replace(/\s*(?:-\s*)?https?:\/\/\S+$/i, "")],
+    ["Protocol", protocol], ["Secondary", registrationStatus(data)],
     ["UPS", data.additional?.length ? sourceName(data) : data.ups + " @ " + data.host, false, data],
     ["Variables", String(data.variable_count ?? 0)],
     ["Last reading", data.state.sampled_at && formatDate(data.state.sampled_at)],
