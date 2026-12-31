@@ -73,7 +73,7 @@
               <button type="button" class="pointer upsLink" id="pcSource">
                 <span id="pcName"></span><span class="upsRole mainRole">Main UPS</span><span class="source" id="pcEndpoint"></span>
               </button>
-              <button type="button" class="pointer" id="activeBackup" hidden></button>
+              <button type="button" class="pointer" id="activeBackup" hidden><span id="backupRole"></span><span id="backupStatus"></span></button>
               <div class="row">
                 <span class="idle" id="action"></span>
                 <span class="mode">
@@ -83,7 +83,7 @@
               </div>
             </div>
           </div>
-          <h2 id="rulesTitle">Shutdown rules</h2>
+          <h2 id="rulesTitle">Shutdown Rules</h2>
           <div class="row rule charge" id="battery_belowSummary">
             <span>
               <svg aria-hidden="true"><use href="/icons.svg#battery-low" /></svg>
@@ -128,7 +128,7 @@
           </div>
           <button class="pointer primary" type="button" id="rules">
             <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg>
-            Edit rules
+            Edit Rules
           </button>
         </section>
         <button class="pointer logout" type="button" id="logout">
@@ -231,7 +231,7 @@
           </section>
           <section class="sheet events">
             <div class="row">
-              <h2>Power events</h2>
+              <h2>Power Events</h2>
               <span class="dates" id="dates"></span>
               <button class="pointer" id="allEvents" type="button">View history</button>
             </div>
@@ -311,10 +311,9 @@
                 <dl class="facts" id="electrical"></dl>
               </details>
               <details class="sheet events" id="variablePanel">
-                <summary class="pointer">Variables <span id="variableCount"></span></summary>
-                <div class="row">
+                <summary class="pointer">Variables <span id="variableCount"></span>
                   <input id="variableFilter" type="search" aria-label="Filter variables" placeholder="Filter names or values" />
-                </div>
+                </summary>
                 <div id="variableDescription" role="status"></div>
                 <div class="tableWrap">
                   <table>
@@ -330,6 +329,9 @@
           <div class="row heading">
             <h1>History</h1>
             <div class="row">
+              <button class="pointer" id="openRetention" aria-haspopup="dialog">
+                <svg aria-hidden="true"><use href="/icons.svg#settings" /></svg>Settings
+              </button>
               <button class="pointer" id="manageDevices">
                 <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>Manage devices
               </button>
@@ -337,7 +339,7 @@
           </div>
           <section class="sheet history">
             <div class="row">
-              <h2>Outage timeline</h2>
+              <h2>Outage Timeline</h2>
               <div class="tabs" id="timelineRanges" role="group" aria-label="Timeline range">
                 <button class="pointer" id="timeline15">15 min</button>
                 <button class="pointer" id="timeline60">1 hour</button>
@@ -348,13 +350,15 @@
             </div>
             <div class="row browse" id="navigator">
               <button class="pointer" id="older" aria-label="Previous window with readings for the selected UPS" title="Previous window with readings for the selected UPS">‹</button>
-              <input class="pointer" type="date" aria-label="Window end date" id="jump" />
-              <input class="pointer" type="range" id="scrub" aria-label="Window end time" />
+              <label for="jump">Start</label>
+              <input class="pointer" type="datetime-local" id="jump" />
+              <input class="pointer" type="range" id="scrub" aria-label="Window start time" />
               <output id="scrubTime" for="scrub"></output>
               <button class="pointer" id="newer" aria-label="Next window with readings for the selected UPS" title="Next window with readings for the selected UPS">›</button>
               <button class="pointer" id="now">Now</button>
             </div>
             <div id="period"></div>
+            <div id="timelineTip" role="tooltip" hidden></div>
             <div id="timeline" hidden>
               <div class="timelineRow timelineKey">
                 <span>UPS name</span><div id="ticks"></div><span>Current status</span>
@@ -369,37 +373,49 @@
             </div>
             <div id="archivePlot"></div>
           </section>
-          <details class="sheet events" id="readingSection">
-            <summary class="pointer">Readings</summary>
-            <div class="tableWrap">
-              <table>
-                <thead><tr><th>Time</th><th>Power</th><th>Charge</th><th>Load</th></tr></thead>
-                <tbody id="readings"></tbody>
-              </table>
-            </div>
-            <div class="row browse"><button class="pointer" id="previousRows">Previous</button><span id="rowCount"></span><button class="pointer" id="nextRows">Next</button></div>
-          </details>
           <section class="sheet events" id="eventSection" tabindex="-1">
             <div class="row">
-              <h2>Power events <span class="dates" id="eventCount"></span></h2>
+              <h2>Power Events</h2>
               <div class="row">
                 <wnc-picker><select class="pointer" id="eventDevice" aria-label="Filter events by UPS" hidden></select></wnc-picker>
                 <wnc-picker><select class="pointer" id="eventType" aria-label="Filter by event"></select></wnc-picker>
               </div>
             </div>
             <div id="archiveEvents"></div>
-            <button class="pointer" id="moreEvents" hidden>Show more</button>
-          </section>
-          <form class="sheet events" id="retentionForm">
-            <h2>Retention</h2>
-            <div class="row browse">
-              <label for="history_days">Delete readings older than</label>
-              <input id="history_days" type="number" min="1" max="36500" placeholder="Forever" />
-              <span>days</span>
-              <button class="pointer primary" id="retentionsave">Save retention</button>
+            <div class="row pager">
+              <label>Per page
+                <select class="pointer" id="eventsSize" aria-label="Power Events per page">
+                  <option>10</option><option>25</option><option>50</option><option selected>100</option>
+                </select>
+              </label>
+              <span id="eventsPage" aria-live="polite"></span>
+              <div class="row">
+                <button class="pointer" id="previousEvents" aria-label="Previous power events">Previous</button>
+                <button class="pointer" id="nextEvents" aria-label="Next power events">Next</button>
+              </div>
             </div>
-            <div id="retentionMessage" role="status"></div>
-          </form>
+          </section>
+          <details class="sheet events" id="readingSection">
+            <summary class="pointer">Readings</summary>
+            <div class="tableWrap" id="readingTable">
+              <table>
+                <thead><tr><th>Time</th><th>Power</th><th>Charge</th><th>Load</th></tr></thead>
+                <tbody id="readings"></tbody>
+              </table>
+            </div>
+            <div class="row pager">
+              <label>Per page
+                <select class="pointer" id="rowsSize" aria-label="Readings per page">
+                  <option>10</option><option>25</option><option>50</option><option selected>100</option>
+                </select>
+              </label>
+              <span id="rowsPage" aria-live="polite"></span>
+              <div class="row">
+                <button class="pointer" id="previousRows" aria-label="Previous readings">Previous</button>
+                <button class="pointer" id="nextRows" aria-label="Next readings">Next</button>
+              </div>
+            </div>
+          </details>
         </section>
         <section id="diagnostics" hidden>
           <div class="row heading">
@@ -463,8 +479,11 @@
             <h2>Updates</h2>
             <div class="settings sheet">
               <div class="row browse version">
-                <span><b id="version"></b><span class="hint" id="updateMessage" role="status"></span></span>
+                <span><b id="version"></b><span class="hint" id="updateMessage" role="status"></span>
+                  <a class="pointer" id="recoveryGuide" href="https://github.com/nick-hio/windows-nut-client/blob/main/OPERATIONS.md#in-app-updates" target="_blank" rel="noreferrer" hidden>Recovery steps</a>
+                </span>
                 <button class="pointer" type="button" id="checkUpdates">Check for updates</button>
+                <button class="pointer" type="button" id="keepVersion" hidden>Keep this version</button>
                 <button class="pointer primary" type="button" id="installUpdate" hidden>Install now</button>
               </div>
               <label class="formrow pointer">
@@ -526,6 +545,30 @@
         <button class="pointer primary" id="warningAccept"></button>
       </footer>
     </dialog>
+    <dialog id="retention" aria-labelledby="retentionTitle">
+      <form id="retentionForm">
+        <div class="row dialoghead">
+          <h2 id="retentionTitle">History Settings</h2>
+          <button type="button" class="close pointer" id="retentionClose" aria-label="Close">
+            <svg aria-hidden="true"><use href="/icons.svg#x" /></svg>
+          </button>
+        </div>
+        <div class="fields">
+          <div class="formrow">
+            <div>
+              <label for="history_days">Retention (days)</label>
+              <p class="hint" id="retentionMessage">Leave blank to keep all history for every UPS.</p>
+            </div>
+            <input id="history_days" type="number" min="1" max="36500" placeholder="Forever" aria-describedby="retentionMessage" />
+          </div>
+          <div role="alert" id="retentionProblem"></div>
+          <footer class="actions">
+            <button class="pointer" type="button" id="retentioncancel">Cancel</button>
+            <button class="pointer primary" type="submit" id="retentionsave">Save changes</button>
+          </footer>
+        </div>
+      </form>
+    </dialog>
     <dialog id="shared" aria-labelledby="sharedTitle">
       <form id="sharedForm">
         <div class="row dialoghead">
@@ -535,10 +578,13 @@
           </button>
         </div>
         <div class="fields">
-          <label class="formrow">Poll interval (seconds)
+          <div class="formrow">
+            <div>
+              <label for="sharedPoll">Poll interval (seconds)</label>
+              <p class="hint" id="sharedHint">The main UPS and backups use the shortest interval in their group.</p>
+            </div>
             <input id="sharedPoll" aria-describedby="sharedHint" type="number" min="1" max="60" required />
-          </label>
-          <p class="hint" id="sharedHint">The main UPS and backups use the shortest interval in their group.</p>
+          </div>
           <div role="alert" id="sharedProblem"></div>
           <footer class="actions">
             <button class="pointer" type="button" id="sharedcancel">Cancel</button>
@@ -647,7 +693,7 @@
       <form id="editorForm">
         <div class="row dialoghead">
           <h2 id="editorTitle">
-            Edit rules
+            Edit Rules
             <span class="scope">
               <svg aria-hidden="true"><use href="/icons.svg#monitor" /></svg>
               This machine
@@ -868,7 +914,9 @@
         </div>
         <p class="hint">Hooks run as the monitor account, including SYSTEM for a service. Power events run even in dry run.</p>
         <div id="unlockHooks">
-          <p>On the monitor machine, run <code>.\wnc.exe --edit-hooks</code> in the installation folder. Use the same <code>--config</code> path as WNC. For a service, run as administrator. From another PC, use an encrypted tunnel and verify the monitor and port before entering the code.</p>
+          <p>Run this command in the WNC installation folder on the monitor PC. For a service, run as administrator.</p>
+          <code>.\wnc.exe --edit-hooks</code>
+          <p>Use the same <code>--config</code> path as WNC. From another PC, use an encrypted tunnel and verify the monitor and port before entering the code.</p>
           <label>Access code (valid for 10 minutes)
             <input required type="password" autocomplete="one-time-code" id="hookCode" />
           </label>

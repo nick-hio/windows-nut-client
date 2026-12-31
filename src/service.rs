@@ -67,6 +67,7 @@ fn main(arguments: Vec<std::ffi::OsString>) {
     if handle.set_service_status(status.clone()).is_err() {
         return;
     }
+    let launch_event = args.ready_event.clone();
     let result = (|| -> anyhow::Result<()> {
         if let Some(name) = args
             .ready_event
@@ -83,7 +84,13 @@ fn main(arguments: Vec<std::ffi::OsString>) {
             let _ = wait.changed().await;
         })
     })();
-    if result.is_err() {
+    // Only suppress SCM recovery for a waiting helper that can restart
+    // monitoring itself if Windows blocks rollback. v0.2.222 cannot.
+    if result.is_err()
+        && !launch_event
+            .as_deref()
+            .is_some_and(crate::ready::Ready::awaiting_candidate)
+    {
         status.exit_code = ServiceExitCode::Win32(1);
     }
     status.current_state = ServiceState::Stopped;

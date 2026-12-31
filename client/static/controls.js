@@ -17,9 +17,17 @@ if (HTMLElement.prototype.showPopover) customElements.define("wnc-picker", class
     trigger.setAttribute("aria-controls", menu.id);
     trigger.setAttribute("aria-expanded", "false");
     this.append(trigger, menu);
+    function showChoice(element, option) {
+      element.textContent = option?.text ?? "";
+      if (select.id !== "backupPriority" || !option) return;
+      const badge = document.createElement("span");
+      badge.className = "upsRole " + (option.value ? "backupRole" : "monitorRole");
+      badge.textContent = option.text.split(" · ")[0];
+      element.replaceChildren(badge, option.text.slice(badge.textContent.length));
+    }
     function sync() {
       trigger.disabled = select.disabled;
-      trigger.textContent = select.selectedOptions[0]?.text ?? "";
+      showChoice(trigger, select.selectedOptions[0]);
       trigger.setAttribute("aria-label", label + ": " + trigger.textContent);
       if (menu.matches(":popover-open")) menu.hidePopover();
     }
@@ -44,7 +52,7 @@ if (HTMLElement.prototype.showPopover) customElements.define("wnc-picker", class
         item.className = "pointer";
         item.setAttribute("role", "option");
         item.setAttribute("aria-selected", option.selected);
-        item.textContent = option.text;
+        showChoice(item, option);
         item.onclick = () => {
           menu.hidePopover();
           trigger.focus({preventScroll:true});

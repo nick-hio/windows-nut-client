@@ -70,6 +70,33 @@ pub fn check(path: &Path) -> Result<Auth> {
     read(path, OpenFlags::SQLITE_OPEN_READ_ONLY, false)
 }
 
+const VERSION_ERROR: &str =
+    "Unsupported dashboard database version. Keep the file and use a compatible WNC release.";
+
+fn version(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+// Password reset can repair a damaged store, but it must not downgrade a
+// newer one. Check both at code issuance and when using an outstanding code.
+pub(super) fn check_reset(path: &Path) -> Result<()> {
+    let file = path.with_added_extension("auth.sqlite3");
+    if file.try_exists()? {
+        let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        match version(&db) {
+            Ok(0) => {}
+            Ok(_) => anyhow::bail!(VERSION_ERROR),
+            Err(e)
+                if matches!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+                ) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 fn read(path: &Path, flags: OpenFlags, clean_up: bool) -> Result<Auth> {
     let file = path.with_added_extension("auth.sqlite3");
     let legacy = path.with_added_extension("password");
@@ -86,6 +113,7 @@ fn read(path: &Path, flags: OpenFlags, clean_up: bool) -> Result<Auth> {
     // Startup allows SQLite to recover an interrupted transaction. A check
     // must never create a database or modify an existing one.
     let db = Connection::open_with_flags(file, flags)?;
+    ensure!(version(&db)? == 0, crate::Preflight(VERSION_ERROR));
     let (blob, pinned): (Option<Vec<u8>>, bool) = db.query_row(
         "SELECT verifier, pin_nut FROM admin WHERE id=1",
         [],
@@ -125,8 +153,7 @@ pub fn initialize(path: &Path, seed: &str, updating: bool) -> Result<Auth> {
         }
         auth.hash = Some(super::hash_password(seed)?);
     }
-    // Prepare the encrypted file now, but keep it private until readiness.
-    // A restored older binary may still create or change a legacy password.
+    // Prepare the encrypted file now and publish it at the update handoff.
     let prepared = prepare(path, auth.hash.as_deref(), false);
     let result = match prepared {
         Ok(temp) if updating => {
@@ -136,7 +163,7 @@ pub fn initialize(path: &Path, seed: &str, updating: bool) -> Result<Auth> {
         Ok(temp) => publish(path, temp, false),
         Err(e) => Err(e),
     };
-    if legacy && result.is_err() {
+    if legacy && !updating && result.is_err() {
         crate::log::record(
             path.parent().unwrap(),
             "Using the existing password. Migration deferred until restart.",
@@ -165,6 +192,7 @@ pub(super) fn prepare(path: &Path, hash: Option<&str>, pinned: bool) -> Result<N
 pub(super) fn publish(path: &Path, temp: NamedTempFile, replace: bool) -> Result<bool> {
     let file = path.with_added_extension("auth.sqlite3");
     if replace {
+        check_reset(path)?;
         temp.persist(file)?;
     } else {
         temp.persist_noclobber(file)?;
@@ -172,7 +200,7 @@ pub(super) fn publish(path: &Path, temp: NamedTempFile, replace: bool) -> Result
     Ok(remove_legacy(path))
 }
 
-fn remove_legacy(path: &Path) -> bool {
+pub(super) fn remove_legacy(path: &Path) -> bool {
     let legacy = path.with_added_extension("password");
     if let Err(e) = fs::remove_file(legacy)
         && e.kind() != std::io::ErrorKind::NotFound
@@ -224,6 +252,28 @@ mod tests {
         let db = Connection::open(path.with_added_extension("auth.sqlite3")).unwrap();
         db.execute("DELETE FROM admin", []).unwrap();
         assert!(load(&path, "another seed", false).is_err());
+    }
+
+    #[test]
+    fn unsupported_credentials_are_not_reinitialized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        load(&path, "", false).unwrap();
+        let file = path.with_added_extension("auth.sqlite3");
+        Connection::open(&file)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=1")
+            .unwrap();
+        let original = fs::read(&file).unwrap();
+        assert!(check(&path).is_err());
+        assert!(Auth::load(&path, "replacement seed", true).locked);
+        assert!(crate::auth::reset(&path).is_err());
+        assert!(!path.with_added_extension("reset").exists());
+        assert!(publish(&path, prepare(&path, None, false).unwrap(), true).is_err());
+        assert_eq!(fs::read(&file).unwrap(), original);
+        fs::write(&file, "damaged").unwrap();
+        publish(&path, prepare(&path, None, false).unwrap(), true).unwrap();
+        assert!(check(&path).unwrap().passwordless());
     }
 
     #[test]
@@ -294,7 +344,13 @@ mod tests {
         let hash = crate::auth::hash_password("chosen after rollback").unwrap();
         fs::write(path.with_added_extension("password"), &hash).unwrap();
         let mut retry = crate::auth::Auth::load(&path, seed, true);
-        retry.finish_migration(&path);
+        retry
+            .confirm_update(&path, || {
+                assert!(db.exists() && path.with_added_extension("password").exists());
+                Ok(())
+            })
+            .unwrap();
+        assert!(!path.with_added_extension("password").exists());
         assert_eq!(load(&path, seed, false).unwrap(), Some(hash));
     }
 
@@ -305,9 +361,50 @@ mod tests {
         let mut candidate = crate::auth::Auth::load(&path, "", true);
         assert!(!candidate.passwordless());
         assert!(!path.with_added_extension("auth.sqlite3").exists());
-        candidate.finish_migration(&path);
+        candidate.confirm_update(&path, || Ok(())).unwrap();
         assert!(candidate.passwordless());
         assert_eq!(load(&path, "late seed", false).unwrap(), None);
+    }
+
+    #[test]
+    fn handoff_requires_the_same_verifier_and_credential_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let file = path.with_added_extension("auth.sqlite3");
+        let open = Auth::load(&path, "", false).identity().unwrap();
+        open.verify(&path).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert!(open.verify(&path).is_err());
+        let auth = Auth::load(&path, "first password", false);
+        let original = auth.identity().unwrap();
+        original.verify(&path).unwrap();
+        assert!(open.verify(&path).is_err());
+        Connection::open(&file)
+            .unwrap()
+            .execute("UPDATE admin SET pin_nut=1", [])
+            .unwrap();
+        assert!(original.verify(&path).is_err());
+        fs::remove_file(&file).unwrap();
+        assert!(original.verify(&path).is_err());
+        fs::write(path.with_added_extension("password"), auth.hash.unwrap()).unwrap();
+        original.verify(&path).unwrap();
+    }
+
+    #[test]
+    fn losing_the_helper_does_not_reseed_a_bound_dashboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut auth = Auth::load(&path, "first password", true);
+        let hash = auth.hash.clone().unwrap();
+        assert!(
+            auth.confirm_update(&path, || anyhow::bail!("helper gone"))
+                .is_err()
+        );
+        let file = path.with_added_extension("auth.sqlite3");
+        fs::remove_file(&file).unwrap();
+        assert!(!auth.publish_pending(&path).unwrap());
+        assert!(!auth.passwordless() && !auth.locked && !file.exists());
+        assert_eq!(auth.hash, Some(hash));
     }
 
     #[test]
@@ -316,7 +413,11 @@ mod tests {
         let path = dir.path().join("config.yaml");
         let mut candidate = Auth::load(&path, "", true);
         fs::create_dir(path.with_added_extension("auth.sqlite3")).unwrap();
-        candidate.finish_migration(&path);
+        assert!(
+            candidate
+                .confirm_update(&path, || panic!("Accepted failed publication"))
+                .is_err()
+        );
         assert!(candidate.locked);
         assert!(!candidate.passwordless());
     }

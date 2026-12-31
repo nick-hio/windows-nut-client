@@ -1,4 +1,7 @@
-# Windows NUT Client
+<h1 align="center">
+  <img src="docs/wnc.png" alt="" width="88" height="88"><br>
+  Windows NUT Client
+</h1>
 
 Monitor multiple UPS devices through Network UPS Tools (NUT). Each Windows PC can use its own shutdown rules, even when several PCs share one UPS. Each client controls only its own PC.
 
@@ -50,7 +53,7 @@ To edit or remove a UPS, select it in **Devices** and open **Connection**. Choos
 
 ## Set shutdown rules
 
-Select **Edit rules** in the sidebar. Choose a shutdown reason from the codes Windows reports, or keep the system default. See [power event commands](CONFIGURATION.md#power-event-commands) for local scripts. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
+Select **Edit Rules** in the sidebar. Choose a shutdown reason from the codes Windows reports, or keep the system default. See [power event commands](CONFIGURATION.md#power-event-commands) for local scripts. Leave **Dry run** on while testing. When a rule triggers shutdown, you’ll see **Would shut down**. The PC stays on.
 
 Choose **Shut down**, **Hibernate** or **Sleep** for ordinary battery rules. Windows must support the chosen action. Monitoring pauses while the PC is suspended. Sleep still consumes power and can lose unsaved work if the UPS runs out. Low battery, forced shutdown and configured contact loss request shutdown unless an online backup blocks the action.
 
@@ -68,7 +71,7 @@ Under **Power sources**, choose **Main UPS** on another device to switch the mai
 
 Choose minutes or seconds for runtime and time on battery. Select **Save changes** and check the rule summary in the sidebar.
 
-<img src="docs/rules.png" width="900" alt="Edit rules with Dry run on, Shut down selected, a 25% charge threshold, 5 minutes of runtime and a 60-second delay" />
+<img src="docs/rules.png" width="900" alt="Edit Rules with Dry run on, Shut down selected, a 25% charge threshold, 5 minutes of runtime and a 60-second delay" />
 
 ### Before you turn off Dry run
 

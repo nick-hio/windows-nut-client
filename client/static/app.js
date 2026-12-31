@@ -33,6 +33,16 @@ function confirmAction(message, action) {
   });
 }
 
+for (const kind of ["events", "rows"]) {
+  const size = $(kind + "Size");
+  try {
+    const value = localStorage.getItem("wnc." + size.id);
+    if ([...size.options].some(option => option.value === value)) size.value = value;
+  } catch {
+    // Keep the page default when browser storage is unavailable.
+  }
+}
+
 const zone = $("timezone");
 let localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const localOptions = [];
@@ -104,11 +114,19 @@ for (const m of [15, 60, 360, 720, 1440]) {
     renderHistory(lastStatus);
   };
 }
-window.onresize = document.onvisibilitychange = () => {
+// Let the SVG scale during a resize. Rebuild it once at the final width.
+let resizeTimer;
+window.onresize = () => {
+  $("timelineTip").hidden = true;
   positionHelp();
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(redrawCharts, 100);
+};
+document.onvisibilitychange = redrawCharts;
+function redrawCharts() {
   if (lastStatus && page === "archive") redrawArchive?.();
   if (lastStatus && page === "overview") renderHistory(lastStatus);
-};
+}
 const labels = {
   online: "Online",
   calibrating: "Calibrating",
@@ -207,9 +225,14 @@ function roleName(nut, additional) {
   if (!additional) return "Main UPS";
   return nut.backup_priority ? "Backup " + nut.backup_priority : "Monitor Only";
 }
-function roleBadge(element, nut, index) {
-  element.className = "upsRole " + (!index ? "mainRole" : nut.backup_priority ? "backupRole" : "monitorRole");
-  element.textContent = roleName(nut, index);
+function roleClass(nut, additional) {
+  return "upsRole " + (!additional ? "mainRole" : nut.backup_priority ? "backupRole" : "monitorRole");
+}
+function roleBadge(element, nut, additional) {
+  const name = roleName(nut, additional);
+  if (element.textContent === name) return;
+  element.className = roleClass(nut, additional);
+  element.textContent = name;
 }
 function deviceRoles(devices) {
   return JSON.stringify(devices.map(n => [sourceName(n), n.backup_priority]));
@@ -289,10 +312,13 @@ function show(data, requestedAt) {
   $("activeBackup").disabled = !data.active_backup;
   if (data.active_backup) {
     const backup = data.active_backup;
-    setText("activeBackup", roleName(backup, true) + " online · " + backup.ups);
+    $("backupRole").hidden = false;
+    roleBadge($("backupRole"), backup, true);
+    setText("backupStatus", "Online · " + backup.ups);
     $("activeBackup").onclick = () => openView("device", sourceName(backup));
   } else if (data.checking_backup) {
-    setText("activeBackup", "Checking backup power…");
+    $("backupRole").hidden = true;
+    setText("backupStatus", "Checking backup power…");
     $("activeBackup").onclick = null;
   }
   setText("power", labels[state.power]);
@@ -326,7 +352,7 @@ function show(data, requestedAt) {
     }
   }
   const ordinary = data.rules.action ?? "shutdown";
-  setText("rulesTitle", ({sleep:"Sleep", hibernate:"Hibernate", shutdown:"Shutdown"})[ordinary] + " rules");
+  setText("rulesTitle", ({sleep:"Sleep", hibernate:"Hibernate", shutdown:"Shutdown"})[ordinary] + " Rules");
   setText("mode", data.dry_run ? "Dry run" : "Live");
   $("mode").classList.toggle("live", !data.dry_run);
   $("countdown").hidden = !data.controls;
@@ -571,12 +597,17 @@ $("autoUpdate").onchange = () => {
 };
 function showUpdates(info) {
   setText("version", "Version " + info.current);
+  const paused = info.install_paused;
   setText("updateMessage", info.rollback && info.rollback !== info.current
-    ? "Version " + info.rollback + " rolled back. " + info.message : info.message);
+    ? "Version " + info.rollback + " rolled back. " + info.message : info.recovery_message ?? info.message);
   $("checkUpdates").disabled = info.busy || !info.supported;
-  $("installUpdate").hidden = !info.latest || info.busy;
-  $("available").hidden = !info.latest || page === "prefs";
-  setText("available", "Version " + info.latest + " available · View updates");
+  $("recoveryGuide").hidden = !paused;
+  $("keepVersion").hidden = !paused || !info.can_resume;
+  $("keepVersion").disabled = info.busy;
+  $("installUpdate").hidden = paused || !info.latest || info.busy;
+  $("available").hidden = (!paused && !info.latest) || page === "prefs";
+  setText("available", paused ? "Installs and history cleanup paused · View updates"
+    : "Version " + info.latest + " available · View updates");
 }
 async function update(install) {
   if (install && (dirty || !await confirmAction("Restart monitoring to install the latest version? You’ll need to sign in again.", "Install now"))) {
@@ -589,6 +620,29 @@ async function update(install) {
 $("available").onclick = () => openView("prefs");
 $("checkUpdates").onclick = () => update(false);
 $("installUpdate").onclick = () => update(true);
+$("keepVersion").onclick = async () => {
+  if (dirty || saving) {
+    $("notice").textContent = "Save or cancel changes first.";
+    return;
+  }
+  const { revision, config } = edit;
+  const version = lastStatus.updates.current;
+  let warning = "Keep version " + version + "? Future installs can replace the recovery backup.";
+  if (config.updates?.enabled) warning += " Automatic installs will resume.";
+  const days = config.history_days;
+  if (days) warning += " Readings older than " + days + (days === 1 ? " day" : " days") + " will be permanently deleted.";
+  if (!await confirmAction(warning, "Keep this version")) return;
+  const current = session;
+  try {
+    const updates = await api("update/resume", { version, revision });
+    if (session !== current) return;
+    lastStatus.updates = updates;
+    showUpdates(updates);
+    $("notice").textContent = "Recovery complete";
+  } catch (error) {
+    if (session === current) $("notice").textContent = error.message;
+  }
+};
 
 const criteria = [
   "battery_below",
@@ -659,6 +713,7 @@ function fillSources(config) {
     for (const {nut, choice} of rows) {
       choice.disabled = nut === ruleDevices[0];
       priorityOptions(choice, ruleDevices, nut, true);
+      choice.className = "pointer " + roleClass(nut, !choice.disabled);
     }
   }
   sync();
@@ -750,10 +805,6 @@ function fillPage(doc, index = 0) {
       $("preview").append(row);
     }
     trackChanges("connection");
-  } else if (page === "archive") {
-    $("history_days").value = doc.config.history_days || "";
-    $("retentionMessage").textContent = "Leave blank to keep all history.";
-    trackChanges("retention");
   } else if (page === "prefs") {
     $("desktopTitle").hidden = $("desktopSettings").hidden = !doc.desktop;
     $("notifications").checked = doc.config.notifications;
@@ -801,15 +852,16 @@ async function openView(next, source, {end, range, focusConnection, filterEvents
   const current = session,
     request = ++editorRequest;
   try {
-    const doc = ["overview", "diagnostics"].includes(next) ? null : next === "raw" ? edit : await api("config");
+    const doc = ["overview", "diagnostics", "archive"].includes(next) ? null : next === "raw" ? edit : await api("config");
     if (current !== session || request !== editorRequest || $("warningDialog").onclose) return;
     if (dirty && !await confirmAction("Discard unsaved changes?", "Discard")) return;
     if (current !== session || request !== editorRequest) return;
-    if (next === "editor" || next === "raw" || next === "shared") {
+    if (next === "editor" || next === "raw" || next === "shared" || next === "retention") {
       if (next !== "raw" || dirty) fillPage(doc, savedSelection());
       modal = next;
       if (next === "editor") fillRules(doc.config);
       else if (next === "shared") $("sharedPoll").value = doc.config.poll_seconds;
+      else if (next === "retention") $("history_days").value = doc.config.history_days || "";
       else $("yaml").value = doc.yaml;
       trackChanges(next);
       $(modal + "Problem").textContent = "";
@@ -826,7 +878,7 @@ async function openView(next, source, {end, range, focusConnection, filterEvents
       else if (next === "device" && focusConnection && (!source || savedSelection() === source)) openConnection();
       else if (next === "device") await refresh();
       if (next === "diagnostics") await loadDiagnostics();
-      if (next === "archive") await loadArchive(end, source, range, filterEvents);
+      if (next === "archive") await loadArchive({end, source, range}, filterEvents);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
@@ -837,6 +889,7 @@ $("deviceNav").onclick = () => openView("device");
 $("primaryDevice").onclick = $("pcSource").onclick = () => openView("device", sourceName(lastStatus));
 $("editPrimary").onclick = () => openView("device", sourceName(lastStatus), {focusConnection:true});
 $("addMonitor").onclick = () => openView("device", "add", {focusConnection:true});
+$("openRetention").onclick = () => openView("retention");
 $("historyNav").onclick = () => openView("archive");
 $("plotSource").onchange = () => renderHistory(lastStatus);
 $("allEvents").onclick = async () => {
@@ -911,11 +964,20 @@ for (const button of document.querySelectorAll(".info")) {
   };
 }
 document.onkeydown = event => {
-  if (event.key !== "Escape" || !helpButton || event.defaultPrevented) return;
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  $("timelineTip").hidden = true;
+  if (!helpButton) return;
   if (help.matches(":popover-open")) event.preventDefault();
   hideHelp();
 };
-document.onscroll = $("connection").onscroll = $("editor").onscroll = positionHelp;
+document.onpointerdown = event => {
+  if (!$("timelineTip").hidden && !event.target.closest(".timelineBar")) $("timelineTip").hidden = true;
+};
+document.onscroll = () => {
+  $("timelineTip").hidden = true;
+  positionHelp();
+};
+$("connection").onscroll = $("editor").onscroll = positionHelp;
 
 function editTarget(index) {
   resetProbe();
@@ -1294,7 +1356,7 @@ function trackChanges(kind) {
 function updateDirty(kind) {
   const changed = formValues(kind) !== $(kind + "Form").initial;
   $(kind + "save").disabled = saving || !changed;
-  if (kind === "connection" || kind === "prefs" || kind === "retention") dirty = changed;
+  if (kind === "connection" || kind === "prefs") dirty = changed;
   return changed;
 }
 
@@ -1304,10 +1366,11 @@ function dismiss() {
   $(modal).close();
   modal = undefined;
 }
-for (const kind of ["connection", "prefs", "editor", "raw", "shared"]) {
+for (const kind of ["connection", "prefs", "editor", "raw", "shared", "retention"]) {
   $(kind + "Form").onsubmit = (event) => {
     event.preventDefault();
-    if (!saving && updateDirty(kind)) return save(kind);
+    if (saving || !updateDirty(kind)) return;
+    return kind === "retention" ? saveRetention() : save(kind);
   };
   $(kind + "Form").onchange = () => updateDirty(kind);
   if (kind === "connection") {
@@ -1383,20 +1446,16 @@ async function save(kind, body = draft(kind), selection = kind === "connection" 
   await refresh();
 }
 
-
-$("retentionForm").oninput = () => updateDirty("retention");
-$("retentionForm").onsubmit = async (event) => {
-  event.preventDefault();
-  if (saving || !updateDirty("retention")) return;
+async function saveRetention() {
   const days = $("history_days").valueAsNumber;
   if (days && !await confirmAction("Permanently delete readings older than " + days + " days for all UPS sources?", "Delete readings")) return;
   await save("retention");
-  if (!dirty && page === "archive") await reloadArchive?.();
-};
+  if (!modal && page === "archive" && lastStatus) await reloadArchive?.();
+}
 
 function facts(id, fields) {
   const list = $(id);
-  fields.forEach(([name, value, hidden = false], index) => {
+  fields.forEach(([name, value, hidden = false, main], index) => {
     let field = list.children[index];
     if (!field) {
       field = document.createElement("div");
@@ -1408,7 +1467,13 @@ function facts(id, fields) {
     field.hidden = hidden;
     const reading = field.lastElementChild;
     const text = value || "—";
-    if (reading.textContent !== text) reading.textContent = text;
+    if (main) {
+      if (reading.textContent === text + " Main UPS") return;
+      const role = document.createElement("span");
+      roleBadge(role, main, 0);
+      reading.textContent = text + " ";
+      reading.append(role);
+    } else if (reading.textContent !== text) reading.textContent = text;
   });
 }
 
@@ -1631,6 +1696,10 @@ function renderVariables(data) {
   });
 }
 $("variableFilter").oninput = () => { if (deviceReading) renderVariables(deviceReading); };
+// Space belongs to the search field, not the enclosing disclosure.
+$("variableFilter").onkeyup = event => {
+  if (event.key === " ") event.preventDefault();
+};
 
 let diagnostics, diagnosticRequest = 0, diagnosticSource;
 function clearDiagnostics() {
@@ -1649,7 +1718,8 @@ function showHealth(data) {
   const [server, protocol] = diagnostics?.versions ?? [];
   facts("health", [
     ["NUT server", server], ["Protocol", protocol], ["Secondary", registrationStatus(data)],
-    ["UPS", data.additional?.length ? "Main UPS · " + sourceName(data) : data.ups + " @ " + data.host], ["Variables", String(data.variable_count ?? 0)],
+    ["UPS", data.additional?.length ? sourceName(data) : data.ups + " @ " + data.host, false, data],
+    ["Variables", String(data.variable_count ?? 0)],
     ["Last reading", data.state.sampled_at && formatDate(data.state.sampled_at)],
     ["Connection error", data.nut_error], ["Power action error", data.shutdown_error],
   ]);

@@ -69,6 +69,21 @@ pub fn service_installed() {
     }
 }
 
+pub fn recovery_failure() {
+    // The helper runs without a console. Show one alert after retries end.
+    // SAFETY: both message strings are static and NUL terminated.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "WNC could not confirm monitoring after the update. Check monitor.log and restart WNC if it is stopped."
+            ),
+            TITLE,
+            MB_ICONERROR,
+        );
+    }
+}
+
 pub fn startup_failure() {
     // A console opened by Explorer closes as soon as main returns. Do not
     // display raw parser errors, since they can contain credentials.

@@ -1,5 +1,5 @@
 //! One-shot readiness event shared by the update helper and replacement.
-//! It survives filesystem failures, including a locked history gap marker.
+//! Rollback can acknowledge polling even when storage remains unavailable.
 use anyhow::{Result, ensure};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::{
@@ -8,6 +8,19 @@ use windows_sys::Win32::{
         CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
     },
 };
+
+// v0.2.222 uses a bare Global\WNC-Ready-<nonce> and needs Windows service
+// recovery as a fallback. New helpers can restart after blocked rollback.
+pub const CANDIDATE_EVENT: &str = r"Global\WNC-Ready-Candidate-";
+pub const RESTORE_EVENT: &str = r"Global\WNC-Ready-Restore-";
+pub const BLOCKED_EVENT: &str = r"Global\WNC-Ready-Restore-Blocked-";
+
+#[derive(Clone, Copy)]
+pub enum Restart {
+    Candidate,
+    Restore,
+    Blocked,
+}
 
 pub struct Ready {
     pub name: String,
@@ -28,9 +41,20 @@ fn owned(handle: HANDLE) -> std::io::Result<OwnedHandle> {
 
 impl Ready {
     pub fn create() -> Result<Self> {
+        Self::for_restart(Restart::Candidate)
+    }
+    pub fn for_restart(mode: Restart) -> Result<Self> {
+        let prefix = match mode {
+            Restart::Candidate => CANDIDATE_EVENT,
+            Restart::Restore => RESTORE_EVENT,
+            Restart::Blocked => BLOCKED_EVENT,
+        };
+        Self::with_prefix(prefix)
+    }
+    fn with_prefix(prefix: &str) -> Result<Self> {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce)?;
-        let name = format!("Global\\WNC-Ready-{:032x}", u128::from_le_bytes(nonce));
+        let name = format!("{prefix}{:032x}", u128::from_le_bytes(nonce));
         // SAFETY: null selects the default ACL. The UTF-16 name is NUL terminated.
         let handle = owned(unsafe { CreateEventW(std::ptr::null(), 1, 0, wide(&name).as_ptr()) })?;
         Ok(Self { name, handle })
@@ -86,13 +110,49 @@ impl Ready {
             owned(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&name).as_ptr()) })?;
         Ok(Self { name, handle })
     }
-    pub fn signal(name: &str) -> Result<()> {
+    fn open(name: &str) -> Result<OwnedHandle> {
         ensure!(
             name.starts_with("Global\\WNC-Ready-"),
             "Invalid readiness event"
         );
-        // SAFETY: the name is NUL terminated and the handle stays alive during SetEvent.
-        let handle = owned(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide(name).as_ptr()) })?;
+        // SAFETY: the event name is NUL terminated.
+        Ok(owned(unsafe {
+            OpenEventW(EVENT_MODIFY_STATE, 0, wide(name).as_ptr())
+        })?)
+    }
+    pub fn is_candidate(name: &str) -> bool {
+        name.starts_with(r"Global\WNC-Ready-")
+            && !name.starts_with(crate::service::INSTALL_EVENT)
+            && !name.starts_with(RESTORE_EVENT)
+    }
+    // Only suppress service failure actions while an update helper is
+    // actually waiting. A missing or signalled event leaves recovery to SCM.
+    pub fn awaiting_candidate(name: &str) -> bool {
+        use windows_sys::Win32::{
+            Foundation::WAIT_TIMEOUT, System::Threading::SYNCHRONIZATION_SYNCHRONIZE,
+        };
+        if !name.starts_with(CANDIDATE_EVENT) {
+            return false;
+        }
+        // SAFETY: the name is NUL terminated and the handle outlives the wait.
+        unsafe {
+            owned(OpenEventW(
+                SYNCHRONIZATION_SYNCHRONIZE,
+                0,
+                wide(name).as_ptr(),
+            ))
+            .is_ok_and(|h| WaitForSingleObject(h.as_raw_handle(), 0) == WAIT_TIMEOUT)
+        }
+    }
+    pub fn helper_gone(name: &str) -> bool {
+        Self::open(name).is_err_and(|e| {
+            e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+    }
+    pub fn signal(name: &str) -> Result<()> {
+        let handle = Self::open(name)?;
+        // SAFETY: the handle stays alive during SetEvent.
         ensure!(
             unsafe { SetEvent(handle.as_raw_handle()) } != 0,
             "Cannot signal update readiness"
@@ -102,12 +162,39 @@ impl Ready {
 }
 
 #[test]
+fn released_helpers_use_these_event_names() {
+    assert_eq!(CANDIDATE_EVENT, r"Global\WNC-Ready-Candidate-");
+    assert_eq!(RESTORE_EVENT, r"Global\WNC-Ready-Restore-");
+    assert_eq!(BLOCKED_EVENT, r"Global\WNC-Ready-Restore-Blocked-");
+    assert!(!Ready::is_candidate(BLOCKED_EVENT));
+    assert!(!Ready::is_candidate(RESTORE_EVENT));
+}
+
+#[test]
 fn readiness_is_specific_to_one_launch() {
     let first = Ready::create().unwrap();
     let other = Ready::create().unwrap();
     assert!(!first.signalled());
+    let legacy = Ready::with_prefix(r"Global\WNC-Ready-").unwrap();
+    assert!(Ready::is_candidate(&legacy.name));
+    assert!(!Ready::awaiting_candidate(&legacy.name));
+    assert!(Ready::is_candidate(&first.name));
+    assert!(Ready::awaiting_candidate(&first.name));
+    assert!(!Ready::awaiting_candidate(
+        &Ready::for_restart(Restart::Restore).unwrap().name
+    ));
+    assert!(!Ready::awaiting_candidate(
+        &Ready::for_restart(Restart::Blocked).unwrap().name
+    ));
     Ready::signal(&first.name).unwrap();
+    assert!(!Ready::awaiting_candidate(&first.name));
     assert!(first.signalled() && !other.signalled());
+    assert!(!Ready::helper_gone(&first.name));
+    let name = first.name.clone();
+    drop(first);
+    assert!(Ready::helper_gone(&name));
+    assert!(!Ready::awaiting_candidate(&name));
+    assert!(!Ready::helper_gone("invalid"));
 }
 
 #[cfg(not(feature = "test-recorder"))]

@@ -82,7 +82,7 @@ fn append(dir: &Path, line: &str) -> io::Result<()> {
     )
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub fn update(dir: &Path, message: &str) {
     let _ = append(dir, &format!("{} {message}", crate::nut::timestamp()));
 }

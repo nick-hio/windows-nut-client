@@ -503,7 +503,13 @@ fn persisted(db: &Connection, source: &str, expected: &Point) -> bool {
     )
     .ok()
     .and_then(|raw| serde_json::from_str::<Point>(&raw).ok())
-    .is_some_and(|saved| saved.at == expected.at && saved.power == expected.power)
+    .is_some_and(|saved| {
+        saved.at == expected.at
+            && saved.power == expected.power
+            && expected
+                .update
+                .is_none_or(|start| saved.gap && saved.update == Some(start))
+    })
 }
 
 #[derive(Clone)]
@@ -513,6 +519,7 @@ pub struct Archive {
     prior: Prior,
     source: String,
     days: Arc<AtomicU32>,
+    retention_deferred: bool,
     healthy: Arc<AtomicBool>,
     dropped: bool,
     recovered: Arc<OnceLock<(String, Point)>>,
@@ -551,15 +558,57 @@ fn recover_update(
         );
         point.gap = true;
         point.update = Some(start);
-        let changed = db.execute(
+        db.execute(
             "UPDATE samples SET point=?1 WHERE source=?2 AND at=?3",
             params![serde_json::to_string(&point)?, source, point.at],
         )?;
-        anyhow::ensure!(changed == 1, "Missing update reading");
     }
+    anyhow::ensure!(
+        point.gap && persisted(db, &source, &point),
+        "Missing update gap"
+    );
     let _ = recovered.set((source, point));
     if std::fs::read_to_string(marker)? == raw {
         std::fs::remove_file(marker)?;
+    }
+    Ok(())
+}
+
+// Version zero is the unversioned format shipped from the first release.
+// Both the staged check and the writer must reject an incompatible archive
+// before changing journal mode, creating indexes or running retention.
+fn check_schema(db: &Connection) -> anyhow::Result<()> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    anyhow::ensure!(
+        version == 0,
+        crate::Preflight("Unsupported history database version")
+    );
+    // v0.2.222 still inserts by position. Extra unique constraints can
+    // make its INSERT OR REPLACE delete an unrelated earlier sample.
+    let compatible: bool = db.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)
+         OR (SELECT count(*) = 3 AND sum(
+            (cid=0 AND name='source' AND type='TEXT' AND pk=1) OR
+            (cid=1 AND name='at' AND type='INTEGER' AND pk=2) OR
+            (cid=2 AND name='point' AND type='TEXT' AND pk=0)
+         ) = 3 FROM pragma_table_xinfo('samples'))
+         AND NOT EXISTS (SELECT 1 FROM pragma_index_list('samples')
+                         WHERE [unique] AND origin != 'pk')",
+        [],
+        |r| r.get(0),
+    )?;
+    anyhow::ensure!(
+        compatible,
+        crate::Preflight("Unsupported history database layout")
+    );
+    Ok(())
+}
+
+pub fn check(path: &Path) -> anyhow::Result<()> {
+    let file = path.with_added_extension("sqlite3");
+    if file.try_exists()? {
+        let db = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        check_schema(&db)?;
     }
     Ok(())
 }
@@ -574,9 +623,10 @@ impl Archive {
         let published = recovered.clone();
         let path = path.with_added_extension("sqlite3");
         let open_path = path.clone();
-        let open = move || -> rusqlite::Result<Connection> {
+        let open = move || -> anyhow::Result<Connection> {
             let db = Connection::open(&open_path)?;
             db.busy_timeout(std::time::Duration::from_millis(250))?;
+            check_schema(&db)?;
             // Loading the overview would fill the default 2 MB page cache for
             // good. An insert needs about ten 4 KB pages, even after 90 days.
             db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA cache_size=-128;
@@ -593,8 +643,7 @@ impl Archive {
         std::thread::Builder::new()
             .name("history".into())
             .spawn(move || {
-                // Neither opening SQLite nor loading the overview can hold up
-                // the first UPS poll or update readiness.
+                // Keep all SQLite work off the UPS polling thread.
                 let mut connection = None;
                 let mut prune_at = 0;
                 let mut reported_marker = false;
@@ -614,20 +663,24 @@ impl Archive {
                         }
                     }
                     if connection.is_none() {
-                        connection = open().ok();
+                        connection = open()
+                            .inspect_err(|e| {
+                                if !reported_failure {
+                                    let reason = e.downcast_ref::<crate::Preflight>().map_or(
+                                        "History unavailable. Retrying on the next poll.",
+                                        |e| e.0,
+                                    );
+                                    crate::log::record(&dir, reason);
+                                    reported_failure = true;
+                                }
+                            })
+                            .ok();
                     }
                     let Some(db) = connection.as_ref() else {
                         trim_backlog(&mut pending, &mut missing);
                         health.store(false, Ordering::Relaxed);
                         if let Some((_, _, tx)) = ack {
                             let _ = tx.send(false);
-                        }
-                        if !reported_failure {
-                            crate::log::record(
-                                &dir,
-                                "History unavailable. Retrying on the next poll.",
-                            );
-                            reported_failure = true;
                         }
                         continue;
                     };
@@ -668,7 +721,10 @@ impl Archive {
                             let _ = cache.set(points.snapshot());
                         }
                         let saved = db
-                            .prepare_cached("INSERT OR REPLACE INTO samples VALUES (?1,?2,?3)")
+                            .prepare_cached(
+                                "INSERT INTO samples(source,at,point) VALUES (?1,?2,?3)
+                                 ON CONFLICT(source,at) DO UPDATE SET point=excluded.point",
+                            )
                             .and_then(|mut insert| {
                                 insert.execute(params![
                                     source,
@@ -711,12 +767,20 @@ impl Archive {
                     if let Some((source, point, tx)) = ack {
                         // Verify the exact source, timestamp and power state that
                         // authorized this update, not just an empty queue.
-                        let confirmed = pending.is_empty()
-                            && !pending_marker
-                            && connection
-                                .as_ref()
-                                .is_some_and(|db| persisted(db, &source, &point));
-                        let _ = tx.send(confirmed);
+                        let saved = pending.is_empty()
+                            && connection.as_ref().is_some_and(|db| {
+                                if !persisted(db, &source, &point) {
+                                    return false;
+                                }
+                                // A transient marker lock can outlast the insert.
+                                // Retry on checkpoints even with a 60 s poll interval.
+                                if pending_marker && !point.monitor_only {
+                                    pending_marker =
+                                        recover_update(db, &marker, &published).is_err();
+                                }
+                                !pending_marker
+                            });
+                        let _ = tx.send(saved);
                     }
                 }
             })?;
@@ -725,6 +789,7 @@ impl Archive {
             writer,
             source: config.nut.source(),
             days,
+            retention_deferred: false,
             healthy,
             dropped: false,
             prior: Arc::default(),
@@ -756,12 +821,31 @@ impl Archive {
             }
         }
     }
+    // Called before starting any poller. A rejected candidate must not
+    // prune old readings under a new version's retention policy.
+    pub fn defer_retention(&mut self) {
+        self.retention_deferred = true;
+        self.days.store(0, Ordering::Relaxed);
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn update_recorded(&self) -> bool {
+        self.recovered.get().is_some()
+    }
+
+    pub fn resume_retention(&mut self, config: &Config) {
+        self.retention_deferred = false;
+        self.configure(config);
+    }
+
     pub fn configure(&mut self, config: &Config) {
         if self.source != config.nut.source() {
             self.source = config.nut.source();
             self.prior = Arc::default();
         }
-        if self.days.swap(config.history_days, Ordering::Relaxed) != config.history_days {
+        if !self.retention_deferred
+            && self.days.swap(config.history_days, Ordering::Relaxed) != config.history_days
+        {
             let _ = self.writer.try_send(Job::Prune);
         }
     }
@@ -954,6 +1038,100 @@ fn checkpoint(history: &History) -> bool {
         .1
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("History writer did not acknowledge the checkpoint")
+}
+
+#[test]
+fn incompatible_archives_are_rejected_before_retention_or_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    let file = path.with_added_extension("sqlite3");
+    let config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    check(&path).unwrap();
+    assert!(!file.exists());
+    for change in [
+        "PRAGMA user_version=1",
+        "ALTER TABLE samples ADD COLUMN extra INTEGER",
+        "CREATE UNIQUE INDEX one_per_ups ON samples(source)",
+    ] {
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
+            INSERT INTO samples VALUES ('original',1,'old');").unwrap();
+        db.execute_batch(change).unwrap();
+        drop(db);
+        let original = std::fs::read(&file).unwrap();
+        assert!(check(&path).is_err());
+        let archive = Archive::open(&path, &config).unwrap();
+        let mut history = archive.restore();
+        history.record(chrono::Utc::now().timestamp_millis(), &Sample::default(), 1);
+        assert!(!checkpoint(&history));
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
+#[test]
+fn update_gap_must_survive_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("test.update");
+    std::fs::write(&marker, "1").unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(r#"CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, PRIMARY KEY(source,at)) WITHOUT ROWID;
+        INSERT INTO samples VALUES ('pc',2,'{"at":2,"power":"online","gap":false}');
+        CREATE TRIGGER revert AFTER UPDATE ON samples WHEN old.point != new.point BEGIN
+            UPDATE samples SET point=old.point WHERE at=old.at AND source=old.source;
+        END;"#).unwrap();
+    let recovered = OnceLock::new();
+    assert!(recover_update(&db, &marker, &recovered).is_err());
+    assert!(marker.exists() && recovered.get().is_none());
+    db.execute_batch("DROP TRIGGER revert").unwrap();
+    recover_update(&db, &marker, &recovered).unwrap();
+    assert!(!marker.exists() && recovered.get().unwrap().1.gap);
+}
+
+#[test]
+fn update_defers_retention_until_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.yaml");
+    let mut config = crate::config::parse(
+        include_str!("../config.example.yaml"),
+        &crate::config::Secrets::test(),
+    )
+    .unwrap();
+    config.history_days = 1;
+    let mut archive = Archive::open(&path, &config).unwrap();
+    archive.defer_retention();
+    let mut history = archive.restore();
+    let now = chrono::Utc::now().timestamp_millis();
+    history.record(now - 2 * DAY, &Sample::default(), 1);
+    assert!(checkpoint(&history));
+    check(&path).unwrap();
+    let count = || {
+        archive
+            .reader()
+            .unwrap()
+            .query_row("SELECT count(*) FROM samples", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(count(), 1);
+    assert!(!archive.update_recorded());
+    // After helper loss a dashboard save must not restart pruning.
+    archive.configure(&config);
+    assert!(checkpoint(&history));
+    archive.resume_retention(&config);
+    history.record(now, &Sample::default(), 1);
+    assert!(checkpoint(&history));
+    assert_eq!(
+        archive
+            .reader()
+            .unwrap()
+            .query_row("SELECT min(at) FROM samples", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        now
+    );
 }
 
 #[test]
@@ -1214,9 +1392,10 @@ fn retry_locked_marker_across_sources_and_replay_only_once() {
     assert!(archive.available() && !archive.recent().unwrap().snapshot().is_empty());
     std::fs::remove_dir(&marker).unwrap();
     std::fs::write(&marker, start.to_string()).unwrap();
-    history.record(now - 2000, &Sample::default(), 1);
+    // No second sample is due before the old desktop helper times out.
     assert!(checkpoint(&history));
     assert!(!marker.exists());
+    assert!(archive.update_recorded());
     assert_eq!(history.snapshot()[0].update, Some(start));
     drop(history);
     drop(archive);

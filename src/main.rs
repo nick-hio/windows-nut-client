@@ -275,7 +275,7 @@ impl Server {
             "controls":controls, "registration":registration, "secondary":nut.secondary,
             "variables":(include_variables && source.is_none()).then_some(sample.variables.as_ref()),
             "variable_count":sample.variables.len(), "variables_truncated":sample.truncated,
-            "updates":self.updates,"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),
+            "updates":self.updates.status(),"archive_available":self.archive.as_ref().is_some_and(history::Archive::available),
             "state":sample, "nut_error":error, "rules":self.config.shutdown, "host":nut.host,"port":nut.port, "ups":nut.ups,
             "dry_run":self.config.shutdown.dry_run, "force":self.config.shutdown.force,
             "action":decision.action, "generated_at_ms":chrono::Utc::now().timestamp_millis(),
@@ -840,6 +840,7 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
         .route("/api/diagnostics", get(diagnostics::read))
         .route("/api/history", get(archive))
         .route("/api/update", axum::routing::put(updates::request))
+        .route("/api/update/resume", axum::routing::put(updates::resume))
         .route("/api/countdown", axum::routing::put(countdown))
         .route("/api/status", get(status))
         .route("/api/hooks", axum::routing::put(hooks::edit))
@@ -931,9 +932,20 @@ fn run(args: Args, stop: impl Future<Output = ()>) -> Result<()> {
     }
     if result.is_err() && !args.check {
         // Parser diagnostics can contain configuration text. Keep them off disk.
+        #[cfg(windows)]
+        if args
+            .ready_event
+            .as_deref()
+            .is_some_and(ready::Ready::is_candidate)
+            && let Err(error) = &result
+            && let Some(reason) = error.downcast_ref::<Preflight>()
+        {
+            log::update(dir, &format!("Update startup rejected: {reason}"));
+        }
         log::startup_failure(dir);
         #[cfg(all(windows, not(feature = "test-recorder")))]
-        if !args.no_window && !args.service && desktop::interactive() {
+        if args.ready_event.is_none() && !args.no_window && !args.service && desktop::interactive()
+        {
             desktop::startup_failure();
         }
     }
@@ -995,6 +1007,11 @@ impl std::fmt::Display for Preflight {
 }
 
 async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Result<()> {
+    // Reserve time for process startup and exit within the shipped helper's
+    // 15 s desktop / 30 s service windows. Start counting before config load.
+    #[cfg(windows)]
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs(if args.service { 25 } else { 12 });
     // The dashboard port no longer acts as an accidental single-instance guard.
     // Keep the lock separate because saves replace the YAML file atomically.
     let _lock = if args.check {
@@ -1006,18 +1023,54 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             .read(true)
             .write(true)
             .open(path.with_added_extension("lock"))?;
-        file.try_lock()
-            .context("Cannot lock configuration. Is another monitor running?")?;
+        file.try_lock().context(Preflight(
+            "Cannot lock configuration. Is another monitor running?",
+        ))?;
         Some(file)
     };
-    if !args.check {
+    #[cfg(windows)]
+    let installing = args.service
+        && args
+            .ready_event
+            .as_deref()
+            .is_some_and(|s| s.starts_with(service::INSTALL_EVENT));
+    #[cfg(windows)]
+    let candidate = args
+        .ready_event
+        .as_deref()
+        .filter(|name| ready::Ready::is_candidate(name));
+    #[cfg(windows)]
+    let updating = candidate.is_some();
+    #[cfg(not(windows))]
+    let updating = false;
+    // Only reject recoverable errors when a helper can restore monitoring.
+    #[cfg(windows)]
+    let strict = || args.check || candidate.is_some_and(|name| !ready::Ready::helper_gone(name));
+    #[cfg(not(windows))]
+    let strict = || args.check;
+    #[cfg(windows)]
+    if !args.check
+        && candidate.is_some_and(|name| !name.starts_with(ready::CANDIDATE_EVENT))
+        && let Err(error) = updates::protect_legacy_candidate(path)
+    {
+        if strict() {
+            return Err(error.context(Preflight("Cannot save rollback marker")));
+        }
+        log::update(
+            dir,
+            "Cannot save recovery state. Back up wnc.previous.exe before restarting WNC.",
+        );
+    }
+    if !args.check && !updating {
         ensure_config(path)?;
     }
-    let raw = config::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-    let secrets = Arc::new(Secrets::load(dir)?);
-    let mut config = config::parse(&raw, &secrets)?;
+    let raw = config::read(path).context(Preflight("Cannot read the configuration file"))?;
+    let secrets =
+        Arc::new(Secrets::load(dir).context(Preflight("Cannot load environment settings"))?);
+    let mut config =
+        config::parse(&raw, &secrets).context(Preflight("Invalid monitor configuration"))?;
     if let Err(error) = credentials::load(path, &mut config) {
-        if args.check {
+        if strict() {
             return Err(error.context(Preflight(
                 "Cannot read saved UPS passwords. Re-enter them in Devices.",
             )));
@@ -1059,7 +1112,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         .context(Preflight("Invalid WNC_PORT"))?;
     let hooks = match hooks::Hooks::load(dir) {
         Ok(hooks) => hooks,
-        Err(err) if args.check => return Err(err),
+        Err(err) if strict() => return Err(err.context(Preflight("Cannot load hooks.yaml"))),
         Err(_) => {
             log::record(
                 dir,
@@ -1068,18 +1121,10 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
             hooks::Hooks::default()
         }
     };
-    #[cfg(windows)]
-    let installing = args.service
-        && args
-            .ready_event
-            .as_deref()
-            .is_some_and(|s| s.starts_with(service::INSTALL_EVENT));
-    #[cfg(windows)]
-    let updating = !installing && args.ready_event.is_some();
-    #[cfg(not(windows))]
-    let updating = false;
     let auth = if args.check {
-        auth::Auth::check(path).context(Preflight("Cannot read dashboard credentials. Check the source and use --reset-password if needed."))?
+        auth::Auth::check(path).context(Preflight(
+            "Cannot read dashboard credentials. Check the source and database compatibility.",
+        ))?
     } else {
         auth::Auth::load(path, secrets.get("WNC_ADMIN_TOKEN"), updating)
     };
@@ -1093,6 +1138,9 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         host = std::net::Ipv4Addr::LOCALHOST.into();
     }
     if args.check {
+        history::check(path).context(Preflight(
+            "Cannot read history. Check the SQLite archive and WNC version.",
+        ))?;
         // Manual installs can probe a strict port now. During an in-app
         // switch the original desktop still owns the listener.
         if args.service && !args.check_service && !matches!(port, DashboardPort::Preferred(_)) {
@@ -1128,9 +1176,26 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     }
     #[cfg(all(windows, not(feature = "test-recorder")))]
     desktop::set_keep_running(config.keep_running_on_close);
-    let archive = history::Archive::open(path, &config)
+    let mut archive = history::Archive::open(path, &config)
         .map_err(|e| log::record(dir, format_args!("History unavailable: {e}")))
         .ok();
+    // A blocked rollback may leave the rejected binary in place, even
+    // across restarts. Keep monitoring without deleting history.
+    let (restart, mut restarting) = tokio::sync::watch::channel(false);
+    let mut updates = updates::State::new(restart, path, updating);
+    #[cfg(windows)]
+    let blocked = args
+        .ready_event
+        .as_deref()
+        .is_some_and(|s| s.starts_with(ready::BLOCKED_EVENT));
+    #[cfg(not(windows))]
+    let blocked = false;
+    updates.install_paused |= blocked;
+    if (updating || updates.install_paused)
+        && let Some(archive) = &mut archive
+    {
+        archive.defer_retention();
+    }
     let history = archive
         .as_ref()
         .map(history::Archive::restore)
@@ -1138,7 +1203,6 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
     let mut observers = Vec::new();
     Server::sync_observers(&mut observers, &config, archive.as_ref(), &secrets).await;
     let (live, worker) = Server::worker(path, &secrets, &config, history, &hooks, &observers);
-    let (restart, mut restarting) = tokio::sync::watch::channel(false);
     let server = Server {
         path: path.to_owned(),
         raw,
@@ -1150,11 +1214,11 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
         auth,
         archive,
         hooks,
-        updates: updates::State::new(restart, path),
+        updates,
     };
     let server = Arc::new(AsyncMutex::new(server));
     #[cfg(windows)]
-    if let Some(name) = args.ready_event.clone() {
+    if let Some(name) = args.ready_event.clone().filter(|_| !updating) {
         let monitor = server.clone();
         tokio::spawn(async move {
             for _ in 0..300 {
@@ -1168,22 +1232,43 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
                     }
                 };
                 if ready && ready::Ready::signal(&name).is_ok() {
-                    if updating {
-                        let mut server = monitor.lock().await;
-                        let path = server.path.clone();
-                        server.auth.finish_migration(&path);
-                    }
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         });
     }
-    updates::start(server.clone());
+    if !updating {
+        updates::start(server.clone());
+    }
     let app = router(server.clone(), host);
     let listening = async {
         tokio::select! {
-            result=listen(host,port,dir,app)=>result,
+            result=listen(host,port,dir,app,
+                #[cfg(windows)]
+                candidate.map(|name| (name, deadline)),
+                async {
+                #[cfg(windows)]
+                if let Some(name) = candidate {
+                    if let Err(error) = updates::confirm_startup(&server, name, deadline).await {
+                        if !ready::Ready::helper_gone(name) {
+                            return Err(error);
+                        }
+                        // Nobody is left to restore the old process. Keep polling,
+                        // but leave retention suspended until manual verification.
+                        log::record(dir, "Update helper disappeared. Monitoring continues. Verify the installation and follow the rollback marker steps in OPERATIONS.md.");
+                        let mut state = server.lock().await;
+                        state.updates.busy = false;
+                        state.updates.install_paused = true;
+                        // Never reseed or downgrade credentials after binding the listener.
+                        if state.auth.publish_pending(path).is_err() {
+                            log::record(dir, "Dashboard locked. Restart WNC to retry credential storage.");
+                        }
+                    }
+                    updates::start(server.clone());
+                }
+                Ok(())
+            })=>result,
             _=restarting.changed()=>Ok(())
         }
     };
@@ -1256,6 +1341,8 @@ async fn listen(
     requested: DashboardPort,
     dir: &std::path::Path,
     app: Router,
+    #[cfg(windows)] candidate: Option<(&str, std::time::Instant)>,
+    on_bound: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     let mut port = requested.initial();
     let mut reported = false;
@@ -1284,10 +1371,24 @@ async fn listen(
                     );
                     reported = true;
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let retry = std::time::Duration::from_secs(3);
+                #[cfg(windows)]
+                if let Some((name, deadline)) = candidate
+                    && !ready::Ready::helper_gone(name)
+                {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    anyhow::ensure!(
+                        !remaining.is_zero(),
+                        Preflight("Cannot bind dashboard port")
+                    );
+                    tokio::time::sleep(retry.min(remaining)).await;
+                    continue;
+                }
+                tokio::time::sleep(retry).await;
             }
         }
     };
+    on_bound.await?;
     log::record(
         dir,
         format_args!("Dashboard listening on http://{}/", listener.local_addr()?),

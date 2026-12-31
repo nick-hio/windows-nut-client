@@ -67,10 +67,20 @@ jobs:
       - name: Exercise the local monitor with shutdown replaced by a recorder
         run: ./tests/integration.ps1 ./target/debug/wnc.exe
       - name: Check the update restart and rollback helper
-        run: ./tests/update.ps1 ./target/release/wnc.exe
+        run: ./tests/update.ps1 ./target/release/wnc.exe -LiveHandoff
+      - name: Check upgrades and rollback from the first published Windows helper
+        if: github.event_name == 'pull_request' && github.event.action != 'closed'
+        run: |
+          $previous = Join-Path $env:RUNNER_TEMP 'wnc-v0.2.222.exe'
+          Invoke-WebRequest 'https://github.com/nick-hio/windows-nut-client/releases/download/v0.2.222/wnc.exe' -OutFile $previous -MaximumRetryCount 2
+          if ((Get-FileHash $previous -Algorithm SHA256).Hash -ne 'f706956075658f2ae15fd1d069792f458df70a159745f535b945f2032e9d5bf1') {
+            throw 'Unexpected v0.2.222 executable'
+          }
+          ./tests/update.ps1 ./target/release/wnc.exe -Previous $previous -LiveHandoff
+          "WNC_PUBLISHED_HELPER=$previous" >> $env:GITHUB_ENV
       - name: Check Windows service installation and restart
         shell: powershell
-        run: .\tests\install.ps1
+        run: .\tests\install.ps1 -Published $env:WNC_PUBLISHED_HELPER
       - uses: actions/upload-artifact@v4
         if: github.event.action == 'closed' && github.event.pull_request.merged && github.base_ref == 'main'
         with:

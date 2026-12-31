@@ -53,6 +53,8 @@ For a shared environment login, save the server address and port before adding `
 
 ### Change or recover a password
 
+If the log reports an unsupported dashboard database version, use a compatible WNC release. Password reset cannot replace a newer database.
+
 Sign out and select **Forgot password?**. In PowerShell on the monitor PC, run `.\wnc.exe --reset-password` in its installation directory. Use an elevated terminal for the service. Include the original `--config` path if applicable. Paste the single-use code within ten minutes and create a new password. This revokes all sessions without interrupting polling.
 
 WNC remembers the first startup even if you leave the password unset. Changing, adding or removing `WNC_ADMIN_TOKEN` later has no effect. Once initialized, you can remove the initial value from your environment and `.env`. It cannot be used as a bearer token. Sessions expire after 12 hours or a restart.
@@ -78,17 +80,19 @@ On **Overview**, select a UPS beside **Power history** and choose **15 min**, **
 History for additional devices refreshes about every 30 seconds and when their power state changes. If a refresh fails, the last chart stays visible with a warning. “At least” means the first available reading was already on battery.
 
 - **Power history** plots battery charge and UPS load. Amber shows battery operation. Violet marks gaps during updates.
-- **Power events** lists the latest status changes, including when power returned. Event numbers count from the start of the available history window, up to 24 hours.
+- **Power Events** lists the latest status changes, including when power returned. Event numbers count from the start of the available history window, up to 24 hours.
 
-**History** shows the **Outage timeline** and **Power history** together, even with one UPS. Each row shows one device over the same time range. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power events** by UPS or event type.
+**History** shows the **Outage Timeline** and **Power history** together, even with one UPS. Each row shows one device and its current role. Hover over or tap a colored interval to see the power state and exact times. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power Events** by UPS or event type.
 
 ![Time controls, outage timeline and power history chart for four simulated UPS devices](docs/history.png)
 
-Select a UPS name on the timeline or choose a saved source above the chart. Choose a range from 15 minutes to 24 hours. The date and slider set the end of that range in your selected time zone. Use the arrows to skip to adjacent windows with readings for the selected UPS. **Now** returns to the most recent readings. Expand **Readings** for individual polls. The overview condenses steady readings to 30-second intervals.
+Select a UPS name on the timeline or choose a saved source above the chart. Choose a range from 15 minutes to 24 hours. Set **Start** to a date and time in your selected time zone. Drag the slider to adjust the start within that day. If the clocks go back, use the slider to select the second occurrence of a time. Use the arrows to skip to adjacent windows with readings for the selected UPS. **Now** returns to the most recent readings. The overview condenses steady readings to 30-second intervals.
+
+Expand **Readings** for individual polls. Choose **Per page** separately for **Power Events** and **Readings**. The browser remembers each choice.
 
 WNC stores readings in `config.yaml.sqlite3` beside the configuration. New setups keep **90 days** of readings. Upgrades preserve your settings, including unlimited history. If WNC recreates a missing configuration beside an existing history database, it keeps all readings.
 
-In **History** under **Retention**, enter a number of days or leave the field blank to keep all readings. When you set a limit, WNC deletes older readings across all UPS sources on save and then hourly.
+In **History → Settings** under **Retention (days)**, enter a number of days or leave the field blank to keep all readings. When you set a limit, WNC deletes older readings across all UPS sources on save and then hourly.
 
 A storage warning means WNC could not save readings. It retries on the next poll and buffers up to 256 failed writes in memory. Longer outages can lose readings. The graph marks gaps in recorded data. Only fresh polls can trigger shutdown.
 
@@ -165,7 +169,7 @@ Run this example from the executable folder. Create the configuration folder fir
 ```
 
 - `--no-window` skips the desktop window and tray icon. Keep the terminal open. Press Ctrl+C to stop.
-- `--check` validates existing settings and credentials without writing files or starting the monitor.
+- `--check` checks settings, credentials and the history schema without starting the monitor or changing stored data.
 - A separate `.lock` file prevents two monitors from using the same configuration.
 
 ### Troubleshooting
@@ -186,9 +190,42 @@ Run `Stop-Service WindowsNUTMonitor`, `Start-Service WindowsNUTMonitor` or `Rest
 
 Windows x64 builds check GitHub at startup and every six hours. In **Preferences**, select **Check for updates** or **Install now**. Automatic installation defaults to off. Enable it and save a weekday and time in the monitor PC’s local time zone. The monitor must be running during that minute.
 
-Polling continues while WNC downloads the release, checks the GitHub asset SHA-256 digest and validates the configuration with the staged binary. Installation requires fresh mains power, an idle shutdown policy and confirmation that queued readings were saved. If the history database stays unavailable, WNC keeps monitoring and defers installation. A scheduled install waits up to an hour for mains power. If the final checks fail, use **Install now** or wait for the next scheduled install. Editing the configuration or restarting cancels that pending install. Manual installs can be retried on mains power. The service or desktop process restarts with its existing settings. Sign in again. Check **History** for the highlighted monitoring gap.
+Polling continues while WNC downloads the release, checks its GitHub SHA-256 digest and runs `--check` with the new binary. The check rejects unreadable credentials, unsupported database versions and incompatible history layouts. Service installation also checks the destination archive. If it is damaged, stop WNC and move the archive and its SQLite sidecar files together to a private backup before retrying.
 
-Use a private, writable directory with one monitor per executable. If startup fails, the helper tries to restore the previous binary. Automatic installation skips that release after rollback. You can retry manually after WNC has saved the previous update gap in SQLite. After updating a terminal launch, use Task Manager to stop the restarted process. If needed, stop the service, restore a trusted `wnc.exe` from backup, run `.\wnc.exe --check` and start it again.
+Installation requires fresh mains power, idle shutdown rules, any required secondary registration and confirmation that queued readings were saved. If history storage stays unavailable, WNC keeps monitoring and defers installation. A scheduled install waits up to an hour for power, idle rules and registration. Editing settings or restarting cancels that wait. If the final checks fail, use **Install now** on mains power or wait for the next scheduled install.
+
+The service or desktop process restarts with its existing settings. The new monitor must bind the dashboard port, load credentials and save a main UPS poll and the update gap. Outside dry run it also needs a fresh power reading and any required secondary registration. WNC retries failed live polls early and delays history cleanup until acceptance. Refresh any open dashboard tabs to load the new controls. Sign in again and check **History** for the highlighted monitoring gap.
+
+**If startup fails**
+
+Check `monitor.log`. The helper tries to restore the previous binary. The restored monitor can resume polling while history storage is unavailable. If Windows blocks rollback, the new helper tries to restart the installed monitor with cleanup suspended. Check the running version and verify that monitoring resumed.
+
+When v0.2.222 runs the new executable’s preflight check, the running monitor holds the configuration lock. If both the dashboard database and the legacy password file are missing, the check stops the update. Restore the saved credentials before retrying. Do not move these files during an update. If they disappear after this check, v0.2.222 cannot detect the loss and a restart can use the original setup token or open a passwordless dashboard on loopback.
+
+When upgrading from v0.2.222, the new monitor records its version as soon as it locks the configuration. If Windows blocks rollback, service recovery can restart a monitor that reported a startup error. A service stopped by the old helper after a timeout can stay stopped. Desktop installs have no automatic fallback. Check the service or desktop process and start WNC manually if needed.
+
+Later updates record the incoming version in `config.yaml.rollback` before handoff. WNC keeps the original monitor running if it cannot save this marker or if the saved dashboard credentials are missing or differ from the running monitor. The v0.2.222 monitor cannot make these checks. Cancellation or a blocked swap restores the previous marker. The helper clears it on acceptance. If the marker remains after a five-second wait, the monitor keeps polling with installs and cleanup paused. If the helper exits after the old monitor stops but before starting another one, start WNC manually.
+
+After rollback or an interruption before the swap, automatic installs may skip that version. After verifying monitoring and storage, use **Install now** to retry once the previous update gap is saved.
+
+**If installs and history cleanup are paused**
+
+WNC protects `wnc.previous.exe` when the marker names the running version or cannot be read or validated. You can still check for releases. The pause survives restarts. If WNC could not save the marker after losing its helper, back up the previous executable before restarting.
+
+To keep the running version, verify its live readings and saved history. On mains power, sign in and select **Preferences → Keep this version**. Review the warning before confirming. WNC checks the saved settings, dashboard credentials, UPS status and history before clearing a marker that names this version. The saved cleanup policy takes effect immediately. Automatic installs resume if enabled. The next install can replace the previous executable.
+
+**Manual recovery**
+
+Use these steps if you cannot confirm recovery in Preferences or want to restore a different version. **Keep this version** is available only if the rollback marker identified the running version at startup. If the helper removed it late, you can still confirm recovery. A changed or unreadable marker blocks confirmation. If you use `--config`, use the same path for validation and restart. The marker and database names follow that configuration filename.
+
+1. Check the running version, dashboard access, live readings and saved history.
+2. Stop WNC. After a terminal launch, use Task Manager to stop the restarted process. Back up the entire private directory, including SQLite sidecar files.
+3. To keep a verified version, move the rollback marker to the backup. Otherwise restore a trusted copy of `wnc.exe`, usually `wnc.previous.exe`. Check file permissions if the marker was unreadable.
+4. Run `.\wnc.exe --check` and start WNC. Verify live readings and history again.
+
+If `config.yaml.update` persists, check `monitor.log` and restore access to the history database so WNC can save the gap. If the marker itself is corrupt and the gap cannot be recovered, stop WNC and move that marker to the backup. Restart WNC and verify new readings. The missing gap may remain unmarked.
+
+Use a private, writable directory with one monitor per executable. Rollback replaces only the executable. It does not undo database changes. If WNC reports an incompatible database, keep the files together and use a compatible version.
 
 ## Development
 
@@ -220,6 +257,10 @@ python dev/test_simulate.py
 The integration test uses a simulated UPS. The `test-recorder` build requires `--record-shutdown` and records shutdown requests to a file. **Never install it for protection.**
 
 To test the window and tray, sign in to Windows with Explorer running. Run `.\tests\desktop.ps1 .\target\release\wnc.exe`. It uses an isolated dry-run configuration.
+
+Keep in-app updates compatible with the previous executable. Both SQLite files currently use `user_version = 0`. Test changes against existing data and a failed restart. For an incompatible migration, build and verify a separate copy, keep the original usable for rollback and publish the new format only after acceptance. Never copy an active SQLite file without its pending transactions.
+
+Keep the readiness event names in `src/ready.rs` compatible with shipped helpers. Candidates have 15 seconds on desktop and 30 seconds as a service. A blocked restore must keep polling with installs and cleanup paused.
 
 Open pull requests against `dev`. Windows CI checks pull requests and pushes to `dev` and `main`. CI also checks the Windows service, update helper and runtime linkage.
 
