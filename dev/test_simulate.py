@@ -513,10 +513,13 @@ class SimulationTest(unittest.TestCase):
             while True:
                 status = api(port, "status", token)
                 rack = status["additional"][0]
-                if status["action"] == "pending" and rack["state"]["power"] == "on_battery":
+                # The archive can finish loading after the first live readings.
+                if (status["action"] == "pending" and rack["state"]["power"] == "on_battery"
+                        and len(status["history"]) >= 120):
                     break
                 if time.monotonic() >= deadline:
-                    self.fail("Expected simulated readings and a pending countdown")
+                    self.fail("Expected a pending countdown, rack on battery and 120 history samples. "
+                              f"Got {status['action']}, {rack['state']['power']} and {len(status['history'])} samples.")
                 time.sleep(0.1)
             self.assertFalse(status["dry_run"])
             self.assertEqual(status["rules"]["action"], "hibernate")
@@ -524,7 +527,6 @@ class SimulationTest(unittest.TestCase):
             self.assertEqual((status["host"], status["port"]), ("192.0.2.10", 3493))
             self.assertEqual((rack["host"], rack["port"]), ("2001:db8::20", 4493))
             self.assertEqual(status["additional"][1]["host"], "127.0.0.1")
-            self.assertGreaterEqual(len(status["history"]), 120)
             doc = api(port, "config", token)
             self.assertIn("2001:db8::20", doc["yaml"])
             api(port, "test-connection", token, dict(revision=doc["revision"], config=doc["config"]))
