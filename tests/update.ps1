@@ -8,7 +8,7 @@ if ($LiveHandoff) {
     if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run the live handoff on a disposable CI runner' }
     $scenarios += 'live'
 }
-function Get-RestartStatus($root, $loginBody, $live) {
+function Get-RestartStatus($root, $loginBody, $live, [switch]$WaitForArchive) {
     for ($i=0; $i -lt 60; $i++) {
         $log = Get-Content "$root/monitor.log" -Raw -ErrorAction SilentlyContinue
         if ($log -match 'Dashboard listening on (http://127\.0\.0\.1:\d+)/') { break }
@@ -21,10 +21,11 @@ function Get-RestartStatus($root, $loginBody, $live) {
     for ($i=0; $i -lt 60; $i++) {
         $status = Invoke-RestMethod "$base/api/status" -Headers @{Authorization="Bearer $token"}
         if ($status.history.Count -and $status.history[0].update -and (!$live -or $status.state.power -eq 'online')) {
-            return $status
+            if (!$WaitForArchive -or $status.archive_available) { return $status }
         }
         Start-Sleep -Milliseconds 100
     }
+    if ($WaitForArchive -and !$status.archive_available) { throw 'Published monitor archive unavailable after restart' }
     throw 'Missing history or live power after restart'
 }
 
@@ -258,9 +259,9 @@ with sqlite3.connect(sys.argv[1]) as db:
             $credentials | Set-Content "$root/.env" -Encoding ascii
             $client = Start-Process $helperPath -ArgumentList '--no-window --port 0' -PassThru
             try {
-                $restored = Get-RestartStatus $root $loginBody $live
-                if ($restored.updates.current -ne '0.2.222' -or $restored.history[0].update -ne $gapStart -or
-                    !$restored.archive_available -or $restored.dry_run) {
+                # v0.2.222 exposes history before its first archive write completes.
+                $restored = Get-RestartStatus $root $loginBody $live -WaitForArchive
+                if ($restored.updates.current -ne '0.2.222' -or $restored.history[0].update -ne $gapStart -or $restored.dry_run) {
                     throw 'Published monitor could not reopen the upgraded data'
                 }
                 # v0.2.222 validates the staged executable while still running.
