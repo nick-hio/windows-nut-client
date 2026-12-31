@@ -3,6 +3,7 @@
 import argparse
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection, HTTPException
+from ipaddress import ip_address
 import json
 import math
 import os
@@ -167,14 +168,27 @@ class NutServer(socketserver.ThreadingTCPServer):
         self.states[ups] = mode, overrides, time.monotonic()
 
 
-def seed_history(directory, port):
+def endpoint(value):
+    name, _, address = value.partition("=")
+    host, _, port = address.rpartition(":")
+    if name not in DEVICES or not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise argparse.ArgumentTypeError("Expected UPS=IP:PORT, for example rack=192.168.1.20:3493")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if "%" in host:
+        raise argparse.ArgumentTypeError("Use an IP address without a scope ID")
+    return name, (str(ip_address(host)), int(port))
+
+
+def seed_history(directory, endpoints):
     # Match history::Point and Nut::source. Only create the temporary archive.
     now = int(time.time() * 1000)
     with closing(sqlite3.connect(directory / "config.yaml.sqlite3")) as db, db:
         db.execute("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT NOT NULL, "
                    "PRIMARY KEY(source,at)) WITHOUT ROWID")
         for index, (ups, (_, _, load, _)) in enumerate(DEVICES.items()):
-            source = f"{ups} @ {HOST}:{port}"
+            host, port = endpoints[ups]
+            source = f"{ups} @ {host}:{port}"
             for step in range(120):
                 at = now - (120 - step) * 30000
                 # Rack is on battery on both sides of WNC's startup gap.
@@ -240,31 +254,35 @@ def runtime_directory():
 
 
 @contextmanager
-def simulation(state="online", record=False):
+def simulation(state="online", record=False, *, endpoints=None, action="shutdown", delay=60):
     executable = build()
     with runtime_directory() as directory, NutServer() as nut:
         # WNC reads .env beside both the executable and the configuration.
         binary = shutil.copy2(executable, directory)
         port = nut.server_address[1]
+        endpoints = {name: (HOST, port) for name in DEVICES} | (endpoints or {})
         config = directory / "config.yaml"
         main, *additional = DEVICES
-        monitors = "".join(f"  - host: {HOST}\n    port: {port}\n    ups: {name}\n" for name in additional)
+        monitors = "".join(f'  - host: "{endpoints[name][0]}"\n    port: {endpoints[name][1]}\n    ups: {name}\n'
+                           for name in additional)
         if monitors:
             monitors = "additional:\n" + monitors
         config.write_text(f"""nut:
-  host: {HOST}
-  port: {port}
+  host: "{endpoints[main][0]}"
+  port: {endpoints[main][1]}
   ups: {main}
 {monitors}poll_seconds: 1
 history_days: 90
 shutdown:
   dry_run: {str(not record).lower()}
+  action: {action}
+  delay_seconds: {delay}
   battery_below: 25
   runtime_below_seconds: 300
 """)
-        seed_history(directory, port)
+        seed_history(directory, endpoints)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("NUT_", "WNC_"))}
-        env.update(WNC_HOST=HOST, NUT_USERNAME="demo", NUT_PASSWORD="simulation")
+        env.update(WNC_HOST=HOST, WNC_SIMULATOR_PORT=str(port), NUT_USERNAME="demo", NUT_PASSWORD="simulation")
         nut.change([state])
         command = [binary, "--record-shutdown", "--port", "0"]
         threading.Thread(target=nut.serve_forever, daemon=True).start()
@@ -388,9 +406,17 @@ def screenshots(url, output, sync_playwright, show_backup):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", choices=MODES, default="online", help="initial office UPS state")
-    parser.add_argument("--record", action="store_true", help="start with dry run off, recording power actions")
+    parser.add_argument("--endpoint", type=endpoint, action="append", metavar="UPS=IP:PORT",
+                        help="display a custom address for one UPS (repeat for other devices)")
+    parser.add_argument("--live", "--record", action="store_true", help="show Live and record power actions")
+    parser.add_argument("--action", choices=["shutdown", "sleep", "hibernate"], default="shutdown",
+                        help="power action for ordinary outages")
+    parser.add_argument("--delay", type=int, default=60, metavar="SECONDS",
+                        help="countdown length, 0 for immediate action (default 60)")
     parser.add_argument("--screenshots", type=Path, metavar="DIR", help="capture documentation views and exit")
     args = parser.parse_args()
+    if not 0 <= args.delay <= 604800:
+        parser.error("--delay must be between 0 and 604800 seconds")
     if args.screenshots:
         try:
             from playwright.sync_api import sync_playwright
@@ -398,7 +424,8 @@ def main():
             parser.error("Screenshots need Playwright. See dev/README.md.")
     elif sys.stdin is None:
         parser.error("No stdin. Pipe 'wait 600' to hold the dashboard open for ten minutes.")
-    with simulation(args.state, args.record) as (nut, directory, port, process):
+    with simulation(args.state, args.live, endpoints=dict(args.endpoint or []),
+                    action=args.action, delay=args.delay) as (nut, directory, port, process):
         url = f"http://{HOST}:{port}/"
         if not args.screenshots:
             token = api(port, "login", body={})["token"]

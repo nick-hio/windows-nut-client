@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 from unittest.mock import DEFAULT, patch
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 from simulate import DEVICES, api, runtime_directory, simulation
 
@@ -120,7 +120,7 @@ class SimulationTest(unittest.TestCase):
             self.assertFalse((directory / "original.txt").exists())
 
     def test_missing_device_password_keeps_main_running(self):
-        def missing_login(directory, port):
+        def missing_login(directory, endpoints):
             path = directory / "config.yaml"
             raw = path.read_text().replace("    ups: rack\n", f"""    ups: rack
     authenticate: true
@@ -502,6 +502,38 @@ class SimulationTest(unittest.TestCase):
                         self.fail(f"Expected {expected}/{action}, got {status['state']['power']}/{status['action']}")
                     time.sleep(0.1)
                 self.assertEqual((directory / "requests.txt").exists(), action == "sent")
+
+    def test_screenshot_settings_use_the_local_recorder(self):
+        command = [*CLI, "--live", "--state", "countdown", "--action", "hibernate", "--delay", "180",
+                   "--endpoint", "office=192.0.2.10:3493", "--endpoint", "rack=[2001:db8::20]:4493"]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as cli:
+            port = urlparse(cli.stdout.readline().removeprefix("Dashboard: ").strip()).port
+            token = api(port, "login", body={})["token"]
+            deadline = time.monotonic() + 10
+            while True:
+                status = api(port, "status", token)
+                rack = status["additional"][0]
+                # The archive can finish loading after the first live readings.
+                if (status["action"] == "pending" and rack["state"]["power"] == "on_battery"
+                        and len(status["history"]) >= 120):
+                    break
+                if time.monotonic() >= deadline:
+                    self.fail("Expected a pending countdown, rack on battery and 120 history samples. "
+                              f"Got {status['action']}, {rack['state']['power']} and {len(status['history'])} samples.")
+                time.sleep(0.1)
+            self.assertFalse(status["dry_run"])
+            self.assertEqual(status["rules"]["action"], "hibernate")
+            self.assertEqual(status["rules"]["delay_seconds"], 180)
+            self.assertEqual((status["host"], status["port"]), ("192.0.2.10", 3493))
+            self.assertEqual((rack["host"], rack["port"]), ("2001:db8::20", 4493))
+            self.assertEqual(status["additional"][1]["host"], "127.0.0.1")
+            query = urlencode({"source": "rack @ 2001:db8::20:4493"})
+            self.assertGreaterEqual(len(api(port, "history?" + query, token)["history"]), 120)
+            doc = api(port, "config", token)
+            self.assertIn("2001:db8::20", doc["yaml"])
+            api(port, "test-connection", token, dict(revision=doc["revision"], config=doc["config"]))
+            cli.communicate("quit\n", timeout=10)
+            self.assertEqual(cli.returncode, 0)
 
     def test_cli_sessions(self):
         command = [*CLI, "--state", "low"]

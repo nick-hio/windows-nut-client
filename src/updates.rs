@@ -144,7 +144,7 @@ impl State {
         Self {
             current: CURRENT,
             latest: None,
-            rollback: rollback.filter(|tag| newer(tag).ok().flatten().is_some()),
+            rollback: rollback.and_then(|tag| newer(&tag).ok().flatten()),
             supported: SUPPORTED,
             install_paused: pause.is_some(),
             can_resume,
@@ -816,6 +816,8 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, deadline: Opti
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+    draft: bool,
+    prerelease: bool,
     assets: Vec<Asset>,
 }
 #[derive(Deserialize)]
@@ -823,13 +825,42 @@ struct Asset {
     name: String,
     digest: Option<String>,
 }
-fn newer(tag: &str) -> Result<Option<String>> {
+fn stable_version(tag: &str) -> Result<Version> {
     let v = Version::parse(tag.strip_prefix('v').unwrap_or(tag))?;
     ensure!(
         v.major == 0 && v.pre.is_empty() && v.build.is_empty(),
         "Expected a stable 0.y.z release"
     );
+    Ok(v)
+}
+fn newer(tag: &str) -> Result<Option<String>> {
+    let v = stable_version(tag)?;
     Ok((v > Version::parse(CURRENT)?).then(|| v.to_string()))
+}
+
+// Each release is a complete replacement. GitHub's "latest" label and
+// publication order can both disagree with the highest stable version.
+fn newest_release(mut fetch: impl FnMut(usize) -> Result<(Vec<Release>, bool)>) -> Result<Release> {
+    let mut best = None;
+    let mut page = 1;
+    loop {
+        let (releases, more) = fetch(page)?;
+        for release in releases {
+            if !release.draft
+                && !release.prerelease
+                && let Ok(version) = stable_version(&release.tag_name)
+                && best.as_ref().is_none_or(|(current, _)| version > *current)
+            {
+                best = Some((version, release));
+            }
+        }
+        if !more {
+            return best
+                .map(|(_, release)| release)
+                .context("No stable 0.y.z release available");
+        }
+        page += 1;
+    }
 }
 // Hash while writing to a private temporary file. Windows opens it unshared,
 // without an .exe name, and deletes it on close even if this process dies.
@@ -880,16 +911,21 @@ fn stage(
         .output_buffer_size(16384)
         .build()
         .new_agent();
-    let response = agent
-        .get(format!(
-            "https://api.github.com/repos/{REPO}/releases/latest"
-        ))
-        .header("User-Agent", "Windows-NUT-Client")
-        .call();
-    if matches!(response, Err(ureq::Error::StatusCode(404))) {
-        anyhow::bail!("No published release available yet");
-    }
-    let release: Release = response?.body_mut().read_json()?;
+    let release = newest_release(|page| {
+        let mut response = agent
+            .get(format!(
+                "https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}"
+            ))
+            .header("User-Agent", "Windows-NUT-Client")
+            .call()?;
+        // Keep all requests on the fixed repository URL, even across pages.
+        let more = response
+            .headers()
+            .get_all("link")
+            .iter()
+            .any(|h| h.to_str().is_ok_and(|links| links.contains("rel=\"next\"")));
+        Ok((response.body_mut().read_json()?, more))
+    })?;
     let version = newer(&release.tag_name)?;
     if !install || version.is_none() || version.as_deref() == rejected {
         return Ok((version, None));
@@ -1563,6 +1599,61 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn skips_intermediate_releases_and_keeps_the_winning_asset() {
+    let release = |tag: &str| Release {
+        tag_name: tag.into(),
+        draft: false,
+        prerelease: false,
+        assets: vec![Asset {
+            name: "wnc.exe".into(),
+            digest: Some(tag.into()),
+        }],
+    };
+    let selected = newest_release(|page| match page {
+        1 => Ok((
+            vec![
+                release("v0.9999.9"),
+                release("v0.9999.8"),
+                Release {
+                    draft: true,
+                    ..release("v0.9999.12")
+                },
+            ],
+            true,
+        )),
+        2 => Ok((
+            vec![
+                release("invalid"),
+                release("v0.9999.10"),
+                release("v0.9999.11-rc.1"),
+                Release {
+                    prerelease: true,
+                    ..release("v0.9999.11")
+                },
+                release("v1.0.0"),
+                release("v0.9998.99"),
+            ],
+            false,
+        )),
+        _ => unreachable!(),
+    })
+    .unwrap();
+    assert_eq!(
+        newer(&selected.tag_name).unwrap().as_deref(),
+        Some("0.9999.10")
+    );
+    assert_eq!(selected.assets[0].digest.as_deref(), Some("v0.9999.10"));
+    assert!(newest_release(|_| Ok((vec![release("v1.0.0")], false))).is_err());
+    assert!(
+        newest_release(|page| {
+            ensure!(page == 1, "Incomplete release list");
+            Ok((vec![release("v0.9999.9")], true))
+        })
+        .is_err()
+    );
 }
 
 #[test]

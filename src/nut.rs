@@ -103,7 +103,15 @@ pub(super) fn escape(value: &str) -> String {
 }
 
 pub(super) async fn connect(nut: &Nut, secrets: &Secrets) -> Result<BufReader<TcpStream>> {
-    let mut socket = BufReader::new(TcpStream::connect((nut.host.as_str(), nut.port)).await?);
+    let endpoint = (nut.host.as_str(), nut.port);
+    // The simulator can display arbitrary addresses. Never dial them, even
+    // for discovery, login or a connection test from the settings editor.
+    #[cfg(feature = "test-recorder")]
+    let endpoint = match std::env::var_os("WNC_SIMULATOR_PORT") {
+        Some(port) => ("127.0.0.1", port.to_string_lossy().parse::<u16>()?),
+        None => endpoint,
+    };
+    let mut socket = BufReader::new(TcpStream::connect(endpoint).await?);
     if nut.authenticate {
         let (user, password) = match (&nut.username, &nut.password) {
             (Some(user), Some(password)) => (user.as_str(), password.as_str()),
