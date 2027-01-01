@@ -2330,12 +2330,6 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
   wnc-reel span { height: 38px; }
 }
 
-@media(max-width:930px){
- #dashboard:has(#archive:not([hidden])) aside {display:flex;flex-flow:row wrap;justify-content:space-between;padding:10px 14px;}
- #dashboard:has(#archive:not([hidden])) aside nav {order:3;width:100%;flex-wrap:nowrap;gap:4px}
- #dashboard:has(#archive:not([hidden])) aside nav button {flex:1 1 25%;padding:6px 0;font-size:clamp(12px,3.3vw,15px)}
- #dashboard:has(#archive:not([hidden])) .local {display:none;}
-}
 @media(max-width:760px){
  #dashboard:has(#archive:not([hidden])) main {margin:0 6px 6px;padding:12px 8px;}
  #archive .heading {flex-wrap:nowrap; gap:6px; padding:0 4px;}
@@ -2353,12 +2347,9 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 @media(max-width:370px){
  #archive .heading button svg {display:none;}
  #archive .heading button {padding-inline:6px;}
- #dashboard:has(#archive:not([hidden])) aside {padding-inline:8px;}
 }
 @media(max-width:490px) {
- #dashboard:has(#archive:not([hidden])) aside nav button {flex-direction:column;gap:3px;min-height:46px;}
  #timeline .timelineRow button {justify-content:flex-start;}
- #dashboard:has(#archive:not([hidden])) aside {gap:4px;padding:6px 10px 8px;}
 }
 #timeline .timelineRow:not(.timelineKey) { min-height:61px; }
 #dayPop .popFoot { font-variant-numeric:tabular-nums; }

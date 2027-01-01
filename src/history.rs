@@ -945,12 +945,14 @@ impl Archive {
     }
 }
 // The calendar has about 30 pixels per day. Summarize up to a week
-// in half-hour cells, even if a device changes state every second.
+// in quarter-hour cells, even if a device changes state every second.
 // Blank cells have no readings. An outage always survives a recovery.
 fn calendar(db: &Connection, name: &str, end: i64, minutes: u16) -> anyhow::Result<String> {
-    const CELL: i64 = 30 * 60_000;
+    const CELL: i64 = 15 * 60_000;
     let start = end - i64::from(minutes.clamp(1, 7 * 1440)) * 60_000;
-    let mut cells = vec![None; ((end - start + CELL - 1) / CELL) as usize];
+    // Local midnight falls on a quarter-hour boundary even in Kathmandu.
+    let origin = start.div_euclid(CELL) * CELL;
+    let mut cells = vec![None; ((end - origin + CELL - 1) / CELL) as usize];
     let mut earlier = false;
     let priority = |power| match power {
         Power::Online => 1,
@@ -962,13 +964,16 @@ fn calendar(db: &Connection, name: &str, end: i64, minutes: u16) -> anyhow::Resu
         if point.at < start {
             earlier = true;
         } else if point.at < end {
-            let cell = &mut cells[((point.at - start) / CELL) as usize];
+            let cell = &mut cells[((point.at - origin) / CELL) as usize];
             if cell.is_none_or(|old| priority(point.power) > priority(old)) {
                 *cell = Some(point.power);
             }
         }
     })?;
-    Ok(serde_json::json!({"start":start, "cells":cells, "earlier":earlier}).to_string())
+    Ok(
+        serde_json::json!({"start":origin, "cell_ms":CELL, "cells":cells, "earlier":earlier})
+            .to_string(),
+    )
 }
 
 #[test]
@@ -996,7 +1001,7 @@ fn calendar_preserves_brief_outages_and_empty_cells() {
         serde_json::from_str(&calendar(&db, "office", 5_401_000, 90).unwrap()).unwrap();
     assert_eq!(
         result["cells"],
-        serde_json::json!(["on_battery", null, "unknown"])
+        serde_json::json!(["on_battery", null, null, null, "unknown", null, null])
     );
     assert_eq!(result["earlier"], true);
 }

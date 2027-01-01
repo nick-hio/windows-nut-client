@@ -92,7 +92,7 @@
         this.setAttribute("aria-valuemin", 0);
         this.setAttribute("aria-valuemax", this.size - 1);
         this.onkeydown = (event) => {
-          const by = { ArrowUp: -1, ArrowDown: 1, PageUp: -5, PageDown: 5 }[event.key];
+          const by = { ArrowUp: 1, ArrowDown: -1, PageUp: 5, PageDown: -5 }[event.key];
           if (by) {
             event.preventDefault();
             return this.move(by);
@@ -112,7 +112,11 @@
           "wheel",
           (event) => {
             event.preventDefault();
-            this.move(Math.sign(event.deltaY));
+            if (event.deltaMode) return this.move(Math.sign(event.deltaY));
+            const pixels = (this.scrollPixels ?? 0) + event.deltaY;
+            const rows = Math.trunc(pixels / 40);
+            this.scrollPixels = pixels % 40;
+            if (rows) this.move(rows);
           },
           { passive: false },
         );
@@ -231,10 +235,10 @@
     const segments = [];
     data.cells.forEach((power, index) => {
       if (!power) return;
-      const start = data.start + (index * HOUR) / 2;
+      const start = data.start + index * data.cell_ms;
       const last = segments.at(-1);
-      if (last?.power === power && last.end === start) last.end += HOUR / 2;
-      else segments.push({ start, end: start + HOUR / 2, power });
+      if (last?.power === power && last.end === start) last.end += data.cell_ms;
+      else segments.push({ start, end: start + data.cell_ms, power });
     });
     return segments;
   }
@@ -257,7 +261,7 @@
       const param = summary ? "calendar" : "timeline";
       api("history?" + param + "=" + span + "&end=" + until + "&source=" + encodeURIComponent(name))
         .then((data) => {
-          const segments = summary ? calendarSegments(data) : powerSegments(data.history, first);
+          const segments = summary ? calendarSegments(data) : powerSegments(data.history, first, true);
           const earlier = summary ? data.earlier : data.older != null || data.history[0]?.at < first;
           for (const { day, key, item } of days) {
             if (cache.get(key) !== item) continue;
@@ -439,7 +443,7 @@
       }
     }
 
-    function begin(event, kind) {
+    function begin(event, kind, seek) {
       stop();
       live();
       const g = (busy = {
@@ -447,6 +451,8 @@
         el,
         kind,
         x0: event.clientX,
+        y0: event.clientY,
+        seek,
         x: event.clientX,
         s: state.start,
         e: state.end,
@@ -454,7 +460,7 @@
         size: span(),
         moved: false,
       });
-      g.off = event.clientX - el.getBoundingClientRect().left - x(kind === "end" ? g.e : g.s);
+      g.off = event.clientX - el.getBoundingClientRect().left - x(seek ?? (kind === "end" ? g.e : g.s));
       el.setPointerCapture(event.pointerId);
       el.classList.add("dragging");
       el.dataset.drag = kind;
@@ -560,7 +566,7 @@
       const g = busy;
       if (g?.el !== el || g.id !== event.pointerId) return;
       g.x = event.clientX;
-      if (!g.moved && Math.abs(g.x - g.x0) < 3) return;
+      if (!g.moved && Math.abs(g.x - g.x0) < Math.max(3, Math.abs(event.clientY - g.y0))) return;
       g.moved = g.dirty = true;
       if (Math.abs(g.x - g.heldX) > 2) hold(g);
     });
@@ -626,6 +632,11 @@
     const middle = hit ? (hit.start + hit.end) / 2 : at;
     return Math.round(middle / MIN - state.range / 2) * MIN;
   }
+  function commitKey(event) {
+    if (!event.repeat) return commit();
+    clearTimeout(wheelEnd);
+    wheelEnd = setTimeout(commit, 160);
+  }
   function edgeKeys(grip) {
     grip.addEventListener("keydown", (event) => {
       if (!state || busy) return;
@@ -639,7 +650,7 @@
       event.preventDefault();
       event.stopPropagation();
       moveEdge(edge, to);
-      commit();
+      commitKey(event);
     });
   }
   function windowKeys(event) {
@@ -647,7 +658,7 @@
     const by = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
     if (by) {
       preview(state.start + by * (event.shiftKey ? 15 : 1) * MIN);
-      commit();
+      commitKey(event);
     } else if (event.key === "PageUp" || event.key === "PageDown") state.step(event.key === "PageUp" ? 1 : -1);
     else if (event.key === "End") state.latest();
     else return false;
@@ -689,10 +700,8 @@
   }
   // The strip shows three whole days and never an empty day after today.
   // Near midnight it waits before it changes days, so small moves do not make it jump.
-  let middleDay = null,
-    pinned = null;
+  let middleDay = null;
   function days() {
-    if (pinned) return pinned;
     const middle = (state.start + state.end) / 2,
       slack = (busy ? 6 : 1) * HOUR;
     if (
@@ -713,7 +722,12 @@
         if (g.kind === "pan") preview(centerAt(at, (5 * (fine.t.to - fine.t.from)) / fine.width()));
       },
     });
-    coarse = makeTrack(over, { home: days, draw: drawOver, snap: 5, stepped: true });
+    coarse = makeTrack(over, {
+      home: days, draw: drawOver, snap: 5, stepped: true,
+      tap(g) {
+        if (g.seek != null) preview(g.seek);
+      },
+    });
   }
 
   function drawRuler() {
@@ -877,22 +891,21 @@
     (grip ?? pane).focus({ preventScroll: true, focusVisible: false });
     fine.begin(event, grip ? grip.dataset.grip : "pan");
   });
-  // Press anywhere in the day to go there, then drag to scrub.
+  // Let the browser distinguish a tap from scrolling the page.
+  heads.addEventListener("click", (event) => {
+    const head = event.target.closest("[data-day]");
+    if (!head || !state || busy) return;
+    const delta = (+head.dataset.day - time.day(state.start)) / DAY;
+    if (delta) state.shift(delta);
+  });
   over.addEventListener("pointerdown", (event) => {
-    if (event.button || busy || !state || !event.isPrimary) return;
+    if (event.button || busy || !state || !event.isPrimary || event.target.closest("[data-day]")) return;
     event.preventDefault();
     pane.focus({ preventScroll: true, focusVisible: false });
-    // A day name goes to that day at the same time of day.
-    const head = event.target.closest("[data-day]");
-    if (head) return state.shift((+head.dataset.day - time.day((state.start + state.end) / 2)) / DAY);
-    const at = coarse.at(event.clientX),
-      px = coarse.x(state.start) - 6,
-      to = coarse.x(state.end) + 6,
-      x = event.clientX - over.getBoundingClientRect().left;
-    pinned = { from: coarse.t.from, to: coarse.t.to };
-    if (x < px || x > to) preview(centerAt(at, (5 * (coarse.t.to - coarse.t.from)) / coarse.width()));
-    coarse.begin(event, "move");
-    pinned = null;
+    const x = event.clientX - over.getBoundingClientRect().left;
+    const outside = x < coarse.x(state.start) - 6 || x > coarse.x(state.end) + 6;
+    const seek = outside ? centerAt(coarse.at(event.clientX), (5 * (coarse.t.to - coarse.t.from)) / coarse.width()) : undefined;
+    coarse.begin(event, "move", seek);
   });
   for (const grip of grips) {
     edgeKeys(grip);
@@ -1013,7 +1026,8 @@
 
   root.refreshBounds = () => {
     if (!state) return;
-    $("dayForward").disabled = $("now").disabled = isLatest();
+    $("now").disabled = isLatest();
+    $("dayForward").disabled = time.day(state.start) >= time.day(state.now - state.range * MIN);
     $("dayBack").disabled = state.start <= 0;
     if (pop.matches(":popover-open")) {
       const today = time.day(state.now);

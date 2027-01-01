@@ -1611,6 +1611,18 @@ test("timeline only draws observed power states within the requested window", ()
   ]);
 });
 
+test("daily previews retain isolated outages and join observations across midnight", () => {
+  const segments = runInNewContext(read("history.js") + "\npowerSegments");
+  const history = [
+    {at:95, power:"online"}, {at:105, power:"on_battery"},
+    {at:125, power:"online", gap:true}, {at:140, power:"forced_shutdown"},
+  ];
+  assert.deepEqual(structuredClone(segments(history, 100, true)), [
+    {start:95, end:105, power:"online"}, {start:105, end:106, power:"on_battery"},
+    {start:125, end:140, power:"online"}, {start:140, end:141, power:"forced_shutdown"},
+  ]);
+});
+
 test("timeline aligns devices, filters events and ignores late replies after drill-down", async () => {
   const app = dashboard();
   const { ui, replies, reads } = app;
@@ -2399,6 +2411,8 @@ test("time navigation keeps one UPS chart and timeline together and previews wit
   assert.equal(model.time.midnight(day + 86400000) - model.time.midnight(day), 23 * 3600000);
   assert.equal(ui.traversal.model.time.local(ui.traversal.model.start), "2026-03-08T11:00");
   assert.equal(model.time.parse("2026-03-08T02:15"), undefined);
+  assert.equal(model.time.parse("2026-03-08T02:15", true), Date.parse("2026-03-08T07:15Z"));
+  assert.equal(model.time.parse("2026-03-08T11:00", true), Date.parse("2026-03-08T15:00Z"));
   model.jump("2026-03-08T02:15");
   assert.equal(ui.traversal.model.time.local(ui.traversal.model.start), "2026-03-08T11:00");
   const count = reads.length;
@@ -2537,6 +2551,27 @@ test("moving the ruler while a UPS switch loads keeps the requested source", asy
   assert.match(reads.at(-2), new RegExp("end=" + moved.end + "&source=rack&minutes=60"));
   assert.equal(ui.traversal.model.start, moved.start);
   assert.equal(ui.sourceFilter.value, "rack");
+});
+
+test("rapid range changes keep the midpoint of a freely positioned window", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-26T12:00Z");
+  await app.login({...dry, generated_at_ms:end + 86400000});
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(data, data);
+  await ui.historyNav.onclick();
+  await ui.traversal.model.commit();
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  const first = ui.timeline360.onclick();
+  const until = end - 1350000;
+  replies.push({...data, end:until, start:until-900000});
+  await ui.timeline15.onclick();
+  release(data);
+  await first;
+  assert.match(reads.at(-1), new RegExp("end=" + until + "&source=.*&minutes=15"));
+  assert.equal(ui.traversal.model.range, 15);
 });
 
 test("live ranges stay live and rapid ruler changes accumulate until a response arrives", async () => {

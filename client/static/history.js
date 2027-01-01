@@ -319,21 +319,32 @@ function endOfDay(date, format) {
 
 // Each segment needs two observed boundaries. Never colour downtime,
 // the unobserved start of a window, or time after the last sample.
-function powerSegments(history, start) {
+function powerSegments(history, start, preview = false) {
   const segments = [];
   let previous;
   for (const point of history) {
+    if (preview && point.gap) markOutage(previous);
     if (previous && !point.gap && point.at > start) {
       const last = segments.at(-1);
       if (last && last.end === previous.at && last.power === previous.power) {
         last.end = point.at;
       } else {
-        segments.push({ start: Math.max(previous.at, start), end: point.at, power: previous.power });
+        // Daily previews share one preceding sample. Keep the observed
+        // interval over midnight instead of cutting a gap between days.
+        segments.push({ start: preview ? previous.at : Math.max(previous.at, start), end: point.at, power: previous.power });
       }
     }
     previous = point;
   }
+  if (preview) markOutage(previous);
   return segments;
+
+  // A single outage reading before a gap has no observed duration.
+  function markOutage(point) {
+    if (!point || point.at < start || !["on_battery", "low_battery", "forced_shutdown"].includes(point.power)) return;
+    if (segments.at(-1)?.power === point.power && segments.at(-1).end === point.at) return;
+    segments.push({start:point.at, end:point.at + 1, power:point.power});
+  }
 }
 
 function timelineBar(segments, start, end) {
@@ -514,14 +525,18 @@ function archiveEvents(events, names, sources, initialSource) {
 
 // A wall-clock time has no offset. Try both sides of a possible clock change
 // and round-trip the input to reject a skipped time. Prefer the first match.
-function zonedMinute(value, local) {
+function zonedMinute(value, local, advanceGap = false) {
   const utc = Date.parse(value + "Z");
   if (!Number.isFinite(utc)) return;
+  let afterGap;
   for (const probe of [utc - 86400000, utc + 86400000]) {
     const offset = Date.parse(local(probe) + "Z") - probe;
     const at = utc - offset;
     if (local(at) === value) return at;
+    // Only advance a skipped time if neither offset matched the requested clock.
+    if (advanceGap && local(at) > value) afterGap = at;
   }
+  return afterGap;
 }
 
 // Calendar keys are UTC dates used only as day numbers. The actual bounds
@@ -541,7 +556,7 @@ function historyClock() {
     }
     return bounds.get(key);
   }
-  return {clock, zoned, day, midnight, local, parse:value => zonedMinute(value, local)};
+  return {clock, zoned, day, midnight, local, parse:(value, advanceGap) => zonedMinute(value, local, advanceGap)};
 }
 
 // Keep previews local. Only a completed gesture requests detailed readings.
@@ -584,7 +599,7 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
       const key = time.day(state.start) + days * 86400000;
       const wall = new Date(key).toISOString().slice(0, 10) + "T" + time.clock(state.start);
       // If the target hour was skipped, advance by the clock change.
-      state.set(time.parse(wall) ?? state.start + days * 86400000);
+      state.set(time.parse(wall, true));
       return state.commit();
     },
     step(by) {
@@ -618,8 +633,9 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
     $("timeline" + m).onclick = () => {
       // Keep the chosen start for a calendar jump. Zoom a freely positioned
       // window around its midpoint, and keep a latest window at the present.
-      if (pendingArchive || anchor != null || live || data.end >= state.now) return navigate({range:m});
-      return navigate({range:m, end:Math.min(state.now, state.start + (state.range + m) * 30000)});
+      const requested = pendingArchive ?? {start:anchor, end:live ? null : data.end, range};
+      if (requested.start != null || requested.end == null || requested.end >= state.now) return navigate({range:m});
+      return navigate({range:m, end:Math.min(state.now, requested.end + (m - requested.range) * 30000)});
     };
   }
   root.render?.();
@@ -725,7 +741,11 @@ async function loadArchive({end, source, range = 60, start}, filterEvents = fals
     });
   } catch (error) {
     if (active()) {
-      $("traversal").model?.reset();
+      const root = $("traversal");
+      if (root.model) {
+        root.model.reset();
+        root.render?.();
+      }
       $("notice").textContent = error.message;
     }
   } finally {

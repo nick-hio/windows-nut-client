@@ -65,11 +65,12 @@ For assertions, wait for the expected state as in [the integration test](test_si
 
 ## Capture documentation screenshots
 
-Only screenshot capture needs Playwright and its Chromium headless shell.
+Screenshot capture and the optional History interaction tests use Playwright and its Chromium headless shell.
 
 ```powershell
 python -m pip install playwright
 python -m playwright install chromium --only-shell
+python dev/test_traversal.py
 python dev/simulate.py --screenshots target/screenshots
 python dev/simulate.py --live --state countdown --action hibernate --delay 180 --endpoint office=192.168.10.20:3493 --endpoint rack=192.168.10.21:3494 --endpoint network=192.168.10.22:3493 --endpoint studio=192.168.10.23:3493 --screenshots target/countdown
 ```
