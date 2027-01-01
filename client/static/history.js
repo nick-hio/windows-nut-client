@@ -66,12 +66,29 @@ function chartPoints(points, key, x, width) {
   return result;
 }
 
+// Keep the position on the container so a live SVG redraw preserves the guide.
+function chartHover(plot) {
+  const hide = () => plot.style.removeProperty("--guide-x");
+  plot.onpointerleave = plot.onpointercancel = hide;
+  plot.onpointermove = event => {
+    const svg = plot.firstElementChild;
+    if (!svg?.viewBox) return hide();
+    const rect = svg.getBoundingClientRect();
+    const {width, height} = svg.viewBox.baseVal;
+    const x = (event.clientX - rect.left) * width / rect.width;
+    const y = (event.clientY - rect.top) * height / rect.height;
+    if (x < chartLeft || x > width - chartRight || y < chartTop || y > height - chartBottom) return hide();
+    plot.style.setProperty("--guide-x", x + "px");
+  };
+}
+
+const chartLeft = 50, chartRight = 54, chartTop = 14, chartBottom = 28;
 function chart(points, intervals, start, end, width, time, fill = "fill") {
   const w = Math.max(250, width),
     h = 230,
-    left = 50,
-    right = w - 54,
-    bottom = h - 28;
+    left = chartLeft,
+    right = w - chartRight,
+    bottom = h - chartBottom;
   const max = points.reduce((max, p) => Math.max(max, Math.ceil(p.load / 100) * 100), 100);
   const x = (at) => left + ((right - left) * (at - start)) / (end - start);
   const y = (value) => bottom - ((bottom - 20) * value) / max;
@@ -127,7 +144,7 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
         <text x="${right + 7}" y="${y(last[key]) + 4 + offset}" class="${key}">${Math.round(last[key])}%</text>`;
     }
   }
-  return svg + "</svg>";
+  return svg + `<path class="chartGuide" d="M0 ${chartTop}V${bottom}"/></svg>`;
 }
 
 // Replacing equal markup repeats layout, paint and icon requests.
@@ -381,6 +398,9 @@ function timelineHover(bar, segments, start, end) {
       tip.segment = segment;
       tip.textContent = labels[segment.power] + "\n" + time(segment.start) + " – " + time(segment.end);
     }
+    tip.style.setProperty("--guide-x", event.clientX + "px");
+    tip.style.setProperty("--bar-top", rect.top + "px");
+    tip.style.setProperty("--bar-height", rect.height + "px");
     tip.hidden = false;
     const {offsetWidth: width, offsetHeight: height} = tip;
     tip.style.left = Math.max(8, Math.min(event.clientX - width / 2, innerWidth - width - 8)) + "px";
@@ -610,7 +630,6 @@ async function loadArchive({end, source, range = 60, start}, filterEvents = fals
   updateNavigation?.(pendingArchive);
   const active = () => current === session && request === archiveRequest && page === "archive";
   const devices = [lastStatus, ...(lastStatus.additional ?? [])];
-  $("manageDevices").onclick = () => openView("device");
   $("archive").setAttribute("aria-busy", "true");
   try {
     const fetchPage = (until, name, detail) => {

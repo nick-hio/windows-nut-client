@@ -259,8 +259,9 @@ function showMonitors(data) {
       device.append(nut.ups, role, address);
       const history = upsButton(nut, "History for", () => openView("archive", source));
       history.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>History';
-      const settings = upsButton(nut, "Edit", () => openView("device", source, {focusConnection:true}));
-      settings.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg>';
+      const settings = upsButton(nut, "Connection for", () => openView("device", source, {focusConnection:true}));
+      settings.setAttribute("aria-haspopup", "dialog");
+      settings.innerHTML = $("deviceConnection").innerHTML;
       const readings = document.createElement("div");
       readings.className = "monitorStats";
       readings.append(document.createElement("b"), document.createElement("b"), document.createElement("b"));
@@ -370,7 +371,7 @@ function show(data, requestedAt) {
     setText(key + "Value", value / scale + (unit === "%" ? "%" : " " + unit));
   }
   if (page === "device") showDevice(data);
-  if (page === "diagnostics") {
+  if ($("diagnosticDialog").open && !$("health").hidden) {
     showHealth(data);
     if (!diagnostics && !$("diagnosticStatus").textContent) loadDiagnostics();
   }
@@ -609,6 +610,7 @@ async function refresh() {
     plotRequest = plotPage = plotDevices = undefined;
     $("plotSource").value = "";
     if (page === "archive") cancelArchive();
+    $("diagnosticDialog").close();
     clearDiagnostics();
     clearDeviceReading();
     clearInterval(countdown);
@@ -779,7 +781,7 @@ function showUpdates(info) {
     installing = preparing;
   }
   setText("version", "Version " + info.current);
-  setText("monitorClock", info.time_zone ? "Monitor time · " + info.time_zone : "Monitor local time");
+  setText("monitorClock", info.time_zone || "");
   const paused = info.install_paused;
   setText("updateMessage", info.rollback && info.rollback !== info.current
     ? "Version " + info.rollback + " rolled back. " + info.message : info.recovery_message ?? info.message);
@@ -1035,7 +1037,6 @@ function setPage(next) {
   for (const [id, nav] of [
     ["overview", "home"],
     ["device", "deviceNav"],
-    ["diagnostics", "diagnosticsNav"],
     ["archive", "historyNav"],
     ["prefs", "preferences"],
   ]) {
@@ -1051,7 +1052,7 @@ async function openView(next, source, {end, range, focusConnection, filterEvents
   const current = session,
     request = ++editorRequest;
   try {
-    const doc = ["overview", "diagnostics", "archive"].includes(next) ? null : next === "raw" ? edit : await api("config");
+    const doc = ["overview", "archive"].includes(next) ? null : next === "raw" ? edit : await api("config");
     if (current !== session || request !== editorRequest || $("warningDialog").onclose) return;
     if (dirty && !await confirmAction("Discard unsaved changes?", "Discard")) return;
     if (current !== session || request !== editorRequest) return;
@@ -1076,20 +1077,20 @@ async function openView(next, source, {end, range, focusConnection, filterEvents
       if (adding) $("addUps").onclick();
       else if (next === "device" && focusConnection && (!source || savedSelection() === source)) openConnection();
       else if (next === "device") await refresh();
-      if (next === "diagnostics") await loadDiagnostics();
       if (next === "archive") await loadArchive({end, source, range}, filterEvents);
     }
   } catch (error) {
     if (current === session && request === editorRequest) $("notice").textContent = error.message;
   }
 }
-$("diagnosticsNav").onclick = () => openView("diagnostics");
 $("deviceNav").onclick = () => openView("device");
 $("primaryDevice").onclick = $("pcSource").onclick = () => openView("device", sourceName(lastStatus));
 $("editPrimary").onclick = () => openView("device", sourceName(lastStatus), {focusConnection:true});
 $("addMonitor").onclick = () => openView("device", "add", {focusConnection:true});
 $("openRetention").onclick = () => openView("retention");
 $("historyNav").onclick = () => openView("archive");
+chartHover($("plot"));
+chartHover($("archivePlot"));
 $("plotSource").onchange = () => renderHistory(lastStatus);
 $("allEvents").onclick = async () => {
   await openView("archive", $("plotSource").value, {
@@ -1934,33 +1935,53 @@ function showHealth(data) {
   ]);
 }
 function filterLog() {
+  if (!diagnostics) return;
   const filter = $("logFilter").value.toLowerCase();
-  const entries = diagnostics?.lines?.filter(line => line.toLowerCase().includes(filter));
+  const entries = diagnostics.lines?.filter(line => line.toLowerCase().includes(filter));
   $("logCount").textContent = entries ? entries.length + " of " + diagnostics.lines.length : "";
   $("logLines").textContent = entries ? entries.join("\n") || "No matching entries" : "Log unavailable";
 }
 async function loadDiagnostics() {
   clearDiagnostics();
-  if (!lastStatus) return;
-  showHealth(lastStatus);
+  if (!lastStatus || !$("diagnosticDialog").open) return;
+  const log = !$("monitorLog").hidden;
+  if (!log) showHealth(lastStatus);
   const request = diagnosticRequest;
-  $("diagnosticStatus").textContent = "Reading diagnostics…";
+  $("diagnosticStatus").textContent = log ? "Reading log…" : "Reading diagnostics…";
   try {
     const result = await api("diagnostics");
-    if (request !== diagnosticRequest || page !== "diagnostics") return;
+    if (request !== diagnosticRequest || !$("diagnosticDialog").open) return;
     diagnostics = result;
     $("diagnosticStatus").textContent = "Snapshot · " + formatDate(result.report.generated_at);
-    $("exportReport").disabled = false;
-    showHealth(lastStatus);
-    filterLog();
+    if (log) filterLog();
+    else {
+      $("exportReport").disabled = false;
+      showHealth(lastStatus);
+    }
   } catch (error) {
     if (request === diagnosticRequest) $("diagnosticStatus").textContent = error.message;
   }
 }
+function openDiagnostics(log) {
+  editorRequest++;
+  $("diagnosticTitle").textContent = log ? "Monitor Log" : "Main UPS Diagnostics";
+  $("monitorLog").hidden = !log;
+  $("health").hidden = $("exportReport").hidden = log;
+  $("logFilter").value = "";
+  $("diagnosticDialog").showModal();
+  if (log) $("logFilter").focus();
+  return loadDiagnostics();
+}
+$("openDiagnostics").onclick = () => openDiagnostics(false);
+$("openLog").onclick = () => openDiagnostics(true);
+$("diagnosticClose").onclick = () => $("diagnosticDialog").close();
+$("diagnosticDialog").onclose = () => {
+  if (!$("diagnosticDialog").open) clearDiagnostics();
+};
 $("refreshDiagnostics").onclick = loadDiagnostics;
 $("logFilter").oninput = filterLog;
 $("exportReport").onclick = () => {
-  if (!diagnostics) return;
+  if ($("exportReport").disabled) return;
   const link = document.createElement("a");
   const file = new Blob([JSON.stringify(diagnostics.report, null, 2)], { type: "application/json" });
   link.href = URL.createObjectURL(file);
