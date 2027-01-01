@@ -880,6 +880,12 @@ impl Archive {
     // unknown database fields never reach the browser.
     pub fn page(&self, request: Page) -> anyhow::Result<String> {
         let db = self.reader()?;
+        let name = request.source.unwrap_or_else(|| self.source.clone());
+        let now = chrono::Utc::now().timestamp_millis();
+        let end = request.end.unwrap_or(now).clamp(0, now);
+        if let Some(minutes) = request.calendar {
+            return calendar(&db, &name, end, minutes);
+        }
         let sources = db
             .prepare(
                 "WITH RECURSIVE sources(name) AS (
@@ -891,9 +897,6 @@ impl Archive {
             )?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        let name = request.source.unwrap_or_else(|| self.source.clone());
-        let now = chrono::Utc::now().timestamp_millis();
-        let end = request.end.unwrap_or(now).clamp(0, now);
         let span = i64::from(
             request
                 .timeline
@@ -941,6 +944,63 @@ impl Archive {
         })?)
     }
 }
+// The calendar has about 30 pixels per day. Summarize up to a week
+// in half-hour cells, even if a device changes state every second.
+// Blank cells have no readings. An outage always survives a recovery.
+fn calendar(db: &Connection, name: &str, end: i64, minutes: u16) -> anyhow::Result<String> {
+    const CELL: i64 = 30 * 60_000;
+    let start = end - i64::from(minutes.clamp(1, 7 * 1440)) * 60_000;
+    let mut cells = vec![None; ((end - start + CELL - 1) / CELL) as usize];
+    let mut earlier = false;
+    let priority = |power| match power {
+        Power::Online => 1,
+        Power::Calibrating => 2,
+        Power::Unknown => 3,
+        Power::OnBattery | Power::LowBattery | Power::ForcedShutdown => 4,
+    };
+    query(db, name, start, end, |point| {
+        if point.at < start {
+            earlier = true;
+        } else if point.at < end {
+            let cell = &mut cells[((point.at - start) / CELL) as usize];
+            if cell.is_none_or(|old| priority(point.power) > priority(old)) {
+                *cell = Some(point.power);
+            }
+        }
+    })?;
+    Ok(serde_json::json!({"start":start, "cells":cells, "earlier":earlier}).to_string())
+}
+
+#[test]
+fn calendar_preserves_brief_outages_and_empty_cells() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT);")
+        .unwrap();
+    for (at, power) in [
+        (1, "online"),
+        (1001, "online"),
+        (1002, "on_battery"),
+        (1003, "online"),
+        (3_601_000, "unknown"),
+    ] {
+        db.execute(
+            "INSERT INTO samples VALUES ('office',?1,?2)",
+            params![
+                at,
+                serde_json::json!({"at":at,"power":power,"gap":false}).to_string()
+            ],
+        )
+        .unwrap();
+    }
+    let result: serde_json::Value =
+        serde_json::from_str(&calendar(&db, "office", 5_401_000, 90).unwrap()).unwrap();
+    assert_eq!(
+        result["cells"],
+        serde_json::json!(["on_battery", null, "unknown"])
+    );
+    assert_eq!(result["earlier"], true);
+}
+
 // Preserve the first and last samples of each uninterrupted power state.
 // The last sample bounds the observed span when polling stops or a gap follows.
 fn push_transition(history: &mut Vec<Point>, point: Point) {
@@ -1020,6 +1080,7 @@ fn query(
 
 #[derive(Deserialize)]
 pub struct Page {
+    pub calendar: Option<u16>,
     pub end: Option<i64>,
     pub source: Option<String>,
     // A timeline needs power transitions only, for the requested number of minutes.
@@ -1179,6 +1240,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     count(4);
     let page = archive
         .page(Page {
+            calendar: None,
             end: None,
             timeline: None,
             minutes: None,
@@ -1189,6 +1251,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     assert_eq!(page["older"], now - 2 * DAY);
     let rack_page = archive
         .page(Page {
+            calendar: None,
             end: None,
             timeline: None,
             minutes: None,
@@ -1242,6 +1305,7 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
     }
     let page = |source: &str| -> serde_json::Value {
         let request = Page {
+            calendar: None,
             end: Some(10),
             timeline: None,
             minutes: None,
@@ -1262,6 +1326,7 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
     )
     .unwrap();
     let request = Page {
+        calendar: None,
         end: Some(10),
         timeline: Some(15),
         minutes: None,
@@ -1273,6 +1338,7 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
     assert_eq!(timeline["history"][1]["gap"], true);
     let raw = archive
         .page(Page {
+            calendar: None,
             end: Some(10),
             minutes: Some(15),
             timeline: None,

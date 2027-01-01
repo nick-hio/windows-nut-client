@@ -399,6 +399,7 @@ def screenshots(url, output, sync_playwright, show_backup):
         page.set_viewport_size({"width": 1360, "height": 1250})
         page.locator("#historyNav").click()
         page.locator("#lanes .timelineRow").last.wait_for()
+        page.locator("#ruler .lane.mine").wait_for(state="attached")
         capture("history")
         browser.close()
 

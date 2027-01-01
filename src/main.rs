@@ -805,6 +805,7 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
         .route("/app.js", asset!("app.js", "text/javascript"))
         .route("/controls.js", asset!("controls.js", "text/javascript"))
         .route("/history.js", asset!("history.js", "text/javascript"))
+        .route("/traversal.js", asset!("traversal.js", "text/javascript"))
         .route("/icon.svg", asset!("icon.svg", "image/svg+xml"))
         .route("/favicon.ico", asset!("favicon.ico", "image/x-icon"))
         .route("/icons.svg", asset!("icons.svg", "image/svg+xml"))
