@@ -201,9 +201,18 @@
     paint = 0;
   const cacheKey = (name, day) => day + ":" + name;
 
+  function previewBounds() {
+    // The enlarged ruler can reach past the three days on a narrow phone.
+    const overview = days(), detail = busy?.el === ruler ? fine.t : near();
+    return {
+      from: dayOf(Math.min(overview.from, detail.from)),
+      to: Math.ceil(Math.max(overview.to, detail.to) / DAY) * DAY,
+    };
+  }
+
   function requestBands() {
     if (!state || page !== "archive") return;
-    const { from, to } = days(),
+    const { from, to } = previewBounds(),
       needed = new Set();
     requestedFrom = from;
     requestedTo = to;
@@ -379,6 +388,15 @@
     if (state.start !== start || state.end !== end) changed = true;
   }
   let busy = null; // the gesture in progress on any track
+  function releaseGesture(g) {
+    busy = null;
+    root.gesture = null;
+    g.release();
+    clearTimeout(g.timer);
+    cancelAnimationFrame(g.frame);
+    g.el.classList.remove("dragging");
+    delete g.el.dataset.drag;
+  }
 
   // A strip of time. Its view follows the selection, except during a gesture.
   function makeTrack(el, { home, draw, tap = () => {}, snap = 1, stepped = false, inset = () => 0 }) {
@@ -474,6 +492,7 @@
         size: span(),
         moved: false,
       });
+      root.gesture = new Promise(resolve => { g.release = resolve; });
       g.off = event.clientX - el.getBoundingClientRect().left - x(seek ?? (kind === "end" ? g.e : g.s));
       el.setPointerCapture(event.pointerId);
       el.classList.add("dragging");
@@ -588,11 +607,7 @@
       const g = busy;
       if (g?.el !== el || g.id !== event.pointerId) return;
       if (g.dirty && event.type === "pointerup") apply(g);
-      clearTimeout(g.timer);
-      cancelAnimationFrame(g.frame);
-      busy = null;
-      el.classList.remove("dragging");
-      delete el.dataset.drag;
+      releaseGesture(g);
       sync();
       if (event.type === "pointerup") {
         if (!g.moved) tap(g, at(event.clientX));
@@ -658,7 +673,11 @@
         const distance = Math.max(0, seg.start - at, at - seg.end);
         if (distance >= nearest) continue;
         nearest = distance;
-        middle = seg.end - seg.start <= state.range * MIN ? (seg.start + seg.end) / 2 : at;
+        // A minimum-width marker can extend past the actual outage.
+        const half = state.range * MIN / 2;
+        middle = seg.end - seg.start <= 2 * half
+          ? (seg.start + seg.end) / 2
+          : clamp(at, seg.start + half, seg.end - half);
       }
     }
     return Math.round(middle / MIN - state.range / 2) * MIN;
@@ -833,6 +852,9 @@
     }
     const fromZone = time.zoneName(state.start), toZone = time.zoneName(state.end);
     total.textContent = fromZone === toZone ? duration(state.range) : fromZone + " → " + toZone + " · " + duration(state.range);
+    // A held grip can zoom the fixed edge out of view.
+    if (busy?.zoom && edge === "start" && b + flag > w) total.textContent += " · Ends " + endClock(state.end);
+    if (busy?.zoom && edge === "end" && a < flag) total.textContent += " · Starts " + stamp(state.start);
     total.classList.toggle("lit", !!edge);
     const half = total.offsetWidth / 2;
     total.style.left = clamp((Math.max(0, a) + Math.min(w, b)) / 2, half, w - half) + "px";
@@ -1055,10 +1077,14 @@
   }
 
   function arrange() {
+    const wrap = root.querySelector(".rulerWrap");
     if (phone.matches) {
-      $("older").after($("now"));
+      wrap.after($("older"), $("now"));
       root.querySelector(".duo").after($("timelineRanges"));
-    } else root.querySelector(".duoBar").append($("timelineRanges"), $("now"));
+    } else {
+      wrap.before($("older"));
+      root.querySelector(".duoBar").append($("timelineRanges"), $("now"));
+    }
   }
   phone.addEventListener("change", arrange);
   arrange();
@@ -1095,7 +1121,7 @@
     coarse.sync();
     // While scrubbing across days, load only the previews, never the readings.
     if (busy && !dragRefresh) {
-      const { from, to } = days();
+      const { from, to } = previewBounds();
       if (from !== requestedFrom || to !== requestedTo) {
         dragRefresh = setTimeout(() => {
           dragRefresh = null;
@@ -1118,11 +1144,7 @@
     wheelPosition = null;
     if (busy) {
       const g = busy;
-      busy = null;
-      clearTimeout(g.timer);
-      cancelAnimationFrame(g.frame);
-      g.el.classList.remove("dragging");
-      delete g.el.dataset.drag;
+      releaseGesture(g);
       if (g.el.hasPointerCapture(g.id)) g.el.releasePointerCapture(g.id);
     }
   };
@@ -1155,5 +1177,7 @@
     if (!state || !root.clientWidth) return;
     fine.redraw();
     coarse.redraw();
+    const { from, to } = previewBounds();
+    if (from !== requestedFrom || to !== requestedTo) requestBands();
   }).observe(root);
 })();

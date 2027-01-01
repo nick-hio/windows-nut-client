@@ -30,14 +30,17 @@ class TraversalTest(unittest.TestCase):
 
     def test_keyboard_can_leave_ruler_and_submit_time_once(self):
         page = self.page
-        page.focus("#ruler .frame")
+        page.set_viewport_size({"width": 320, "height": 920})
+        page.click("#dayBack")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        page.focus("#dayForward")
+        page.keyboard.press("Tab")
+        self.assertTrue(page.evaluate('document.activeElement.matches("#ruler .frame")'))
         for key, edge in (("Tab", "start"), ("Tab", "end"), ("Shift+Tab", "start")):
             page.keyboard.press(key)
             self.assertEqual(page.evaluate("document.activeElement.dataset.grip"), edge)
         self.assertTrue(page.evaluate("""document.activeElement.dispatchEvent(new KeyboardEvent(
             "keydown", {altKey:true, key:"ArrowLeft", bubbles:true, cancelable:true}))"""))
-        page.click("#dayBack")
-        page.wait_for_selector("#archive:not([aria-busy])")
         page.click("#dayOpen")
         page.locator("wnc-reel").first.focus()
         page.keyboard.type("09")
@@ -127,6 +130,38 @@ class TraversalTest(unittest.TestCase):
         page.wait_for_selector("#archive:not([aria-busy])")
         self.assertEqual(page.evaluate("traversal.model.time.local(traversal.model.start)"), "2024-11-10T06:55")
 
+        # At one minute, the center of the widened marker is later than the outage.
+        page.evaluate("""() => {
+            const m = traversal.model;
+            m.set(Date.parse("2024-11-10T12:00Z"), 1);
+            return m.commit();
+        }""")
+        page.mouse.click(box["x"] + box["width"] * 31 / 72 + 1.5, box["y"] + 2)
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertTrue(page.evaluate("""traversal.model.start >= Date.parse("2024-11-10T07:00Z") &&
+            traversal.model.end <= Date.parse("2024-11-10T07:05Z")"""))
+
+    def test_resize_fetches_activity_beyond_the_three_day_strip(self):
+        page = self.page
+
+        def online(route):
+            end = int(parse_qs(urlparse(route.request.url).query)["end"][0])
+            start = end - 86400000
+            route.fulfill(json={"end": end, "start": start, "older": 1, "history": [
+                {"at": start, "power": "online"}, {"at": end, "power": "online"},
+            ]})
+
+        page.route("**/api/history?timeline=1440&end=*", online)
+        page.evaluate("""() => {
+            const m = traversal.model;
+            m.set(Date.parse("2024-11-10T12:00Z"), 1440);
+            return m.commit();
+        }""")
+        page.wait_for_load_state("networkidle")
+        with page.expect_request("**/api/history?timeline=1440&end=*&source=office*"):
+            page.set_viewport_size({"width": 320, "height": 920})
+        page.wait_for_function("() => document.querySelector('#ruler .lane.mine')?.getBBox().x === 0")
+
     def test_day_label_sets_start_date_of_overnight_window(self):
         page = self.page
         target = datetime.now(timezone.utc).date() - timedelta(days=2)
@@ -189,7 +224,7 @@ class TraversalTest(unittest.TestCase):
         page.evaluate('traversal.model.jump("2024-09-07T23:00")')
         self.assertEqual(page.locator('[data-grip=end] b').inner_text(), "01:00")
 
-    def test_new_range_supersedes_wheel_and_held_edge(self):
+    def test_range_supersedes_wheel_but_keeps_a_newer_drag(self):
         page = self.page
         # Hold the range response until after the wheel timer would have fired.
         held = []
@@ -203,13 +238,14 @@ class TraversalTest(unittest.TestCase):
         x, y = grip["x"] + grip["width"] - 5, grip["y"] + 50
         page.mouse.move(x, y)
         page.mouse.down()
-        held[0].continue_()
-        page.wait_for_selector("#archive:not([aria-busy])")
+        with page.expect_response("**/api/history?*minutes=360"):
+            held[0].continue_()
+        page.wait_for_load_state("networkidle")
         self.assertEqual(page.evaluate("traversal.model.range"), 360)
         page.mouse.move(x - 12, y)
         page.mouse.up()
         page.wait_for_selector("#archive:not([aria-busy])")
-        self.assertEqual(page.evaluate("traversal.model.range"), 360)
+        self.assertGreater(page.evaluate("traversal.model.range"), 360)
 
     def test_tap_in_a_long_outage_uses_the_pointer_time(self):
         page = self.page

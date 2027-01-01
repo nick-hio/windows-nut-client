@@ -2389,6 +2389,7 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 #archive .tabs { flex: none; flex-wrap: nowrap; }
 #archive .tabs button { padding-inline: 11px; white-space: nowrap; }
 #archive .tabs button:hover { color: var(--accent); }
+#retryArchive { margin-bottom: 12px; }
 #traversal { position: relative; isolation: isolate; font-variant-numeric: tabular-nums; }
 #traversal h2 { white-space: nowrap; }
 #traversal button:disabled { box-shadow: none; transform: none; opacity: .4; cursor: default; }

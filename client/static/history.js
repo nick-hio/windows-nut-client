@@ -707,6 +707,12 @@ async function loadArchive({end, source, range = 60, start, follow = false}, fil
         name === data.source ? data : fetchPage(data.end, name, false))));
       if (!active()) return;
     }
+    // A reply between pointer-down and the first movement must not take
+    // the ruler away from the user. Movement invalidates this request.
+    if ($("traversal").gesture) {
+      await $("traversal").gesture;
+      if (!active()) return;
+    }
     const filter = $("sourceFilter");
     filter.replaceChildren();
     for (const name of new Set([...sources, ...data.sources])) filter.add(new Option(name, name));
@@ -768,8 +774,9 @@ async function loadArchive({end, source, range = 60, start, follow = false}, fil
       $("readingTable").scrollTop = 0;
     });
   } catch (error) {
+    const root = $("traversal");
+    if (active() && root.gesture) await root.gesture;
     if (active()) {
-      const root = $("traversal");
       if (root.model) {
         root.model.reset();
         root.render?.();
