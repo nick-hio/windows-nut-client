@@ -28,6 +28,105 @@ class TraversalTest(unittest.TestCase):
         self.page.click("#historyNav")
         self.page.locator("#ruler .lane.mine").wait_for(state="attached")
 
+    def test_keyboard_can_leave_ruler_and_submit_time_once(self):
+        page = self.page
+        page.focus("#ruler .frame")
+        for key, edge in (("Tab", "start"), ("Tab", "end"), ("Shift+Tab", "start")):
+            page.keyboard.press(key)
+            self.assertEqual(page.evaluate("document.activeElement.dataset.grip"), edge)
+        self.assertTrue(page.evaluate("""document.activeElement.dispatchEvent(new KeyboardEvent(
+            "keydown", {altKey:true, key:"ArrowLeft", bubbles:true, cancelable:true}))"""))
+        page.click("#dayBack")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        page.click("#dayOpen")
+        page.locator("wnc-reel").first.focus()
+        page.keyboard.type("09")
+        page.keyboard.press("Enter")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertFalse(page.evaluate('dayPop.matches(":popover-open")'))
+        self.assertEqual(page.evaluate("traversal.model.time.clock(traversal.model.start).slice(0,2)"), "09")
+
+    def test_late_navigation_script_uses_the_loaded_archive(self):
+        page = self.page
+        held = []
+        page.route("**/traversal.js", held.append, times=1)
+        page.reload(wait_until="commit")
+        page.click("#historyNav")
+        page.wait_for_function("() => !!traversal.model")
+        held.pop().continue_()
+        page.wait_for_selector("#dayLabel:not(:empty)")
+        page.locator("#ruler .lane.mine").wait_for(state="attached")
+
+    def test_calendar_and_grip_focus_while_returning_to_history(self):
+        page = self.page
+        errors, held = [], []
+        page.on("pageerror", errors.append)
+        page.click("#home")
+        page.route("**/api/history?minutes=*", held.append, times=1)
+        page.click("#historyNav")
+        page.locator(".grip").first.focus()
+        page.click("#dayOpen")
+        page.wait_for_selector("#dayPop:popover-open")
+        held.pop().continue_()
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertEqual(errors, [])
+
+    def test_repeated_hour_identifies_both_zones(self):
+        page = self.page
+        page.evaluate("localStorage.setItem('wnc.timeZone', 'America/New_York')")
+        page.reload()
+        page.click("#historyNav")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        page.evaluate("""() => {
+            const m = traversal.model;
+            m.set(Date.parse("2024-11-03T05:59Z"), 15);
+            return m.commit();
+        }""")
+        self.assertIn("EDT → EST", page.locator(".rulerWrap .span").inner_text())
+        page.click("#dayOpen")
+        self.assertIn("01:59 EDT – 01:14 EST", page.locator("#draft").inner_text())
+
+    def test_narrow_resize_keeps_the_opposite_timestamp_in_view(self):
+        page = self.page
+        page.set_viewport_size({"width": 320, "height": 920})
+        page.click("#timeline1440")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        left, right = [grip.bounding_box() for grip in page.locator(".grip").all()]
+        page.mouse.move(left["x"] + left["width"] - 4, left["y"] + 40)
+        page.mouse.down()
+        page.mouse.move(right["x"] + 3, left["y"] + 40)
+        page.wait_for_selector("#ruler.seconds")
+        self.assertTrue(page.locator(".grip").last.evaluate(
+            "el => el.getBoundingClientRect().right <= ruler.getBoundingClientRect().right"))
+        page.mouse.up()
+
+    def test_overview_tap_finds_the_outage_on_the_tapped_row(self):
+        page = self.page
+        page.set_viewport_size({"width": 320, "height": 920})
+
+        def outages(route):
+            query = parse_qs(urlparse(route.request.url).query)
+            end = int(query["end"][0])
+            start = end - 86400000
+            at = start + (420 if query["source"][0].startswith("office") else 465) * 60000
+            route.fulfill(json={"end": end, "start": start, "older": 1, "history": [
+                {"at": start, "power": "online"}, {"at": at, "power": "on_battery"},
+                {"at": at+300000, "power": "online"}, {"at": end-1, "power": "online"},
+            ]})
+
+        page.route("**/api/history?timeline=1440&end=*", outages)
+        page.evaluate("""() => {
+            const m = traversal.model;
+            m.set(Date.parse("2024-11-10T12:00Z"), 15);
+            return m.commit();
+        }""")
+        page.wait_for_function("() => document.querySelector('.overLanes .out')?.getAttribute('d').split('M').length >= 13")
+        box = page.locator(".overLanes").bounding_box()
+        # The 07:00 marker on day two is three pixels wide. The next row has a 07:45 outage.
+        page.mouse.click(box["x"] + box["width"] * 31 / 72 + 1.5, box["y"] + 2)
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertEqual(page.evaluate("traversal.model.time.local(traversal.model.start)"), "2024-11-10T06:55")
+
     def test_day_label_sets_start_date_of_overnight_window(self):
         page = self.page
         target = datetime.now(timezone.utc).date() - timedelta(days=2)
@@ -170,6 +269,7 @@ class TraversalTest(unittest.TestCase):
         page.wait_for_selector("#notice:not(:empty)")
         page.wait_for_selector("#action")
         page.wait_for_selector("#mode")
+        page.wait_for_selector("#retryArchive")
         page.click("#dayOpen")
         page.wait_for_selector("#dayPop:popover-open")
 

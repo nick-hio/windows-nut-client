@@ -2,6 +2,7 @@
 (() => {
   const MIN = 60000,
     DAY = 1440 * MIN;
+  const modified = (event) => event.altKey || event.ctrlKey || event.metaKey;
   const fmt = (options) => new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" }).format;
   const month = fmt({ month: "long", year: "numeric" });
   const full = fmt({ weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -31,6 +32,7 @@
           if (day) this.dispatchEvent(new CustomEvent("pick", { detail: +day.dataset.at }));
         };
         this.grid.onkeydown = (event) => {
+          if (modified(event)) return;
           const at = this.cursor,
             weekday = (new Date(at).getUTCDay() + 6) % 7;
           const to = {
@@ -92,6 +94,7 @@
         this.setAttribute("aria-valuemin", 0);
         this.setAttribute("aria-valuemax", this.size - 1);
         this.onkeydown = (event) => {
+          if (modified(event)) return;
           const by = { ArrowUp: 1, ArrowDown: -1, PageUp: 5, PageDown: -5 }[event.key];
           if (by) {
             event.preventDefault();
@@ -317,21 +320,15 @@
       }
     }
   }
-  function outagesIn(from, to) {
-    const result = [];
-    for (const name of state.sources) {
-      for (const seg of intervals(name, from, to)) {
-        if (["on_battery", "low_battery", "forced_shutdown"].includes(seg.power)) result.push(seg);
-      }
-    }
-    return result;
+  function laneGap(height, count) {
+    return Math.min(height === 26 ? 2 : 5, height / count / 3);
   }
 
   // Draw online first so even a short incident remains visible at day scale.
   // No green baseline through missing data. Calendar strips combine all UPSes.
   function bands(from, to, width, top, height, combined = false) {
     const count = combined ? 1 : state.sources.length;
-    const gap = Math.min(height === 26 ? 2 : 5, height / count / 3);
+    const gap = laneGap(height, count);
     const h = (height + gap) / count - gap;
     const x = (at) => clamp(((at - from) / (to - from)) * width, 0, width);
     const paths = new Map();
@@ -359,14 +356,15 @@
     wheelEnd,
     wheelPosition;
   function preview(start, range) {
-    changed = true;
+    const before = state.start, length = state.range;
     state.set(start, range);
+    if (state.start !== before || state.range !== length) changed = true;
   }
   function commit() {
-    if (!changed) return;
-    changed = false;
     clearTimeout(wheelEnd);
     wheelPosition = null;
+    if (!changed) return;
+    changed = false;
     return state.commit();
   }
   const duration = (r) => [r >= 60 && Math.floor(r / 60) + " h", r % 60 && (r % 60) + " min"].filter(Boolean).join(" ");
@@ -643,10 +641,26 @@
     };
   }
 
-  // Center an outage near the pointer, or the moment itself.
-  function centerAt(at, reach) {
-    const hit = outagesIn(at - reach, at + reach).sort((a, b) => Math.abs(a.start - at) - Math.abs(b.start - at))[0];
-    const middle = hit && hit.end - hit.start <= state.range * MIN ? (hit.start + hit.end) / 2 : at;
+  // Match the drawn row before looking for a nearby outage. Five pixels
+  // on the three-day strip can span more than an hour on a small screen.
+  function centerAt(track, at, clientY) {
+    const detail = track === fine,
+      height = detail ? 47 : 26,
+      y = clientY - (detail ? ruler : lanes).getBoundingClientRect().top - (detail ? 36 : 0),
+      count = state.sources.length,
+      gap = laneGap(height, count),
+      row = Math.floor(((y + gap / 2) * count) / (height + gap)),
+      reach = (5 * (track.t.to - track.t.from)) / track.width();
+    let middle = at, nearest = Infinity;
+    if (y >= 0 && y < height) {
+      for (const seg of intervals(state.sources[row], at - reach, at + reach)) {
+        if (!["on_battery", "low_battery", "forced_shutdown"].includes(seg.power)) continue;
+        const distance = Math.max(0, seg.start - at, at - seg.end);
+        if (distance >= nearest) continue;
+        nearest = distance;
+        middle = seg.end - seg.start <= state.range * MIN ? (seg.start + seg.end) / 2 : at;
+      }
+    }
     return Math.round(middle / MIN - state.range / 2) * MIN;
   }
   function commitKey(event) {
@@ -656,7 +670,7 @@
   }
   function edgeKeys(grip) {
     grip.addEventListener("keydown", (event) => {
-      if (!state || busy) return;
+      if (!state || busy || modified(event)) return;
       const edge = grip.dataset.grip,
         now = state[edge];
       const by =
@@ -671,16 +685,15 @@
     });
   }
   function windowKeys(event) {
-    if (!state || busy) return;
+    if (!state || busy || modified(event)) return;
     const by = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
     if (by) {
       preview(state.start + by * (event.shiftKey ? 15 : 1) * MIN);
       commitKey(event);
     } else if (event.key === "PageUp" || event.key === "PageDown") state.step(event.key === "PageUp" ? 1 : -1);
     else if (event.key === "End") state.latest();
-    else return false;
+    else return;
     event.preventDefault();
-    return true;
   }
   function describe(grip) {
     const edge = grip.dataset.grip,
@@ -703,13 +716,17 @@
     [heads, lanes] = box.children;
   let fine, coarse;
 
+  // The labels widen to include seconds below six minutes. Keep room for
+  // them before a drag begins, while the opposite edge is still fixed.
+  const gripInset = () => parseFloat(getComputedStyle(ruler).getPropertyValue("--seconds-width")) + 4;
+
   // The ruler shows the selection and its neighborhood. Long selections need less of it.
   function near() {
     const k = clamp(Math.log(state.range / 60) / Math.log(24), 0, 1),
       ratio = phone.matches ? 2.4 - 0.7 * k : 3 - 1.7 * k;
     // Leave enough space for both timestamps, including a 24-hour selection on a phone.
     const width = ruler.clientWidth,
-      inset = grips[0].offsetWidth + 4;
+      inset = gripInset();
     const minRatio = width > 2 * inset ? width / (width - 2 * inset) : 1;
     const size = Math.max(45, state.range * Math.max(ratio, minRatio)) * MIN;
     const middle = (state.start + state.end) / 2;
@@ -734,9 +751,9 @@
     fine = makeTrack(ruler, {
       home: near,
       draw: drawRuler,
-      inset: () => grips[0].offsetWidth + 4,
+      inset: gripInset,
       tap(g, at) {
-        if (g.kind === "pan") preview(centerAt(at, (5 * (fine.t.to - fine.t.from)) / fine.width()));
+        if (g.kind === "pan") preview(centerAt(fine, at, g.y0));
       },
     });
     coarse = makeTrack(over, {
@@ -814,7 +831,8 @@
       grip.firstElementChild.textContent = start ? stamp(state.start) : endClock(state.end);
       describe(grip);
     }
-    total.textContent = duration(state.range);
+    const fromZone = time.zoneName(state.start), toZone = time.zoneName(state.end);
+    total.textContent = fromZone === toZone ? duration(state.range) : fromZone + " → " + toZone + " · " + duration(state.range);
     total.classList.toggle("lit", !!edge);
     const half = total.offsetWidth / 2;
     total.style.left = clamp((Math.max(0, a) + Math.min(w, b)) / 2, half, w - half) + "px";
@@ -921,16 +939,16 @@
     pane.focus({ preventScroll: true, focusVisible: false });
     const x = event.clientX - over.getBoundingClientRect().left;
     const outside = x < coarse.x(state.start) - 6 || x > coarse.x(state.end) + 6;
-    const seek = outside ? centerAt(coarse.at(event.clientX), (5 * (coarse.t.to - coarse.t.from)) / coarse.width()) : undefined;
+    const seek = outside ? centerAt(coarse, coarse.at(event.clientX), event.clientY) : undefined;
     coarse.begin(event, "move", seek);
   });
   for (const grip of grips) {
     edgeKeys(grip);
     grip.onfocus = grip.onblur = () => {
-      if (!busy) fine?.redraw();
+      if (state && !busy) fine?.redraw();
     };
   }
-  pane.onkeydown = windowKeys;
+  pane.addEventListener("keydown", windowKeys);
 
   function marks() {
     for (const button of calendar.grid.children) {
@@ -972,7 +990,7 @@
           ? "Latest start is " + plain(latest) + ", " + zoned(latest)
           : plain(start) +
             ", " +
-            stamp(start) +
+            (time.zoneName(start) === time.zoneName(end) ? stamp(start) : zoned(start)) +
             " – " +
             (time.day(end) !== time.day(start) ? dayMonth(time.day(end)) + " " : "") +
             zoned(end);
@@ -993,7 +1011,10 @@
   });
   hours.oninput = minutes.oninput = draft;
   pop.onkeydown = (event) => {
-    if (event.key === "Enter" && event.target.closest("wnc-reel")) apply();
+    if (event.key === "Enter" && !modified(event) && event.target.closest("wnc-reel")) {
+      event.preventDefault();
+      apply();
+    }
   };
   $("show").onclick = apply;
   trigger.popoverTargetElement = pop;
@@ -1124,6 +1145,12 @@
     root.preview();
     requestBands();
   };
+  // A previous visit can already have a model, or this deferred script
+  // can arrive after the first archive response.
+  root.resume = () => {
+    if (!state && root.model) root.render();
+  };
+  if (page === "archive") root.resume();
   new ResizeObserver(() => {
     if (!state || !root.clientWidth) return;
     fine.redraw();

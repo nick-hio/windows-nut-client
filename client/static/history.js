@@ -548,7 +548,9 @@ function zonedMinute(value, local, advanceGap = false) {
 function historyClock() {
   const date = formatter({year:"numeric", month:"2-digit", day:"2-digit"});
   const clock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23"}).format;
-  const zoned = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23", timeZoneName:"short"}).format;
+  const zoneClock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23", timeZoneName:"short"});
+  const zoned = zoneClock.format;
+  const zoneName = at => zoneClock.formatToParts(at).find(part => part.type === "timeZoneName").value;
   const seconds = formatter({hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23"}).format;
   const zonedSeconds = formatter({hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23", timeZoneName:"short"}).format;
   const local = at => calendarDate(date, at) + "T" + clock(at);
@@ -562,7 +564,7 @@ function historyClock() {
     }
     return bounds.get(key);
   }
-  return {clock, zoned, seconds, zonedSeconds, day, midnight, local, parse:(value, advanceGap) => zonedMinute(value, local, advanceGap)};
+  return {clock, zoned, zoneName, seconds, zonedSeconds, day, midnight, local, parse:(value, advanceGap) => zonedMinute(value, local, advanceGap)};
 }
 
 // Keep previews local. Only a completed gesture requests detailed readings.
@@ -679,6 +681,7 @@ function cancelArchive() {
 async function loadArchive({end, source, range = 60, start, follow = false}, filterEvents = false) {
   const current = session, request = ++archiveRequest;
   $("traversal").stopInput?.();
+  $("traversal").resume?.();
   $("retryArchive").hidden = true;
   pendingArchive = {end:follow ? null : end, source, range, start};
   updateNavigation?.(pendingArchive);
@@ -770,14 +773,13 @@ async function loadArchive({end, source, range = 60, start, follow = false}, fil
       if (root.model) {
         root.model.reset();
         root.render?.();
-      } else {
-        const retry = $("retryArchive");
-        retry.hidden = false;
-        retry.onclick = () => {
-          $("notice").textContent = "";
-          return loadArchive({end, source, range, start}, filterEvents);
-        };
       }
+      const retry = $("retryArchive");
+      retry.hidden = false;
+      retry.onclick = () => {
+        $("notice").textContent = "";
+        return loadArchive({end, source, range, start, follow}, filterEvents);
+      };
       $("notice").textContent = error.message;
     }
   } finally {
