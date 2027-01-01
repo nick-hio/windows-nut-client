@@ -2516,6 +2516,29 @@ test("discard and rule saves retain the saved UPS without warning about a delete
   assert.equal(ui.ups.value, "rack");
 });
 
+test("moving the ruler while a UPS switch loads keeps the requested source", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-07-09T10:00:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  const data = {source:"A @ office:3493", sources:["rack"], history:[], start:end-3600000, end};
+  replies.push(data);
+  await ui.historyNav.onclick();
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  ui.sourceFilter.value = "rack";
+  const switching = ui.sourceFilter.onchange();
+  const moved = {...data, start:data.start-60000, end:end-60000};
+  ui.traversal.model.set(moved.start);
+  replies.push({...moved, source:"rack"}, moved);
+  await ui.traversal.model.commit();
+  release({...data, source:"rack"});
+  await switching;
+  assert.match(reads.at(-2), new RegExp("end=" + moved.end + "&source=rack&minutes=60"));
+  assert.equal(ui.traversal.model.start, moved.start);
+  assert.equal(ui.sourceFilter.value, "rack");
+});
+
 test("live ranges stay live and rapid ruler changes accumulate until a response arrives", async () => {
   const app = dashboard();
   const {ui, replies, reads} = app;

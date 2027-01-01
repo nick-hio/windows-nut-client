@@ -555,11 +555,8 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
       length = Math.min(1440, Math.max(1, Math.round(length)));
       start = Math.max(0, Math.min(Math.round(start), state.now - length * 60000));
       if (state.start === start && state.range === length) return;
-      // Retire an earlier request before it moves a handle under the pointer.
-      if (pendingArchive) {
-        archiveRequest++;
-        finishArchive();
-      }
+      // Ignore the old response but keep its requested UPS until commit or reset.
+      if (pendingArchive) archiveRequest++;
       state.range = length;
       state.start = start;
       state.end = start + length * 60000;
@@ -596,6 +593,7 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
     },
     latest:() => navigate({end:null}),
     reset() {
+      if (pendingArchive) finishArchive();
       Object.assign(state, {start:data.start, end:data.end, range});
       root.preview?.();
     }
