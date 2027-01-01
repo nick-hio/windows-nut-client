@@ -1674,15 +1674,26 @@ button:disabled {
 #variablePanel .tableWrap, #archiveEvents {
   scrollbar-color: #8885ce var(--soft);
 }
-/* A scroll timeline is inactive when the list fits. Keep the last row legible at the end. */
-@supports (animation-timeline: scroll(self)) {
-  #variablePanel .tableWrap, #archiveEvents {
+/* Keep keyboard focus clear of the sticky heading and the fade. */
+#variablePanel .tableWrap { scroll-padding-block: 48px; }
+/* Fade only the rows. The scroll timeline is inactive when the list fits. */
+@supports (animation-timeline: scroll()) {
+  #variablePanel .tableWrap::after, #archiveEvents::after {
+    content: "";
+    display: block;
+    position: sticky;
+    bottom: 0;
+    height: 40px;
+    margin-top: -40px;
+    pointer-events: none;
+    background: linear-gradient(transparent, var(--card));
+    opacity: 0;
     animation: moreRows steps(1, end) both;
-    animation-timeline: scroll(self);
+    animation-timeline: scroll();
   }
   @keyframes moreRows {
-    from { mask-image: linear-gradient(black calc(100% - 40px), transparent); }
-    to { mask-image: none; }
+    from { opacity: 1; }
+    to { opacity: 0; }
   }
 }
 table { width: 100%; text-align: left; border-collapse: collapse; font-variant-numeric: tabular-nums; }

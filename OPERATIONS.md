@@ -158,7 +158,7 @@ At startup or after a failed poll, the API returns HTTP 200 with `unknown` and n
 
 Treat connection failures as unknown too. Check the UTC `sampled_at` for a shorter freshness limit.
 
-To disable access, turn off **Power API** in **Preferences** and save. The endpoint returns HTTP 404 even with a valid token. Monitoring and the dashboard keep working.
+To disable access, turn off **Power API** in **Preferences** and save. The endpoint returns HTTP 404 even when you send an Authorization header. Monitoring and the dashboard keep working.
 
 ## Manage the monitor
 
