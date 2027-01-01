@@ -2393,8 +2393,9 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 #traversal { position: relative; isolation: isolate; font-variant-numeric: tabular-nums; }
 #traversal h2 { white-space: nowrap; }
 #traversal button:disabled { box-shadow: none; transform: none; opacity: .4; cursor: default; }
-.duoBar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.duoBar { display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
 .duoBar h2 { margin-right: auto; }
+.rangeActions { display: flex; align-items: center; gap: 12px; }
 .dayStep { display: flex; gap: 4px; }
 .dayStep button { min-height: 40px; }
 #dayBack, #dayForward { width: 36px; padding: 0; border-color: transparent; background: none; }
@@ -2479,8 +2480,10 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 @media (max-width: 760px) {
   .duoBar { gap: 10px; }
   .duoBar h2 { width: 100%; }
+  .rangeActions { display: none; }
   .dayStep { width: 100%; gap: 8px; }
-  #dayOpen { flex: 1; min-width: 0; }
+  #dayOpen { flex: 1; min-width: 0; padding-block: 2px; }
+  #dayLabel { white-space: normal; text-wrap: balance; line-height: 1.1; }
   #dayBack, #dayForward { width: 44px; border-color: var(--border); background: var(--btn); }
   #over { margin-top: 12px; }
   .overDays div { font-size: 13px; }
@@ -2492,9 +2495,6 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
   .grip { width: 52px; }
   .grip b { font-size: 13px; }
   #archive .timelineKey { margin-top: 6px; }
-}
-@media (min-width: 761px) and (max-width: 1250px) {
-  #now { margin-left: auto; }
 }
 
 #traversal .fault { fill: #c84b62; }

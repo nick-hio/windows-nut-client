@@ -342,6 +342,7 @@
 
   // Draw online first so even a short incident remains visible at day scale.
   // No green baseline through missing data. Calendar strips combine all UPSes.
+  const markerWidth = 3;
   function bands(from, to, width, top, height, combined = false) {
     const count = combined ? 1 : state.sources.length;
     const gap = laneGap(height, count);
@@ -355,7 +356,7 @@
         const power = seg.power;
         const kind =
           power === "online" ? online : power === "calibrating" ? "calibration" : power === "unknown" ? "fault" : "out";
-        const minimum = power === "online" ? 0 : Math.min(3, width);
+        const minimum = power === "online" ? 0 : Math.min(markerWidth, width);
         const a = Math.min(x(seg.start), width - minimum),
           b = Math.max(a + minimum, x(seg.end));
         const path = paths.get(kind) ?? [];
@@ -665,7 +666,7 @@
 
   // Match the drawn row before looking for a nearby outage. Five pixels
   // on the three-day strip can span more than an hour on a small screen.
-  function centerAt(track, at, clientY) {
+  function centerAt(track, at, clientY, markerOnly = false) {
     const detail = track === fine,
       height = detail ? 47 : 26,
       y = clientY - (detail ? ruler : lanes).getBoundingClientRect().top - (detail ? 36 : 0),
@@ -677,6 +678,10 @@
     if (y >= 0 && y < height) {
       for (const seg of intervals(state.sources[row], at - reach, at + reach)) {
         if (!["on_battery", "low_battery", "forced_shutdown"].includes(seg.power)) continue;
+        if (markerOnly) {
+          const left = Math.min(track.x(seg.start), track.width() - markerWidth);
+          if (track.x(at) < left || track.x(at) > Math.max(left + markerWidth, track.x(seg.end))) continue;
+        }
         const distance = Math.max(0, seg.start - at, at - seg.end);
         if (distance >= nearest) continue;
         nearest = distance;
@@ -687,6 +692,7 @@
           : clamp(at, seg.start + half, seg.end - half);
       }
     }
+    if (markerOnly && nearest === Infinity) return;
     return Math.round(middle / MIN - state.range / 2) * MIN;
   }
   function commitKey(event) {
@@ -784,8 +790,10 @@
     });
     coarse = makeTrack(over, {
       home: days, draw: drawOver, snap: 5, stepped: true,
-      tap(g) {
-        if (g.seek != null) preview(g.seek);
+      tap(g, at) {
+        // A stationary tap can hit an outage in the drag margin.
+        const seek = g.seek ?? centerAt(coarse, at, g.y0, true);
+        if (seek != null) preview(seek);
       },
     });
   }
@@ -955,15 +963,19 @@
     (grip ?? pane).focus({ preventScroll: true, focusVisible: false });
     fine.begin(event, grip ? grip.dataset.grip : "pan");
   });
-  // Let the browser distinguish a tap from scrolling the page.
+  // Touch browsers can retarget the first UPS row to the day above it.
+  // Use the actual pointer position before the browser adjusts the click.
+  let pressedHeading = false;
   heads.addEventListener("click", (event) => {
     const head = event.target.closest("[data-day]");
-    if (!head || !state || busy) return;
+    if (!head || !state || busy || (!pressedHeading && event.detail)) return;
     const delta = (+head.dataset.day - time.day(state.start)) / DAY;
     if (delta) state.shift(delta);
   });
   over.addEventListener("pointerdown", (event) => {
-    if (event.button || busy || !state || !event.isPrimary || event.target.closest("[data-day]")) return;
+    if (event.button || busy || !state || !event.isPrimary) return;
+    pressedHeading = event.clientY < lanes.getBoundingClientRect().top;
+    if (pressedHeading) return;
     event.preventDefault();
     pane.focus({ preventScroll: true, focusVisible: false });
     const x = event.clientX - over.getBoundingClientRect().left;
@@ -1039,6 +1051,13 @@
     place();
   });
   hours.oninput = minutes.oninput = draft;
+  pop.addEventListener("focusin", (event) => {
+    if (!event.target.closest(".popBody")) return;
+    const r = event.target.getBoundingClientRect(),
+      top = pop.getBoundingClientRect().top + 3,
+      bottom = pop.querySelector(".popFoot").getBoundingClientRect().top - 3;
+    pop.scrollTop += r.top < top ? r.top - top : Math.max(0, r.bottom - bottom);
+  });
   pop.onkeydown = (event) => {
     if (event.key === "Enter" && !modified(event) && event.target.closest("wnc-reel")) {
       event.preventDefault();
@@ -1073,14 +1092,10 @@
     const first = time.day(state.start),
       last = time.day(state.end - 1);
     if (first === last) return plain(state.start);
-    const same = new Date(first).getUTCMonth() === new Date(last).getUTCMonth();
-    return (
-      (same ? new Date(first).getUTCDate() : dayMonth(first)) +
-      " – " +
-      dayMonth(last) +
-      " " +
-      new Date(last).getUTCFullYear()
-    );
+    const a = new Date(first), b = new Date(last);
+    const start = a.getUTCMonth() === b.getUTCMonth() ? a.getUTCDate() : dayMonth(first);
+    const year = a.getUTCFullYear() === b.getUTCFullYear() ? "" : " " + a.getUTCFullYear();
+    return start + year + " – " + dayMonth(last) + " " + b.getUTCFullYear();
   }
 
   function arrange() {
@@ -1090,7 +1105,7 @@
       root.querySelector(".duo").after($("timelineRanges"));
     } else {
       wrap.before($("older"));
-      root.querySelector(".duoBar").append($("timelineRanges"), $("now"));
+      root.querySelector(".rangeActions").append($("timelineRanges"), $("now"));
     }
   }
   phone.addEventListener("change", arrange);

@@ -180,20 +180,48 @@ class TraversalTest(unittest.TestCase):
         page.wait_for_function("() => document.querySelector('.overLanes .out')?.getAttribute('d').split('M').length >= 13")
         box = page.locator(".overLanes").bounding_box()
         # The 07:00 marker on day two is three pixels wide. The next row has a 07:45 outage.
-        page.mouse.click(box["x"] + box["width"] * 31 / 72 + 1.5, box["y"] + 2)
+        page.touchscreen.tap(box["x"] + box["width"] * 31 / 72 + 1.5, box["y"] + 2)
         page.wait_for_selector("#archive:not([aria-busy])")
         self.assertEqual(page.evaluate("traversal.model.time.local(traversal.model.start)"), "2024-11-10T06:55")
 
-        # At one minute, the center of the widened marker is later than the outage.
+        # The marker also sits inside the selection's six-pixel drag margin.
         page.evaluate("""() => {
             const m = traversal.model;
-            m.set(Date.parse("2024-11-10T12:00Z"), 1);
+            m.set(Date.parse("2024-11-10T08:24Z"), 1);
             return m.commit();
         }""")
         page.mouse.click(box["x"] + box["width"] * 31 / 72 + 1.5, box["y"] + 2)
         page.wait_for_selector("#archive:not([aria-busy])")
         self.assertTrue(page.evaluate("""traversal.model.start >= Date.parse("2024-11-10T07:00Z") &&
             traversal.model.end <= Date.parse("2024-11-10T07:05Z")"""))
+
+        # A touch in the first row of a different day must seek that outage,
+        # even when the browser targets the day heading for the synthetic click.
+        page.evaluate('traversal.model.jump("2024-11-10T12:00")')
+        page.touchscreen.tap(box["x"] + box["width"] * 7 / 72 + 1.5, box["y"] + 2)
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertTrue(page.evaluate("""traversal.model.start >= Date.parse("2024-11-09T07:00Z") &&
+            traversal.model.end <= Date.parse("2024-11-09T07:05Z")"""))
+
+    def test_calendar_keyboard_focus_stays_visible_in_landscape(self):
+        page = self.page
+        page.set_viewport_size({"width": 640, "height": 320})
+        page.evaluate('traversal.model.jump("2025-01-15T09:00")')
+        page.click("#dayOpen")
+        for key in ("Tab", "Shift+Tab", "ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown"):
+            page.keyboard.press(key)
+            self.assertTrue(page.evaluate("""() => {
+                const r = document.activeElement.getBoundingClientRect();
+                return r.top >= dayPop.getBoundingClientRect().top &&
+                    r.bottom <= dayPop.querySelector(".popFoot").getBoundingClientRect().top;
+            }"""), key)
+
+    def test_cross_year_selection_fits_both_dates_on_mobile(self):
+        page = self.page
+        page.set_viewport_size({"width": 320, "height": 920})
+        page.evaluate('traversal.model.jump("2024-12-31T23:30")')
+        self.assertEqual(page.locator("#dayLabel").text_content(), "31 Dec 2024 – 1 Jan 2025")
+        self.assertTrue(page.evaluate("dayOpen.scrollWidth <= dayOpen.clientWidth"))
 
     def test_resize_fetches_activity_beyond_the_three_day_strip(self):
         page = self.page
