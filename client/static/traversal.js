@@ -173,7 +173,7 @@
   const stamp = (at) => state.range < 6 ? time.seconds(at) : clock(at);
   const zoned = (at) => state.range < 6 ? time.zonedSeconds(at) : time.zoned(at);
   const endClock = (at) => {
-    if (at !== time.midnight(time.day(state.start) + DAY)) return stamp(at);
+    if (clock(at) !== "00:00" || at !== time.midnight(time.day(state.start) + DAY)) return stamp(at);
     return state.range < 6 ? "24:00:00" : "24:00";
   };
 
@@ -1047,8 +1047,10 @@
     $("now").disabled = isLatest();
     $("dayForward").disabled = time.day(state.start) >= time.day(state.now - state.range * MIN);
     $("dayBack").disabled = state.start <= 0;
-    if (!busy && state.now - requestedAt >= 30000) {
+    if (!busy && requestedAt != null &&
+        (state.now - requestedAt >= 30000 || time.day(state.now) !== time.day(requestedAt))) {
       requestBands();
+      coarse.sync();
       drawRuler();
     }
     if (pop.matches(":popover-open")) {

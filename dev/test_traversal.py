@@ -52,6 +52,44 @@ class TraversalTest(unittest.TestCase):
         page.wait_for_selector("#archive:not([aria-busy])")
         self.assertEqual(page.evaluate("traversal.model.start"), start)
 
+    def test_navigation_uses_the_pending_window(self):
+        page = self.page
+        held = []
+        page.route("**/api/history?*minutes=360", held.append, times=1)
+        page.click("#timeline360")
+        page.locator("#ruler .frame").press("ArrowLeft")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        held.pop().continue_()
+        self.assertEqual(page.evaluate("traversal.model.range"), 360)
+
+        page.click("#dayBack")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        page.route("**/api/history?*minutes=360", held.append, times=1)
+        now = page.evaluate("""() => {
+            document.getElementById("now").click();
+            dayBack.click();
+            return traversal.model.now;
+        }""")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        held.pop().continue_()
+        self.assertEqual(page.evaluate("traversal.model.end"), now - 86400000)
+
+    def test_strip_advances_when_status_crosses_midnight(self):
+        page = self.page
+        labels = page.locator(".overDays")
+        before = labels.inner_text()
+        page.evaluate("traversal.updateBounds(traversal.model.now + 86400000)")
+        self.assertNotEqual(labels.inner_text(), before)
+
+    def test_end_grip_shows_the_actual_hour_when_midnight_is_skipped(self):
+        page = self.page
+        page.evaluate("localStorage.setItem('wnc.timeZone', 'America/Santiago')")
+        page.reload()
+        page.click("#historyNav")
+        page.locator("#ruler .lane.mine").wait_for(state="attached")
+        page.evaluate('traversal.model.jump("2024-09-07T23:00")')
+        self.assertEqual(page.locator('[data-grip=end] b').inner_text(), "01:00")
+
     def test_new_range_supersedes_wheel_and_held_edge(self):
         page = self.page
         # Hold the range response until after the wheel timer would have fired.

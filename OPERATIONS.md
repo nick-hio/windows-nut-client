@@ -92,6 +92,7 @@ Select a UPS name on the timeline or choose a saved source above the chart. Each
 
 - Drag the selection along the strip to move across days. Drag the enlarged ruler to move in smaller steps.
 - Drag either purple edge to change the range from 1 minute to 24 hours. Hold an edge to zoom in. With the ruler or an edge focused, use the arrow keys for one-minute steps or **Shift** and an arrow for 15 minutes.
+- On the ruler, **Page Up** and **Page Down** move to the next or previous window with readings. **End** returns to the latest readings. On an edge, **Page Up** and **Page Down** move by one hour. **Home** and **End** move to the earliest and latest allowed times.
 - Select the date to open the calendar. The marks combine all displayed devices. Scroll the hour and minute columns or type two digits in each column, then choose **Show**. Times use your selected time zone. When a clock change repeats an hour, the calendar chooses the first occurrence. Move the ruler forward to reach the second.
 - The arrows beside the date move one day. The other arrows skip to windows with readings for the selected UPS. **Now** returns to the latest readings.
 

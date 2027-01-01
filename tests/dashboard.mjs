@@ -2621,6 +2621,26 @@ test("rapid range changes keep the midpoint of a freely positioned window", asyn
   assert.equal(ui.traversal.model.range, 15);
 });
 
+test("resizing a live window holds the end still and keeps later presets live", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-07-09T10:00:12.345Z");
+  await app.login({...dry, generated_at_ms:end});
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  const later = end + 120000;
+  replies.push(data, {...data, start:end-5400000}, {...data, start:later-21600000, end:later});
+  await ui.historyNav.onclick();
+  ui.traversal.updateBounds(end + 30000);
+  const model = ui.traversal.model;
+  model.resize("start", end - 5400000);
+  await model.commit();
+  assert.match(reads.at(-1), new RegExp("end=" + end + "&source=.*&minutes=90"));
+  ui.traversal.updateBounds(later);
+  await ui.timeline360.onclick();
+  assert.doesNotMatch(reads.at(-1), /end=/);
+  assert.equal(ui.traversal.model.end, later);
+});
+
 test("live ranges stay live and rapid ruler changes accumulate until a response arrives", async () => {
   const app = dashboard();
   const {ui, replies, reads} = app;

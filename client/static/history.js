@@ -593,7 +593,10 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
       state.set(edge === "start" ? to - length * 60000 : from, length);
     },
     commit() {
-      return navigate({end:state.end, range:state.range});
+      // Fetch the exact interval so a resize leaves the opposite edge fixed.
+      // Later source and preset changes should still follow a live window.
+      const follow = state.end >= state.now || (live && state.end === data.end && state.range !== range);
+      return navigate({end:state.end, range:state.range, follow});
     },
     jump(value) {
       const at = time.parse(value);
@@ -613,12 +616,17 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
       if (!button.disabled) return button.onclick();
     },
     latest:() => navigate({end:null}),
+    request(next) {
+      // Further gestures start from the requested window, even if its
+      // readings have not arrived yet.
+      state.set((next.end ?? state.now) - next.range * 60000, next.range);
+      return loadArchive(next);
+    },
     cancelPreview() {
       // A preview invalidates the old response. Resume the interrupted
       // request if the browser cancels the gesture, e.g. to scroll.
-      const interrupted = pendingArchive;
+      if (pendingArchive) return state.request(pendingArchive);
       state.reset();
-      if (interrupted) return loadArchive(interrupted);
     },
     reset() {
       if (pendingArchive) finishArchive();
@@ -668,11 +676,11 @@ function cancelArchive() {
   finishArchive();
 }
 
-async function loadArchive({end, source, range = 60, start}, filterEvents = false) {
+async function loadArchive({end, source, range = 60, start, follow = false}, filterEvents = false) {
   const current = session, request = ++archiveRequest;
   $("traversal").stopInput?.();
   $("retryArchive").hidden = true;
-  pendingArchive = {end, source, range, start};
+  pendingArchive = {end:follow ? null : end, source, range, start};
   updateNavigation?.(pendingArchive);
   const active = () => current === session && request === archiveRequest && page === "archive";
   const devices = [lastStatus, ...(lastStatus.additional ?? [])];
@@ -702,7 +710,7 @@ async function loadArchive({end, source, range = 60, start}, filterEvents = fals
     filter.value = data.source;
     // Live windows advance. Pinned windows use the server's actual cutoff,
     // including when a longer range was capped at the current time.
-    const shown = {end:end == null ? null : data.end, source:data.source, range, start};
+    const shown = {end:follow || end == null ? null : data.end, source:data.source, range, start};
     // A second action should refine the pending request.
     function navigate(changes) {
       if (changes) $("notice").textContent = "";
@@ -713,7 +721,7 @@ async function loadArchive({end, source, range = 60, start}, filterEvents = fals
       if (next.start != null && (changes?.range || changes?.start != null)) {
         next.end = next.start + next.range * 60000;
       }
-      return loadArchive(next);
+      return $("traversal").model.request(next);
     }
     reloadArchive = () => {
       $("traversal").invalidate?.();
@@ -725,7 +733,7 @@ async function loadArchive({end, source, range = 60, start}, filterEvents = fals
       filter.value = data.source;
       return select(selected);
     };
-    timeNavigator(data, range, navigate, sources, end == null, start);
+    timeNavigator(data, range, navigate, sources, shown.end == null, start);
     const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
       ? sourceName(nut) : nut.ups);
     if (sources.length > names.length) names.push(data.source);
