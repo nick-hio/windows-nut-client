@@ -2449,9 +2449,9 @@ test("time navigation keeps one UPS chart and timeline together and previews wit
   replies.push({...data, start:at-3600000, end:at});
   await ui.traversal.model.commit();
   assert.match(reads.at(-1), new RegExp("end=" + at + "&source=.*&minutes=60"));
-  replies.push({...data, start:at-2250000, end:at-1350000});
+  replies.push({...data, start:at-38*60000, end:at-23*60000});
   await ui.timeline15.onclick();
-  assert.match(reads.at(-1), new RegExp("end=" + (at-1350000) + "&source=.*&minutes=15"));
+  assert.match(reads.at(-1), new RegExp("end=" + (at-23*60000) + "&source=.*&minutes=15"));
   replies.push(data);
   await ui.now.onclick();
   assert.doesNotMatch(reads.at(-1), /end=/);
@@ -2493,7 +2493,7 @@ test("a capped range preserves a chosen start until Now or an arrow changes the 
   assert.match(reads.at(-1), new RegExp("end=" + chosen.end + "&"));
   replies.push({...data, end:chosen.older, start:chosen.older-3600000});
   await ui.older.onclick();
-  const zoomEnd = chosen.older - 1350000;
+  const zoomEnd = chosen.older - 23*60000;
   replies.push({...data, end:zoomEnd, start:zoomEnd-900000});
   await ui.timeline15.onclick();
   assert.match(reads.at(-1), new RegExp("end=" + zoomEnd + "&"));
@@ -2612,13 +2612,16 @@ test("rapid range changes keep the midpoint of a freely positioned window", asyn
   let release;
   replies.push(new Promise(resolve => { release = resolve; }));
   const first = ui.timeline360.onclick();
-  const until = end - 1350000;
+  const until = end - 23*60000;
   replies.push({...data, end:until, start:until-900000});
   await ui.timeline15.onclick();
   release(data);
   await first;
   assert.match(reads.at(-1), new RegExp("end=" + until + "&source=.*&minutes=15"));
   assert.equal(ui.traversal.model.range, 15);
+  replies.push(data);
+  await ui.timeline60.onclick();
+  assert.match(reads.at(-1), new RegExp("end=" + end + "&source=.*&minutes=60"));
 });
 
 test("resizing a live window holds the end still and keeps later presets live", async () => {

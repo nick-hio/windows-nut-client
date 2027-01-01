@@ -189,6 +189,14 @@ def seed_history(directory, endpoints):
         for index, (ups, (_, _, load, _)) in enumerate(DEVICES.items()):
             host, port = endpoints[ups]
             source = f"{ups} @ {host}:{port}"
+            # Seed the three-day overview at ten-minute intervals. Stagger
+            # a daily outage for each UPS, then use finer polls for the last hour.
+            for step in range(3 * 144, 6, -1):
+                at = now - step * 600000
+                outage = step % 144 == 36 + 24 * index
+                point = dict(at=at, power="on_battery" if outage else "online", battery=96 if outage else 100,
+                             load=load, gap=False, monitor_only=index != 0)
+                db.execute("INSERT INTO samples VALUES (?,?,?)", (source, at, json.dumps(point)))
             for step in range(120):
                 at = now - (120 - step) * 30000
                 # Rack is on battery on both sides of WNC's startup gap.

@@ -195,6 +195,8 @@
   // Use exact daily transitions for the rulers. Only an open calendar
   // needs the rest of the month, in compact, week-long summaries.
   const cache = new Map();
+  const previewError = "Some timeline previews could not load.";
+  let needed = new Set();
   let queue = [],
     requestedFrom, requestedTo, requestedAt, dragRefresh,
     running = 0,
@@ -212,8 +214,8 @@
 
   function requestBands() {
     if (!state || page !== "archive") return;
-    const { from, to } = previewBounds(),
-      needed = new Set();
+    const { from, to } = previewBounds();
+    needed = new Set();
     requestedFrom = from;
     requestedTo = to;
     requestedAt = state.now;
@@ -285,7 +287,9 @@
       const param = summary ? "calendar" : "timeline";
       api("history?" + param + "=" + span + "&end=" + until + "&source=" + encodeURIComponent(name))
         .then((data) => {
-          const segments = summary ? calendarSegments(data) : powerSegments(data.history, first, true);
+          const segments = summary
+            ? calendarSegments(data)
+            : powerSegments(data.history, first, true, data.continues ? data.end : undefined);
           const earlier = summary ? data.earlier : data.older != null || data.history[0]?.at < first;
           for (const { day, key, item } of days) {
             if (cache.get(key) !== item) continue;
@@ -308,7 +312,7 @@
           for (const { key, item } of days) {
             if (cache.get(key) !== item) continue;
             cache.delete(key);
-            if (!$("notice").textContent) $("notice").textContent = "Some timeline previews could not load.";
+            if (needed.has(key) && !$("notice").textContent) $("notice").textContent = previewError;
           }
         })
         .finally(() => {
@@ -316,6 +320,9 @@
           if (days.some(({ item }) => item.refresh)) requestBands();
           else pump();
         });
+    }
+    if (!running && $("notice").textContent === previewError && [...needed].every(key => cache.has(key))) {
+      $("notice").textContent = "";
     }
   }
 
@@ -519,7 +526,7 @@
       g.heldX = g.x;
       if (g.zoom || (g.kind !== "start" && g.kind !== "end")) return;
       g.timer = setTimeout(() => {
-        if (busy !== g || width() / (span() / MIN) >= 2 || outside(g)) return;
+        if (busy !== g || width() / (span() / MIN) >= 2 || Math.abs(outside(g)) > 0.5) return;
         const size = (width() / 4) * MIN,
           f = (g.x - el.getBoundingClientRect().left - g.off) / width(),
           edge = t.from + f * span();
@@ -1132,6 +1139,7 @@
   };
   root.invalidate = () => {
     queue = [];
+    needed.clear();
     cache.clear();
   };
   // A new navigation takes over the preview immediately, before its reply.

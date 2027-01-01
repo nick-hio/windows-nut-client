@@ -89,6 +89,60 @@ class TraversalTest(unittest.TestCase):
         page.click("#dayOpen")
         self.assertIn("01:59 EDT – 01:14 EST", page.locator("#draft").inner_text())
 
+    def test_hold_zoom_at_phone_widths_keeps_long_offset_labels_inside(self):
+        page = self.page
+        page.evaluate("localStorage.setItem('wnc.timeZone', 'Pacific/Chatham')")
+        page.reload()
+        page.click("#historyNav")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        page.evaluate("""() => {
+            const m = traversal.model;
+            m.set(Date.parse("2026-04-04T00:00Z"), 1440);
+            return m.commit();
+        }""")
+        for width in (390, 414, 320):
+            page.set_viewport_size({"width": width, "height": 920})
+            page.wait_for_function("() => ruler.clientWidth === innerWidth - 52")
+            grip = page.locator('.grip[data-grip="start"]').bounding_box()
+            page.mouse.move(grip["x"] + grip["width"] - 6, grip["y"] + 50)
+            page.mouse.down()
+            page.locator(".rulerWrap .span", has_text="Ends").wait_for()
+            self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+            page.mouse.up()
+            page.wait_for_selector("#archive:not([aria-busy])")
+
+    def test_tap_below_the_timestamp_reaches_the_outage(self):
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 920})
+
+        def marker(route):
+            end = int(parse_qs(urlparse(route.request.url).query)["end"][0])
+            at = end - 12 * 3600000
+            route.fulfill(json={"end": end, "start": end-86400000, "older": 1, "history": [
+                {"at": at, "power": "on_battery"}, {"at": at+60000, "power": "online"},
+            ]})
+
+        page.route("**/api/history?timeline=1440&end=*", marker)
+        page.evaluate("""() => {
+            const m = traversal.model;
+            m.set(Date.parse("2024-11-10T12:04Z"), 1);
+            return m.commit();
+        }""")
+        box = page.locator("#ruler .out").bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + 4)
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertEqual(page.evaluate("traversal.model.time.local(traversal.model.start)"), "2024-11-10T12:00")
+
+    def test_successful_preview_retry_clears_its_notice(self):
+        page = self.page
+        page.route("**/api/history?timeline=*&end=*&source=office*",
+                   lambda route: route.fulfill(status=503, body="Unavailable"), times=1)
+        page.reload()
+        page.click("#historyNav")
+        page.locator("#notice", has_text="Some timeline previews").wait_for()
+        page.evaluate("traversal.updateBounds(traversal.model.now + 31000)")
+        page.wait_for_selector("#notice:empty", state="attached")
+
     def test_narrow_resize_keeps_the_opposite_timestamp_in_view(self):
         page = self.page
         page.set_viewport_size({"width": 320, "height": 920})

@@ -658,7 +658,10 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
       // window around its midpoint, and keep a latest window at the present.
       const requested = root.selection?.() ?? pendingArchive ?? {start:anchor, end:live ? null : data.end, range};
       if (requested.start != null || requested.end == null || requested.end >= state.now) return navigate({range:m});
-      return navigate({range:m, end:Math.min(state.now, requested.end + (m - requested.range) * 30000)});
+      // Use a whole-minute center so toggling an odd preset and back
+      // neither introduces hidden seconds nor drifts by a minute.
+      const center = Math.round(requested.end / 60000) - Math.floor(requested.range / 2);
+      return navigate({range:m, end:Math.min(state.now, (center + Math.floor(m / 2)) * 60000)});
     };
   }
   root.render?.();

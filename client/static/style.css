@@ -2429,7 +2429,7 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 .duo { position: relative; z-index: 1; display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; gap: 10px; margin-top: 12px; }
 .duo > button { padding: 0; min-height: 0; }
 #older, #newer { height: 94px; border-radius: 14px; }
-.rulerWrap { position: relative; padding-bottom: 26px; }
+.rulerWrap { position: relative; }
 #ruler { --seconds-width: 72px; position: relative; height: 94px; border-radius: 14px; overflow: hidden; background: #f4f4fd; touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: grab; }
 #ruler.dragging, #ruler.dragging * { cursor: grabbing; }
 #ruler:is([data-drag=start], [data-drag=end]), #ruler:is([data-drag=start], [data-drag=end]) * { cursor: ew-resize; }
@@ -2446,11 +2446,11 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 #traversal .lane { fill: #c6edda; } #traversal .lane.mine { fill: #96dbbc; }
 #traversal .out { fill: #d98714; }
 .frame { position: absolute; z-index: 1; inset-block: 0; border-block: 3px solid var(--accent); background: #4b47c41c; pointer-events: none; }
-.span { position: absolute; bottom: 0; transform: translateX(-50%); padding: 0 9px; height: 22px; line-height: 22px; border-radius: 8px; font-size: 14px; font-weight: 680; color: var(--accent); white-space: nowrap; pointer-events: none; }
+.span { display: block; position: relative; margin-top: 4px; width: max-content; max-width: 100%; transform: translateX(-50%); padding: 0 9px; line-height: 22px; border-radius: 8px; font-size: 14px; font-weight: 680; color: var(--accent); text-align: center; text-wrap: balance; pointer-events: none; }
 .span.lit { background: var(--accent); color: white; }
 
 /* The inner side of each bar is the exact time. Bar and time reach outward, so they never meet, even at one minute. */
-.grip { --bar: 12px; --ink: var(--accent); position: absolute; z-index: 2; inset-block: 0; width: 58px; outline: 0; touch-action: none; cursor: ew-resize; }
+.grip { pointer-events: none; --bar: 12px; --ink: var(--accent); position: absolute; z-index: 2; inset-block: 0; width: 58px; outline: 0; touch-action: none; cursor: ew-resize; }
 #ruler.seconds .grip { width: var(--seconds-width); }
 .grip[data-grip=start] { transform: translateX(-100%); }
 .grip::before { content: ""; position: absolute; inset-block: 0; width: var(--bar); background: linear-gradient(#ffffffd9, #ffffffd9) 4px 56px / 1.5px 18px no-repeat, linear-gradient(#ffffffd9, #ffffffd9) calc(100% - 4px) 56px / 1.5px 18px no-repeat, var(--ink); }
@@ -2462,9 +2462,11 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 .grip b::before { content: ""; position: absolute; top: 100%; width: 7px; height: 7px; }
 .grip[data-grip=start] b::before { right: var(--bar); background: radial-gradient(circle at 0 100%, transparent 6.5px, var(--ink) 7px); }
 .grip[data-grip=end] b::before { left: var(--bar); background: radial-gradient(circle at 100% 100%, transparent 6.5px, var(--ink) 7px); }
-.grip.roomy::after { content: ""; position: absolute; inset-block: 0; width: 10px; }
-.grip.roomy[data-grip=start]::after { left: 100%; }
-.grip.roomy[data-grip=end]::after { right: 100%; }
+.grip b, .grip::before, .grip::after { pointer-events: auto; }
+.grip::after { content: ""; position: absolute; inset-block: 0; width: calc(var(--bar) + 6px + var(--inside, 0px)); }
+.grip.roomy { --inside: 10px; }
+.grip[data-grip=start]::after { right: calc(-1 * var(--inside, 0px)); }
+.grip[data-grip=end]::after { left: calc(-1 * var(--inside, 0px)); }
 .grip:hover, .grip.held { --ink: #3632a3; }
 .grip.held { z-index: 3; }
 .grip.held::before { box-shadow: 0 0 0 5px #4b47c440; }

@@ -18,7 +18,7 @@ Open the printed **Dashboard** URL. In the same terminal, type `outage` and pres
 printf 'wait 600\n' | python3 dev/simulate.py --state battery
 ```
 
-The launcher builds WNC with `test-recorder` and starts a loopback NUT server. Each run gets free ports, a passwordless dashboard, a temporary configuration and an hour of simulated history. The real monitor polls every second. The launcher isolates the copy from your WNC and NUT environment settings, credentials and hooks. Type `quit` or close stdin to stop both processes and delete the temporary files.
+The launcher builds WNC with `test-recorder` and starts a loopback NUT server. Each run gets free ports, a passwordless dashboard, a temporary configuration and three days of simulated history. Each UPS has a daily outage. The last hour has a reading every 30 seconds. Earlier readings are ten minutes apart. The real monitor polls every second. The launcher isolates the copy from your WNC and NUT environment settings, credentials and hooks. Type `quit` or close stdin to stop both processes and delete the temporary files.
 
 **Never point a production monitor at the simulator.** It emits real NUT low battery and forced shutdown flags. Only the recorder build replaces Windows shutdown, sleep and hibernate with file writes. The simulator excludes the desktop window, tray, service installation and updates.
 

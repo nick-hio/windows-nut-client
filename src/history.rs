@@ -953,7 +953,7 @@ impl Archive {
 }
 // The calendar has about 30 pixels per day. Summarize up to a week
 // in quarter-hour cells, even if a device changes state every second.
-// Blank cells have no readings. An outage always survives a recovery.
+// Show confirmed intervals and isolated readings. Outages outrank recoveries.
 fn calendar(db: &Connection, name: &str, end: i64, minutes: u16) -> anyhow::Result<String> {
     const CELL: i64 = 15 * 60_000;
     let start = end - i64::from(minutes.clamp(1, 7 * 1440)) * 60_000;
@@ -967,16 +967,39 @@ fn calendar(db: &Connection, name: &str, end: i64, minutes: u16) -> anyhow::Resu
         Power::Unknown => 3,
         Power::OnBattery | Power::LowBattery | Power::ForcedShutdown => 4,
     };
-    query(db, name, start, end, |point| {
-        if point.at < start {
-            earlier = true;
-        } else if point.at < end {
-            let cell = &mut cells[((point.at - origin) / CELL) as usize];
+    // A poll after the requested window can confirm that a state crossed
+    // its right boundary. The poll itself is outside the summary.
+    let through = db.query_row(
+        "SELECT COALESCE(min(at),?2) FROM samples WHERE source=?1 AND at>=?2",
+        params![name, end],
+        |r| r.get(0),
+    )?;
+    let mut mark = |point: Point, until: i64| {
+        let from = point.at.max(start);
+        let to = until.min(end);
+        if from >= to {
+            return;
+        }
+        let first = ((from - origin) / CELL) as usize;
+        let last = ((to - 1 - origin) / CELL) as usize;
+        for cell in &mut cells[first..=last] {
             if cell.is_none_or(|old| priority(point.power) > priority(old)) {
                 *cell = Some(point.power);
             }
         }
+    };
+    let mut previous: Option<Point> = None;
+    query(db, name, start, through, |point| {
+        if let Some(last) = previous {
+            // A gap ends coverage at the previous reading.
+            mark(last, if point.gap { last.at + 1 } else { point.at });
+        }
+        earlier |= point.at < start;
+        previous = (point.at < end).then_some(point);
     })?;
+    if let Some(last) = previous {
+        mark(last, last.at + 1);
+    }
     Ok(
         serde_json::json!({"start":origin, "cell_ms":CELL, "cells":cells, "earlier":earlier})
             .to_string(),
@@ -999,7 +1022,7 @@ fn calendar_preserves_brief_outages_and_empty_cells() {
             "INSERT INTO samples VALUES ('office',?1,?2)",
             params![
                 at,
-                serde_json::json!({"at":at,"power":power,"gap":false}).to_string()
+                serde_json::json!({"at":at,"power":power,"gap":power == "unknown"}).to_string()
             ],
         )
         .unwrap();
@@ -1011,6 +1034,46 @@ fn calendar_preserves_brief_outages_and_empty_cells() {
         serde_json::json!(["on_battery", null, null, null, "unknown", null, null])
     );
     assert_eq!(result["earlier"], true);
+}
+
+#[test]
+fn calendar_follows_an_outage_across_midnight_only_until_confirmed_recovery() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT);")
+        .unwrap();
+    for (at, power, gap) in [
+        (DAY - 5000, "on_battery", false),
+        (DAY + 55_000, "online", false),
+        (2 * DAY - 5000, "on_battery", true),
+        (2 * DAY + 55_000, "online", true),
+    ] {
+        db.execute(
+            "INSERT INTO samples VALUES ('office',?1,?2)",
+            params![
+                at,
+                serde_json::json!({"at":at,"power":power,"gap":gap}).to_string()
+            ],
+        )
+        .unwrap();
+    }
+    let cells = |end, minutes| {
+        let result: serde_json::Value =
+            serde_json::from_str(&calendar(&db, "office", end, minutes).unwrap()).unwrap();
+        result["cells"].clone()
+    };
+    assert_eq!(
+        cells(DAY + 60_000, 2),
+        serde_json::json!(["on_battery", "on_battery"])
+    );
+    assert_eq!(cells(DAY + 60_000, 1), serde_json::json!(["on_battery"]));
+    assert_eq!(
+        cells(DAY + 10_000, 1),
+        serde_json::json!(["on_battery", "on_battery"])
+    );
+    assert_eq!(
+        cells(2 * DAY + 60_000, 2),
+        serde_json::json!(["on_battery", "online"])
+    );
 }
 
 // Preserve the first and last samples of each uninterrupted power state.
