@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import unittest
+from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import sync_playwright
 from simulate import simulation
@@ -72,6 +73,43 @@ class TraversalTest(unittest.TestCase):
         page.mouse.up()
         page.wait_for_selector("#archive:not([aria-busy])")
         self.assertEqual(page.evaluate("traversal.model.range"), 360)
+
+    def test_tap_in_a_long_outage_uses_the_pointer_time(self):
+        page = self.page
+
+        def outage(route):
+            end = int(parse_qs(urlparse(route.request.url).query)["end"][0])
+            route.fulfill(json={"end": end, "start": end-86400000, "older": 1, "history": [
+                {"at": end-15*3600000, "power": "on_battery"},
+                {"at": end-9*3600000, "power": "online"},
+            ]})
+
+        page.route("**/api/history?timeline=1440&end=*", outage)
+        day = datetime.now(timezone.utc).date() - timedelta(days=7)
+        page.evaluate("""day => {
+            const m = traversal.model;
+            m.set(Date.parse(day + 'T12:00Z'), 15);
+            return m.commit();
+        }""", day.isoformat())
+        page.locator("#ruler .out").wait_for(state="attached")
+        start = page.evaluate("traversal.model.start")
+        box = page.locator("#ruler").bounding_box()
+        page.mouse.click(box["x"] + box["width"] * .9, box["y"] + 45)
+        page.wait_for_selector("#archive:not([aria-busy])")
+        # 40% of the 45-minute ruler, rounded to a minute.
+        self.assertAlmostEqual(page.evaluate("traversal.model.start") - start, 18 * 60000, delta=60000)
+
+    def test_late_preview_catches_up_to_the_selected_window(self):
+        page = self.page
+        held = []
+        page.route("**/api/history?timeline=*&source=office*", held.append, times=1)
+        page.evaluate("traversal.invalidate()")
+        with page.expect_request("**/api/history?timeline=*&source=office*"):
+            page.evaluate("traversal.model.latest()")
+        page.evaluate("traversal.model.latest()")
+        end = page.evaluate("traversal.model.end")
+        with page.expect_request(f"**/api/history?timeline=*&end={end}&source=office*"):
+            held[0].continue_()
 
     def test_vertical_touch_does_not_seek(self):
         page = self.page

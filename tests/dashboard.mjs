@@ -2383,10 +2383,10 @@ test("resizing either timeline edge keeps the opposite timestamp and loads only 
   assert.equal(ui.traversal.model.range, 95);
 });
 
-test("the day arrows preserve wall time across a daylight saving change", async () => {
+test("day arrows preserve wall time including milliseconds across a daylight saving change", async () => {
   const app = dashboard();
   const {ui, replies, reads} = app;
-  const end = Date.parse("2026-03-08T16:00Z");
+  const end = Date.parse("2026-03-08T16:00:59.456Z");
   await app.login({...dry, generated_at_ms:end});
   ui.timezone.value = "America/New_York";
   const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
@@ -2576,6 +2576,27 @@ test("moving the ruler while a UPS switch loads keeps the requested source", asy
   await switching;
   assert.match(reads.at(-2), new RegExp("end=" + moved.end + "&source=rack&minutes=60"));
   assert.equal(ui.traversal.model.start, moved.start);
+  assert.equal(ui.sourceFilter.value, "rack");
+});
+
+test("canceling a drag restores the pending UPS selection", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const end = Date.parse("2026-07-09T10:00:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  const data = {source:"A @ office:3493", sources:["rack"], history:[], start:end-3600000, end};
+  replies.push(data);
+  await ui.historyNav.onclick();
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  ui.sourceFilter.value = "rack";
+  const switching = ui.sourceFilter.onchange();
+  ui.traversal.model.set(data.start - 60000);
+  replies.push({...data, source:"rack"}, data);
+  await ui.traversal.model.cancelPreview();
+  release(data);
+  await switching;
+  assert.equal(ui.traversal.model.start, data.start);
   assert.equal(ui.sourceFilter.value, "rack");
 });
 

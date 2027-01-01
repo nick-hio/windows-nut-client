@@ -605,7 +605,7 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
       const key = time.day(state.start) + days * 86400000;
       const wall = new Date(key).toISOString().slice(0, 10) + "T" + time.clock(state.start);
       // If the target hour was skipped, advance by the clock change.
-      state.set(time.parse(wall, true));
+      state.set(time.parse(wall, true) + state.start % 60000);
       return state.commit();
     },
     step(by) {
@@ -613,6 +613,13 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
       if (!button.disabled) return button.onclick();
     },
     latest:() => navigate({end:null}),
+    cancelPreview() {
+      // A preview invalidates the old response. Resume the interrupted
+      // request if the browser cancels the gesture, e.g. to scroll.
+      const interrupted = pendingArchive;
+      state.reset();
+      if (interrupted) return loadArchive(interrupted);
+    },
     reset() {
       if (pendingArchive) finishArchive();
       Object.assign(state, {start:data.start, end:data.end, range});

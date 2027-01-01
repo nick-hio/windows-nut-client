@@ -193,6 +193,7 @@
   // needs the rest of the month, in compact, week-long summaries.
   const cache = new Map();
   let queue = [],
+    requestedFrom, requestedTo, requestedAt, dragRefresh,
     running = 0,
     paint = 0;
   const cacheKey = (name, day) => day + ":" + name;
@@ -201,6 +202,9 @@
     if (!state || page !== "archive") return;
     const { from, to } = days(),
       needed = new Set();
+    requestedFrom = from;
+    requestedTo = to;
+    requestedAt = state.now;
     queue = [];
     function add(first, last, summary) {
       for (const name of state.sources) {
@@ -211,12 +215,14 @@
           needed.add(key);
           const item = cache.get(key);
           const until = Math.min(day + DAY, state.now);
-          if (
-            item &&
-            (summary || !item.summary) &&
-            (item.loading || item.until >= until || (state.now - item.until < 30000 && state.end <= item.until))
-          )
-            continue;
+          if (item && (summary || !item.summary)) {
+            if (item.until >= until || (state.now - item.until < 30000 && state.end <= item.until)) continue;
+            // Coalesce newer cutoffs while a fetch for this day is in flight.
+            if (item.loading) {
+              item.refresh = true;
+              continue;
+            }
+          }
           if (summary && job && job.first === day + DAY && job.days.length < 7) {
             job.first = day;
           } else {
@@ -259,7 +265,7 @@
       }
       for (const entry of days) {
         const old = cache.get(entry.key);
-        entry.item = { loading: true, summary, segments: old?.summary && !summary ? [] : old?.segments ?? [] };
+        entry.item = { loading: true, until, summary, segments: old?.summary && !summary ? [] : old?.segments ?? [] };
         cache.set(entry.key, entry.item);
       }
       running++;
@@ -295,7 +301,8 @@
         })
         .finally(() => {
           running--;
-          pump();
+          if (days.some(({ item }) => item.refresh)) requestBands();
+          else pump();
         });
     }
   }
@@ -594,7 +601,8 @@
         commit();
       } else if (changed) {
         changed = false;
-        state.reset();
+        state.cancelPreview();
+        requestBands();
       }
     };
     el.addEventListener("pointerup", finish);
@@ -638,7 +646,7 @@
   // Center an outage near the pointer, or the moment itself.
   function centerAt(at, reach) {
     const hit = outagesIn(at - reach, at + reach).sort((a, b) => Math.abs(a.start - at) - Math.abs(b.start - at))[0];
-    const middle = hit ? (hit.start + hit.end) / 2 : at;
+    const middle = hit && hit.end - hit.start <= state.range * MIN ? (hit.start + hit.end) / 2 : at;
     return Math.round(middle / MIN - state.range / 2) * MIN;
   }
   function commitKey(event) {
@@ -1039,6 +1047,10 @@
     $("now").disabled = isLatest();
     $("dayForward").disabled = time.day(state.start) >= time.day(state.now - state.range * MIN);
     $("dayBack").disabled = state.start <= 0;
+    if (!busy && state.now - requestedAt >= 30000) {
+      requestBands();
+      drawRuler();
+    }
     if (pop.matches(":popover-open")) {
       const today = time.day(state.now);
       if (calendar.max !== today) {
@@ -1058,6 +1070,16 @@
     root.refreshBounds();
     fine.sync();
     coarse.sync();
+    // While scrubbing across days, load only the previews, never the readings.
+    if (busy && !dragRefresh) {
+      const { from, to } = days();
+      if (from !== requestedFrom || to !== requestedTo) {
+        dragRefresh = setTimeout(() => {
+          dragRefresh = null;
+          requestBands();
+        }, 150);
+      }
+    }
   };
   root.invalidate = () => {
     queue = [];
@@ -1066,6 +1088,8 @@
   // A new navigation takes over the preview immediately, before its reply.
   root.selection = () => changed ? {start:undefined, end:state.end, range:state.range} : undefined;
   root.stopInput = () => {
+    clearTimeout(dragRefresh);
+    dragRefresh = null;
     clearTimeout(wheelEnd);
     changed = false;
     wheelPosition = null;
