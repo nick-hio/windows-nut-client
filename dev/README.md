@@ -18,7 +18,7 @@ Open the printed **Dashboard** URL. In the same terminal, type `outage` and pres
 printf 'wait 600\n' | python3 dev/simulate.py --state battery
 ```
 
-The launcher builds WNC with `test-recorder` and starts a loopback NUT server. Each run gets free ports, a passwordless dashboard, a temporary configuration and an hour of simulated history. The real monitor polls every second. The launcher isolates the copy from your WNC and NUT environment settings, credentials and hooks. Type `quit` or close stdin to stop both processes and delete the temporary files.
+The launcher builds WNC with `test-recorder` and starts a loopback NUT server. Each run gets free ports, a passwordless dashboard, a temporary configuration and three days of simulated history. Each UPS has a daily outage. The last hour has a reading every 30 seconds. Earlier readings are ten minutes apart. The real monitor polls every second. The launcher isolates the copy from your WNC and NUT environment settings, credentials and hooks. Type `quit` or close stdin to stop both processes and delete the temporary files.
 
 **Never point a production monitor at the simulator.** It emits real NUT low battery and forced shutdown flags. Only the recorder build replaces Windows shutdown, sleep and hibernate with file writes. The simulator excludes the desktop window, tray, service installation and updates.
 
@@ -65,11 +65,12 @@ For assertions, wait for the expected state as in [the integration test](test_si
 
 ## Capture documentation screenshots
 
-Only screenshot capture needs Playwright and its Chromium headless shell.
+Screenshot capture and the optional History interaction tests use Playwright and its Chromium headless shell.
 
 ```powershell
 python -m pip install playwright
 python -m playwright install chromium --only-shell
+python dev/test_traversal.py
 python dev/simulate.py --screenshots target/screenshots
 python dev/simulate.py --live --state countdown --action hibernate --delay 180 --endpoint office=192.168.10.20:3493 --endpoint rack=192.168.10.21:3494 --endpoint network=192.168.10.22:3493 --endpoint studio=192.168.10.23:3493 --screenshots target/countdown
 ```

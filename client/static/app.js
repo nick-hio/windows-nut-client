@@ -684,7 +684,10 @@ async function signIn(passwordless) {
     $("token").value = "";
     $("dashboard").hidden = false;
     show(data, requestedAt);
-    if (page === "archive") redrawArchive?.();
+    if (page === "archive") {
+      redrawArchive?.();
+      if ($("traversal").model) $("traversal").render?.();
+    }
     timer = setTimeout(refresh, 3000);
     if (modal) $(modal).showModal();
   } catch (error) {

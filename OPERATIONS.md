@@ -88,7 +88,15 @@ History for additional devices refreshes about every 30 seconds and when their p
 
 ![Time controls, outage timeline and power history chart for four simulated UPS devices](docs/history.png)
 
-Select a UPS name on the timeline or choose a saved source above the chart. Choose a range from 15 minutes to 24 hours. Set **Start** to a date and time in your selected time zone. Drag the slider to adjust the start within that day. If the clocks go back, use the slider to select the second occurrence of a time. Use the arrows to skip to adjacent windows with readings for the selected UPS. **Now** returns to the most recent readings. The overview condenses steady readings to 30-second intervals.
+Select a UPS name on the timeline or choose a saved source above the chart. Each miniature row in the three-day strip represents one UPS, in the same order as the rows below.
+
+- Drag the selection along the strip to move across days. Drag the enlarged ruler to move in smaller steps.
+- Drag either purple edge to change the range from 1 minute to 24 hours. When the ruler is zoomed out, hold an edge to zoom in. With the ruler or an edge focused, use the arrow keys for one-minute steps or **Shift** and an arrow for 15 minutes.
+- On the ruler, **Page Up** and **Page Down** move to the next or previous window with readings. **End** returns to the latest readings. On an edge, **Page Up** and **Page Down** move by one hour. **Home** and **End** move to the earliest and latest allowed times.
+- Select the date to open the calendar. The marks combine all displayed devices. Scroll the hour and minute columns or type two digits in each column, then choose **Show**. Times use your selected time zone. When a clock change repeats an hour, the calendar chooses the first occurrence. Move the ruler forward to reach the second.
+- The arrows beside the date move one day. The other arrows skip to windows with readings for the selected UPS. **Now** returns to the latest readings.
+
+The overview condenses steady readings to 30-second intervals.
 
 Expand **Readings** for individual polls. Choose **Per page** separately for **Power Events** and **Readings**. The browser remembers each choice.
 
@@ -258,6 +266,7 @@ cargo test --locked
 node --check client/static/controls.js
 node --check client/static/app.js
 node --check client/static/history.js
+node --check client/static/traversal.js
 node --test tests/dashboard.mjs
 cargo build --locked --features test-recorder
 python dev/test_simulate.py

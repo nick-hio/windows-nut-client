@@ -1611,6 +1611,44 @@ test("timeline only draws observed power states within the requested window", ()
   ]);
 });
 
+test("a later poll confirms the right edge of a sparse timeline without adding a reading", () => {
+  const segments = runInNewContext(read("history.js") + "\npowerSegments");
+  const samples = [{at:5, power:"online"}, {at:65, power:"on_battery"}];
+  assert.deepEqual(structuredClone(segments(samples, 60, false, 120)), [
+    {start:60, end:65, power:"online"}, {start:65, end:120, power:"on_battery"},
+  ]);
+  assert.equal(samples.length, 2);
+  assert.equal(segments(samples, 60).at(-1).end, 65);
+});
+
+test("History can retry a failed first request", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  await app.login();
+  replies.push(Promise.reject(new Error("Unavailable")));
+  await ui.historyNav.onclick();
+  const request = reads.at(-1);
+  assert.equal(ui.retryArchive.hidden, false);
+  replies.push({source:"A @ office:3493", sources:[], history:[], start:0, end:3600000});
+  await ui.retryArchive.onclick();
+  assert.equal(reads.at(-1), request);
+  assert.equal(ui.retryArchive.hidden, true);
+  assert.equal(ui.traversal.hidden, false);
+  assert.equal(ui.notice.textContent, "");
+});
+
+test("daily previews retain isolated outages and join observations across midnight", () => {
+  const segments = runInNewContext(read("history.js") + "\npowerSegments");
+  const history = [
+    {at:95, power:"online"}, {at:105, power:"on_battery"},
+    {at:125, power:"online", gap:true}, {at:140, power:"forced_shutdown"},
+  ];
+  assert.deepEqual(structuredClone(segments(history, 100, true)), [
+    {start:95, end:105, power:"online"}, {start:105, end:106, power:"on_battery"},
+    {start:125, end:140, power:"online"}, {start:140, end:141, power:"forced_shutdown"},
+  ]);
+});
+
 test("timeline aligns devices, filters events and ignores late replies after drill-down", async () => {
   const app = dashboard();
   const { ui, replies, reads } = app;
@@ -2317,6 +2355,50 @@ test("backup positions reflect configured feeds, including sparse YAML ranks", a
   assert.ok(options.includes("Backup 15"));
 });
 
+test("resizing either timeline edge keeps the opposite timestamp and loads only on release", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-30T00:05:37.123Z");
+  await app.login({...dry, generated_at_ms:end});
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(data);
+  await ui.historyNav.onclick();
+  const model = ui.traversal.model;
+  const count = reads.length;
+  model.resize("start", end - 2 * 86400000);
+  assert.equal(model.range, 1440);
+  assert.equal(model.end, end);
+  model.resize("start", end);
+  assert.equal(model.range, 1);
+  model.resize("start", end - 96 * 60000);
+  model.resize("end", end + 60000);
+  assert.equal(model.range, 96);
+  model.resize("end", end - 60000);
+  assert.equal(model.start, end - 96 * 60000);
+  assert.equal(model.range, 95);
+  assert.equal(reads.length, count);
+  replies.push({...data, start:model.start, end:model.end});
+  await model.commit();
+  assert.match(reads.at(-1), new RegExp("end=" + (end - 60000) + "&source=.*&minutes=95"));
+  assert.equal(ui.traversal.model.range, 95);
+});
+
+test("day arrows preserve wall time including milliseconds across a daylight saving change", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-03-08T16:00:59.456Z");
+  await app.login({...dry, generated_at_ms:end});
+  ui.timezone.value = "America/New_York";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  const previous = end - 23 * 3600000;
+  replies.push(data, {...data, start:previous-3600000, end:previous}, data);
+  await ui.historyNav.onclick();
+  await ui.dayBack.onclick();
+  assert.match(reads.at(-1), new RegExp("end=" + previous));
+  await ui.dayForward.onclick();
+  assert.match(reads.at(-1), new RegExp("end=" + end));
+});
+
 test("the first occurrence of a fall-back minute can precede an earlier clock cutoff", async () => {
   const app = dashboard();
   const {ui, replies, reads} = app;
@@ -2326,18 +2408,15 @@ test("the first occurrence of a fall-back minute can precede an earlier clock cu
   const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
   replies.push(data);
   await ui.historyNav.onclick();
-  assert.equal(ui.jump.value, "2026-11-01T01:15");
+  assert.equal(ui.traversal.model.time.local(ui.traversal.model.start), "2026-11-01T01:15");
   const count = reads.length;
-  ui.jump.value = "2026-11-01T02:00";
-  await ui.jump.onchange();
+  await ui.traversal.model.jump("2026-11-01T02:00");
   assert.equal(reads.length, count);
   const at = Date.parse("2026-11-01T05:45Z");
-  ui.jump.value = "2026-11-01T01:45";
-  assert.ok(ui.jump.value <= ui.jump.max);
   replies.push({...data, start:at, end:at+3600000});
-  await ui.jump.onchange();
+  await ui.traversal.model.jump("2026-11-01T01:45");
   assert.match(reads.at(-1), new RegExp("end=" + (at+3600000)));
-  assert.equal(ui.scrub.value, 105);
+  assert.equal(ui.traversal.model.start, at);
 });
 
 test("time navigation keeps one UPS chart and timeline together and previews without requests", async () => {
@@ -2353,24 +2432,26 @@ test("time navigation keeps one UPS chart and timeline together and previews wit
   assert.equal(ui.lanes.children.length, 1);
   assert.equal(ui.eventDevice.hidden, true);
   assert.match(ui.archivePlot.innerHTML, /60%/);
-  assert.equal(ui.scrub.max, 600);
-  assert.equal(ui.jump.value, "2026-03-08T11:00");
-  ui.jump.value = "2026-03-08T02:15";
-  ui.jump.onchange();
-  assert.match(ui.notice.textContent, /valid start time/);
-  assert.equal(ui.jump.value, "2026-03-08T11:00");
+  const model = ui.traversal.model;
+  const day = model.time.day(end);
+  assert.equal(model.time.midnight(day + 86400000) - model.time.midnight(day), 23 * 3600000);
+  assert.equal(ui.traversal.model.time.local(ui.traversal.model.start), "2026-03-08T11:00");
+  assert.equal(model.time.parse("2026-03-08T02:15"), undefined);
+  assert.equal(model.time.parse("2026-03-08T02:15", true), Date.parse("2026-03-08T07:15Z"));
+  assert.equal(model.time.parse("2026-03-08T11:00", true), Date.parse("2026-03-08T15:00Z"));
+  model.jump("2026-03-08T02:15");
+  assert.equal(ui.traversal.model.time.local(ui.traversal.model.start), "2026-03-08T11:00");
   const count = reads.length;
-  ui.scrub.value = 180;
-  ui.scrub.oninput();
-  assert.match(ui.scrubTime.textContent, /04:00/);
+  model.set(model.time.midnight(day) + 180 * 60000);
+  assert.equal(model.time.clock(model.start), "04:00");
   assert.equal(reads.length, count);
   const at = Date.parse("2026-03-08T09:00:00Z");
   replies.push({...data, start:at-3600000, end:at});
-  await ui.scrub.onchange();
+  await ui.traversal.model.commit();
   assert.match(reads.at(-1), new RegExp("end=" + at + "&source=.*&minutes=60"));
-  replies.push({...data, start:at-3600000, end:at-2700000});
+  replies.push({...data, start:at-38*60000, end:at-23*60000});
   await ui.timeline15.onclick();
-  assert.match(reads.at(-1), new RegExp("end=" + (at-2700000) + "&source=.*&minutes=15"));
+  assert.match(reads.at(-1), new RegExp("end=" + (at-23*60000) + "&source=.*&minutes=15"));
   replies.push(data);
   await ui.now.onclick();
   assert.doesNotMatch(reads.at(-1), /end=/);
@@ -2406,16 +2487,16 @@ test("a capped range preserves a chosen start until Now or an arrow changes the 
   const chosen = {...data, start:end-7200000, end:end-3600000, older:end-7800000};
   replies.push(data, chosen, {...data, start:end-21600000}, chosen);
   await ui.historyNav.onclick();
-  ui.jump.value = "2026-12-30T10:00";
-  await ui.jump.onchange();
+  await ui.traversal.model.jump("2026-12-30T10:00");
   await ui.timeline360.onclick();
   await ui.timeline60.onclick();
   assert.match(reads.at(-1), new RegExp("end=" + chosen.end + "&"));
   replies.push({...data, end:chosen.older, start:chosen.older-3600000});
   await ui.older.onclick();
-  replies.push({...data, end:chosen.older, start:chosen.older-900000});
+  const zoomEnd = chosen.older - 23*60000;
+  replies.push({...data, end:zoomEnd, start:zoomEnd-900000});
   await ui.timeline15.onclick();
-  assert.match(reads.at(-1), new RegExp("end=" + chosen.older + "&"));
+  assert.match(reads.at(-1), new RegExp("end=" + zoomEnd + "&"));
 });
 
 test("a delayed navigation cannot replace a main UPS confirmation", async () => {
@@ -2475,7 +2556,95 @@ test("discard and rule saves retain the saved UPS without warning about a delete
   assert.equal(ui.ups.value, "rack");
 });
 
-test("live ranges stay live and rapid slider changes accumulate until a response arrives", async () => {
+test("moving the ruler while a UPS switch loads keeps the requested source", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-07-09T10:00:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  const data = {source:"A @ office:3493", sources:["rack"], history:[], start:end-3600000, end};
+  replies.push(data);
+  await ui.historyNav.onclick();
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  ui.sourceFilter.value = "rack";
+  const switching = ui.sourceFilter.onchange();
+  const moved = {...data, start:data.start-60000, end:end-60000};
+  ui.traversal.model.set(moved.start);
+  replies.push({...moved, source:"rack"}, moved);
+  await ui.traversal.model.commit();
+  release({...data, source:"rack"});
+  await switching;
+  assert.match(reads.at(-2), new RegExp("end=" + moved.end + "&source=rack&minutes=60"));
+  assert.equal(ui.traversal.model.start, moved.start);
+  assert.equal(ui.sourceFilter.value, "rack");
+});
+
+test("canceling a drag restores the pending UPS selection", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  const end = Date.parse("2026-07-09T10:00:00Z");
+  await app.login({...dry, generated_at_ms:end});
+  const data = {source:"A @ office:3493", sources:["rack"], history:[], start:end-3600000, end};
+  replies.push(data);
+  await ui.historyNav.onclick();
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  ui.sourceFilter.value = "rack";
+  const switching = ui.sourceFilter.onchange();
+  ui.traversal.model.set(data.start - 60000);
+  replies.push({...data, source:"rack"}, data);
+  await ui.traversal.model.cancelPreview();
+  release(data);
+  await switching;
+  assert.equal(ui.traversal.model.start, data.start);
+  assert.equal(ui.sourceFilter.value, "rack");
+});
+
+test("rapid range changes keep the midpoint of a freely positioned window", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-12-26T12:00Z");
+  await app.login({...dry, generated_at_ms:end + 86400000});
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  replies.push(data, data);
+  await ui.historyNav.onclick();
+  await ui.traversal.model.commit();
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  const first = ui.timeline360.onclick();
+  const until = end - 23*60000;
+  replies.push({...data, end:until, start:until-900000});
+  await ui.timeline15.onclick();
+  release(data);
+  await first;
+  assert.match(reads.at(-1), new RegExp("end=" + until + "&source=.*&minutes=15"));
+  assert.equal(ui.traversal.model.range, 15);
+  replies.push(data);
+  await ui.timeline60.onclick();
+  assert.match(reads.at(-1), new RegExp("end=" + end + "&source=.*&minutes=60"));
+});
+
+test("resizing a live window holds the end still and keeps later presets live", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const end = Date.parse("2026-07-09T10:00:12.345Z");
+  await app.login({...dry, generated_at_ms:end});
+  const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
+  const later = end + 120000;
+  replies.push(data, {...data, start:end-5400000}, {...data, start:later-21600000, end:later});
+  await ui.historyNav.onclick();
+  ui.traversal.updateBounds(end + 30000);
+  const model = ui.traversal.model;
+  model.resize("start", end - 5400000);
+  await model.commit();
+  assert.match(reads.at(-1), new RegExp("end=" + end + "&source=.*&minutes=90"));
+  ui.traversal.updateBounds(later);
+  await ui.timeline360.onclick();
+  assert.doesNotMatch(reads.at(-1), /end=/);
+  assert.equal(ui.traversal.model.end, later);
+});
+
+test("live ranges stay live and rapid ruler changes accumulate until a response arrives", async () => {
   const app = dashboard();
   const {ui, replies, reads} = app;
   const end = Date.parse("2026-07-09T10:00:00Z");
@@ -2488,19 +2657,19 @@ test("live ranges stay live and rapid slider changes accumulate until a response
   assert.doesNotMatch(reads.at(-1), /end=/);
   let release;
   replies.push(new Promise(resolve => { release = resolve; }));
-  ui.scrub.value--;
-  const first = ui.scrub.onchange();
-  ui.scrub.value--;
+  ui.traversal.model.set(ui.traversal.model.start - 60000);
+  const first = ui.traversal.model.commit();
+  ui.traversal.model.set(ui.traversal.model.start - 60000);
   const at = end - 120000;
   replies.push({...data, start:at-21600000, end:at});
-  await ui.scrub.onchange();
+  await ui.traversal.model.commit();
   assert.match(reads.at(-1), new RegExp("end=" + at));
   release(data);
   await first;
-  assert.equal(ui.scrub.value, 238);
-  ui.scrub.value--;
-  await ui.scrub.onchange();
-  assert.equal(ui.scrub.value, 238);
+  assert.equal(ui.traversal.model.start, at - 21600000);
+  ui.traversal.model.set(ui.traversal.model.start - 60000);
+  await ui.traversal.model.commit();
+  assert.equal(ui.traversal.model.start, at - 21600000);
 });
 
 test("Overview opens Add UPS and Escape discards only the unsaved device", async () => {
@@ -2570,7 +2739,7 @@ test("Devices refreshes changed roles but preserves edits made during the reload
   assert.equal(ui.notice.textContent, "Save failed");
 });
 
-test("History applies typed dates once and redraws at the new width after reconnect", async () => {
+test("History applies calendar dates once and redraws at the new width after reconnect", async () => {
   const app = dashboard(true);
   const {ui, replies, reads} = app;
   const end = Date.parse("2026-12-30T12:00:00Z");
@@ -2583,14 +2752,10 @@ test("History applies typed dates once and redraws at the new width after reconn
   replies.push(data);
   await ui.historyNav.onclick();
   const count = reads.length;
-  ui.jump.onkeydown({key:"1"});
-  ui.jump.value = "2026-01-30T11:00";
-  ui.jump.onchange();
-  assert.equal(ui.jump.value, "2026-01-30T11:00");
+  assert.equal(ui.traversal.model.time.parse("2026-01-30T11:00"), Date.parse("2026-01-30T11:00Z"));
   assert.equal(reads.length, count);
-  ui.jump.value = "2026-12-29T09:45";
   replies.push(data);
-  await ui.jump.onkeydown({key:"Enter", preventDefault() {}});
+  await ui.traversal.model.jump("2026-12-29T09:45");
   assert.match(reads.at(-1), new RegExp("end=" + Date.parse("2026-12-29T10:45:00Z")));
   await app.poll();
   ui.archivePlot.clientWidth = 0;
@@ -2643,7 +2808,7 @@ test("a failed password save after disconnect leaves a clean connection disabled
   assert.equal(ui.connectionsave.disabled, true);
 });
 
-test("clicking a range as a typed date loses focus preserves both changes", async () => {
+test("clicking a range while a calendar jump loads preserves both changes", async () => {
   const app = dashboard();
   const {ui, replies, reads} = app;
   const end = Date.parse("2026-12-30T12:00:00Z");
@@ -2653,18 +2818,15 @@ test("clicking a range as a typed date loses focus preserves both changes", asyn
   const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
   replies.push(data);
   await ui.historyNav.onclick();
-  ui.jump.onkeydown({key:"1"});
-  ui.jump.value = "2026-12-29T09:45";
   let release;
   replies.push(new Promise(resolve => { release = resolve; }));
-  ui.jump.onpointerdown();
-  const blur = ui.jump.onblur();
+  const jump = ui.traversal.model.jump("2026-12-29T09:45");
   replies.push({...data, end:cutoff, start:cutoff-21600000});
   await ui.timeline360.onclick();
   release(data);
-  await blur;
+  await jump;
   assert.match(reads.at(-1), new RegExp("end=" + cutoff + "&source=.*&minutes=360"));
-  assert.equal(ui.jump.value, "2026-12-29T09:45");
+  assert.equal(ui.traversal.model.time.local(ui.traversal.model.start), "2026-12-29T09:45");
   assert.equal(ui.timeline360["aria-pressed"], true);
 });
 
@@ -2698,20 +2860,18 @@ test("History extends date and time limits past midnight without moving the sele
   const data = {source:"A @ office:3493", sources:[], history:[], start:end-3600000, end};
   replies.push(data);
   await ui.historyNav.onclick();
-  assert.equal(ui.jump.max, "2026-12-29T21:00");
-  const period = ui.period.textContent;
+  assert.equal(ui.traversal.model.time.local(ui.traversal.model.now - 3600000), "2026-12-29T21:00");
+  const period = ui.traversal.model.start;
   const next = Date.parse("2026-12-30T01:30:00Z");
   replies.push({...dry, generated_at_ms:next});
   await app.poll();
-  assert.equal(ui.jump.max, "2026-12-30T00:30");
-  assert.equal(ui.jump.value, "2026-12-29T21:00");
-  assert.equal(ui.period.textContent, period);
-  assert.equal(ui.scrub.max, 1439);
-  ui.jump.value = "2026-12-30T00:30";
+  assert.equal(ui.traversal.model.time.local(ui.traversal.model.now - 3600000), "2026-12-30T00:30");
+  assert.equal(ui.traversal.model.time.local(ui.traversal.model.start), "2026-12-29T21:00");
+  assert.equal(ui.traversal.model.start, period);
   replies.push({...data, start:next-3600000, end:next});
-  await ui.jump.onchange();
+  await ui.traversal.model.jump("2026-12-30T00:30");
   assert.match(reads.at(-1), new RegExp("end=" + Date.parse("2026-12-30T01:30:00Z")));
-  assert.equal(ui.scrub.max, 30);
+  assert.equal(ui.traversal.model.start, next - 3600000);
 });
 
 test("a range click during History reentry keeps the newly requested UPS", async () => {
@@ -2814,15 +2974,13 @@ test("date steps build on the pending date and roll back if navigation fails", a
   await ui.historyNav.onclick();
   let release;
   replies.push(new Promise(resolve => { release = resolve; }));
-  ui.jump.value = "2026-12-29T09:45";
-  const first = ui.jump.onchange();
-  assert.equal(ui.jump.value, "2026-12-29T09:45");
-  ui.jump.value = "2026-12-28T09:45";
-  await ui.jump.onchange();
+  const first = ui.traversal.model.jump("2026-12-29T09:45");
+  assert.equal(ui.traversal.model.time.local(ui.traversal.model.start), "2026-12-29T09:45");
+  await ui.traversal.model.jump("2026-12-28T09:45");
   assert.match(reads.at(-1), new RegExp("end=" + Date.parse("2026-12-28T10:45:00Z")));
   release(data);
   await first;
-  assert.equal(ui.jump.value, "2026-12-30T11:00");
+  assert.equal(ui.traversal.model.time.local(ui.traversal.model.start), "2026-12-30T11:00");
 });
 
 test("History holds relative jumps until the requested readings arrive and resets on disconnect", async () => {
@@ -2845,15 +3003,13 @@ test("History holds relative jumps until the requested readings arrive and reset
   await switchUps;
   assert.equal(ui.older.disabled, false);
   replies.push(new Promise(resolve => {release = resolve;}));
-  ui.jump.value = "2026-12-29T09:45";
-  const moving = ui.jump.onchange();
-  assert.equal(ui.scrub.disabled, true);
+  const moving = ui.traversal.model.jump("2026-12-29T09:45");
+  assert.equal(ui.archive["aria-busy"], "true");
   await app.poll();
   await app.login(status);
   release(data);
   await moving;
-  assert.equal(ui.jump.value, "2026-12-30T11:00");
-  assert.equal(ui.scrub.disabled, false);
+  assert.equal(ui.traversal.model.time.local(ui.traversal.model.start), "2026-12-30T11:00");
   assert.equal(ui.older.disabled, false);
   assert.equal(ui.sourceFilter.value, "rack");
   assert.equal(ui.archive["aria-busy"], undefined);

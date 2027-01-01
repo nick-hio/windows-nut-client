@@ -319,21 +319,36 @@ function endOfDay(date, format) {
 
 // Each segment needs two observed boundaries. Never colour downtime,
 // the unobserved start of a window, or time after the last sample.
-function powerSegments(history, start) {
+function powerSegments(history, start, preview = false, coveredUntil) {
   const segments = [];
   let previous;
   for (const point of history) {
+    if (preview && point.gap) markOutage(previous);
     if (previous && !point.gap && point.at > start) {
       const last = segments.at(-1);
       if (last && last.end === previous.at && last.power === previous.power) {
         last.end = point.at;
       } else {
-        segments.push({ start: Math.max(previous.at, start), end: point.at, power: previous.power });
+        // Daily previews share one preceding sample. Keep the observed
+        // interval over midnight instead of cutting a gap between days.
+        segments.push({ start: preview ? previous.at : Math.max(previous.at, start), end: point.at, power: previous.power });
       }
     }
     previous = point;
   }
+  if (previous && previous.at < coveredUntil) {
+    const last = segments.at(-1);
+    if (last?.end === previous.at && last.power === previous.power) last.end = coveredUntil;
+    else segments.push({start:Math.max(start, previous.at), end:coveredUntil, power:previous.power});
+  } else if (preview) markOutage(previous);
   return segments;
+
+  // A single outage reading before a gap has no observed duration.
+  function markOutage(point) {
+    if (!point || point.at < start || !["on_battery", "low_battery", "forced_shutdown"].includes(point.power)) return;
+    if (segments.at(-1)?.power === point.power && segments.at(-1).end === point.at) return;
+    segments.push({start:point.at, end:point.at + 1, power:point.power});
+  }
 }
 
 function timelineBar(segments, start, end) {
@@ -410,7 +425,7 @@ function timelineHover(bar, segments, start, end) {
 
 function refreshTimelineStatus(data) {
   if ($("timeline").hidden) return;
-  $("jump").updateBounds?.(data.generated_at_ms);
+  $("traversal").updateBounds?.(data.generated_at_ms);
   const devices = [data, ...(data.additional ?? [])];
   for (const row of $("lanes").children) {
     const device = devices.find(nut => sourceName(nut) === row.source);
@@ -426,7 +441,9 @@ function refreshTimelineStatus(data) {
 
 function renderTimeline(pages, names, end, select, current) {
   const {start} = pages[0];
-  const time = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).format;
+  const seconds = end - start < 360000;
+  $("ticks").classList.toggle("seconds", seconds);
+  const time = formatter({hour:"2-digit", minute:"2-digit", second:seconds ? "2-digit" : undefined, hourCycle:"h23"}).format;
   $("ticks").innerHTML = Array.from({length: 7}, (_, i) =>
     `<span>${time(start + (end - start) * i / 6)}</span>`).join("");
   const rows = pages.map((data, index) => {
@@ -443,7 +460,7 @@ function renderTimeline(pages, names, end, select, current) {
     button.append(row.badge);
     const bar = document.createElement("div");
     bar.className = "timelineBar";
-    const segments = powerSegments(data.history, start);
+    const segments = powerSegments(data.history, start, false, data.continues ? end : undefined);
     bar.innerHTML = timelineBar(segments, start, end);
     timelineHover(bar, segments, start, end);
     row.status = document.createElement("span");
@@ -510,105 +527,144 @@ function archiveEvents(events, names, sources, initialSource) {
   filter();
 }
 
-// datetime-local has no offset. Try both sides of a possible clock change
+// A wall-clock time has no offset. Try both sides of a possible clock change
 // and round-trip the input to reject a skipped time. Prefer the first match.
-function zonedMinute(value, local) {
+function zonedMinute(value, local, advanceGap = false) {
   const utc = Date.parse(value + "Z");
   if (!Number.isFinite(utc)) return;
+  let afterGap;
   for (const probe of [utc - 86400000, utc + 86400000]) {
     const offset = Date.parse(local(probe) + "Z") - probe;
     const at = utc - offset;
     if (local(at) === value) return at;
+    // Only advance a skipped time if neither offset matched the requested clock.
+    if (advanceGap && local(at) > value) afterGap = at;
   }
+  return afterGap;
 }
 
-// Use elapsed minutes within the selected calendar day. The two occurrences
-// of an hour during a fall-back transition have distinct positions and labels.
-function timeNavigator(data, range, navigate) {
-  const date = formatter({ year: "numeric", month: "2-digit", day: "2-digit" });
-  const clock = formatter({hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short"});
-  const jump = $("jump"), scrub = $("scrub");
-  const minute = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23"}).format;
-  const local = at => calendarDate(date, at) + "T" + minute(at);
-  const day = calendarDate(date, data.start);
-  const start = endOfDay(new Date(Date.parse(day) - 86400000).toISOString().slice(0, 10), date) + 1;
-  const dayEnd = endOfDay(day, date);
-  let latest;
-  jump.min = "1970-01-01T00:00";
-  scrub.min = 0;
-  // Polls extend the selectable time without moving the displayed window.
-  jump.updateBounds = now => {
-    latest = Math.max(data.start, now - range * 60000);
-    // During the second occurrence of an hour the native control cannot
-    // express the cutoff. Let the timestamp check below enforce it.
-    const wall = local(latest);
-    const repeated = latest - zonedMinute(wall, local) >= 60000;
-    const max = repeated ? calendarDate(date, latest) + "T23:59" : wall;
-    if (jump.max !== max) jump.max = max;
-    const finish = Math.min(dayEnd, latest);
-    const minutes = Math.floor((finish - start) / 60000);
-    if (Number(scrub.max) !== minutes || !scrub.max) scrub.max = minutes;
-  };
-  jump.updateBounds(lastStatus.generated_at_ms);
-  // Native date fields can fire change after each digit of a segment.
-  // Apply typed dates together and keep calendar selections immediate.
-  let typing = false, requested = local(data.start);
-  function applyDate() {
-    typing = false;
-    const at = zonedMinute(jump.value, local);
-    if (jump.value < jump.min || at == null || at > latest) {
-      $("notice").textContent = "Choose a valid start time up to " + clock.format(latest) + " on " + calendarDate(date, latest) + ".";
-      jump.value = requested;
-      return;
+// Calendar keys are UTC dates used only as day numbers. The actual bounds
+// come from the display zone, where a day need not last 24 hours.
+function historyClock() {
+  const date = formatter({year:"numeric", month:"2-digit", day:"2-digit"});
+  const clock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23"}).format;
+  const zoneClock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23", timeZoneName:"short"});
+  const zoned = zoneClock.format;
+  const zoneName = at => zoneClock.formatToParts(at).find(part => part.type === "timeZoneName").value;
+  const seconds = formatter({hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23"}).format;
+  const zonedSeconds = formatter({hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23", timeZoneName:"short"}).format;
+  const local = at => calendarDate(date, at) + "T" + clock(at);
+  const day = at => Date.parse(calendarDate(date, at));
+  const bounds = new Map();
+  function midnight(key) {
+    if (!bounds.has(key)) {
+      if (bounds.size >= 96) bounds.clear();
+      const previous = new Date(key - 86400000).toISOString().slice(0, 10);
+      bounds.set(key, endOfDay(previous, date) + 1);
     }
-    // Keep the pending value for the next keyboard step.
-    requested = jump.value;
-    return navigate({start:at});
+    return bounds.get(key);
   }
-  jump.onkeydown = event => {
-    if (/^[0-9]$/.test(event.key)) typing = true;
-    if (typing && event.key === "Enter") {
-      event.preventDefault();
-      return applyDate();
+  return {clock, zoned, zoneName, seconds, zonedSeconds, day, midnight, local, parse:(value, advanceGap) => zonedMinute(value, local, advanceGap)};
+}
+
+// Keep previews local. Only a completed gesture requests detailed readings.
+// The last confirmed snapshot remains available to roll back a failed move.
+function timeNavigator(data, range, navigate, sources, live, anchor) {
+  const root = $("traversal"), time = historyClock();
+  const state = {
+    time, sources, source:data.source, range, start:data.start, end:data.end,
+    now:Math.max(data.end, lastStatus.generated_at_ms),
+    set(start, length = state.range) {
+      length = Math.min(1440, Math.max(1, Math.round(length)));
+      start = Math.max(0, Math.min(Math.round(start), state.now - length * 60000));
+      if (state.start === start && state.range === length) return;
+      // Ignore the old response but keep its requested UPS until commit or reset.
+      if (pendingArchive) archiveRequest++;
+      state.range = length;
+      state.start = start;
+      state.end = start + length * 60000;
+      root.preview?.();
+    },
+    resize(edge, at, from = state.start, to = state.end) {
+      // A live window can end between minutes. Snap relative to the fixed
+      // edge so the archive always receives an integer number of minutes.
+      const fixed = edge === "start" ? to : from;
+      const limit = edge === "start" ? to : state.now - from;
+      const length = Math.max(1, Math.min(1440, Math.floor(limit / 60000),
+        Math.round((edge === "start" ? fixed - at : at - fixed) / 60000)));
+      state.set(edge === "start" ? to - length * 60000 : from, length);
+    },
+    commit() {
+      // Fetch the exact interval so a resize leaves the opposite edge fixed.
+      // Later source and preset changes should still follow a live window.
+      const follow = state.end >= state.now || (live && state.end === data.end && state.range !== range);
+      return navigate({end:state.end, range:state.range, follow});
+    },
+    jump(value) {
+      const at = time.parse(value);
+      if (at == null || at < 0 || at > state.now - state.range * 60000) return;
+      state.set(at);
+      return navigate({start:at, range:state.range});
+    },
+    shift(days) {
+      const key = time.day(state.start) + days * 86400000;
+      const wall = new Date(key).toISOString().slice(0, 10) + "T" + time.clock(state.start);
+      // If the target hour was skipped, advance by the clock change.
+      state.set(time.parse(wall, true) + state.start % 60000);
+      return state.commit();
+    },
+    step(by) {
+      const button = $(by < 0 ? "older" : "newer");
+      if (!button.disabled) return button.onclick();
+    },
+    latest:() => navigate({end:null}),
+    request(next) {
+      // Further gestures start from the requested window, even if its
+      // readings have not arrived yet.
+      state.set((next.end ?? state.now) - next.range * 60000, next.range);
+      return loadArchive(next);
+    },
+    cancelPreview() {
+      // A preview invalidates the old response. Resume the interrupted
+      // request if the browser cancels the gesture, e.g. to scroll.
+      if (pendingArchive) return state.request(pendingArchive);
+      state.reset();
+    },
+    reset() {
+      if (pendingArchive) finishArchive();
+      Object.assign(state, {start:data.start, end:data.end, range});
+      root.preview?.();
     }
   };
-  jump.onpointerdown = () => { typing = false; };
-  jump.onblur = () => {
-    typing = false;
-    if (jump.value !== requested) return applyDate();
+  root.model = state;
+  root.hidden = false;
+  root.updateBounds = now => {
+    state.now = Math.max(data.end, now);
+    root.refreshBounds?.();
   };
-  jump.onchange = () => { if (!typing) return applyDate(); };
-  const position = Math.floor((data.start - start) / 60000);
-  const preview = at => {
-    $("scrubTime").textContent = clock.format(at);
-    scrub.setAttribute("aria-valuetext", clock.format(at));
-  };
-  const timestamp = () => start + Number(scrub.value) * 60000;
-  scrub.oninput = () => preview(timestamp());
-  function reset() {
-    jump.value = requested = local(data.start);
-    scrub.value = position;
-    preview(data.start);
-  }
-  reset();
-  // Keep consecutive arrow presses relative to the pending position.
-  scrub.resetPreview = reset;
-  scrub.onchange = () => navigate({start:timestamp()});
-  // Relative jumps depend on the requested UPS and window. The slider
-  // can still take consecutive steps while its calendar day is unchanged.
   updateNavigation = pending => {
     $("older").disabled = !!pending || data.older == null;
     $("newer").disabled = !!pending || data.newer == null;
-    scrub.disabled = !!pending && calendarDate(date, (pending.end ?? lastStatus.generated_at_ms) - pending.range * 60000) !== day;
   };
   $("older").onclick = () => navigate({end:data.older});
   $("newer").onclick = () => navigate({end:data.newer});
-  $("now").onclick = () => navigate({end:null});
-  $("period").textContent = formatDate(data.start) + " – " + formatDate(data.end);
+  $("now").onclick = state.latest;
+  $("dayBack").onclick = () => state.shift(-1);
+  $("dayForward").onclick = () => state.shift(1);
   for (const m of [15, 60, 360, 720, 1440]) {
     $("timeline" + m).setAttribute("aria-pressed", m === range);
-    $("timeline" + m).onclick = () => navigate({range:m});
+    $("timeline" + m).onclick = () => {
+      // Keep the chosen start for a calendar jump. Zoom a freely positioned
+      // window around its midpoint, and keep a latest window at the present.
+      const requested = root.selection?.() ?? pendingArchive ?? {start:anchor, end:live ? null : data.end, range};
+      if (requested.start != null || requested.end == null || requested.end >= state.now) return navigate({range:m});
+      // Use a whole-minute center so toggling an odd preset and back
+      // neither introduces hidden seconds nor drifts by a minute.
+      const center = Math.round(requested.end / 60000) - Math.floor(requested.range / 2);
+      return navigate({range:m, end:Math.min(state.now, (center + Math.floor(m / 2)) * 60000)});
+    };
   }
+  root.render?.();
 }
 
 let archiveRequest = 0, pendingArchive, updateNavigation, redrawArchive, reloadArchive;
@@ -620,13 +676,17 @@ function finishArchive() {
 function cancelArchive() {
   $("timelineTip").hidden = true;
   archiveRequest++;
-  $("scrub").resetPreview?.();
+  $("traversal").cancel?.();
+  $("traversal").model?.reset();
   finishArchive();
 }
 
-async function loadArchive({end, source, range = 60, start}, filterEvents = false) {
+async function loadArchive({end, source, range = 60, start, follow = false}, filterEvents = false) {
   const current = session, request = ++archiveRequest;
-  pendingArchive = {end, source, range, start};
+  $("traversal").stopInput?.();
+  $("traversal").resume?.();
+  $("retryArchive").hidden = true;
+  pendingArchive = {end:follow ? null : end, source, range, start};
   updateNavigation?.(pendingArchive);
   const active = () => current === session && request === archiveRequest && page === "archive";
   const devices = [lastStatus, ...(lastStatus.additional ?? [])];
@@ -650,47 +710,57 @@ async function loadArchive({end, source, range = 60, start}, filterEvents = fals
         name === data.source ? data : fetchPage(data.end, name, false))));
       if (!active()) return;
     }
+    // A reply between pointer-down and the first movement must not take
+    // the ruler away from the user. Movement invalidates this request.
+    if ($("traversal").gesture) {
+      await $("traversal").gesture;
+      if (!active()) return;
+    }
     const filter = $("sourceFilter");
     filter.replaceChildren();
     for (const name of new Set([...sources, ...data.sources])) filter.add(new Option(name, name));
     filter.value = data.source;
     // Live windows advance. Pinned windows use the server's actual cutoff,
     // including when a longer range was capped at the current time.
-    const shown = {end:end == null ? null : data.end, source:data.source, range, start};
-    // A second action (e.g. clicking a range as the date loses focus)
-    // should refine the pending request. On failure keep the displayed values.
+    const shown = {end:follow || end == null ? null : data.end, source:data.source, range, start};
+    // A second action should refine the pending request.
     function navigate(changes) {
       if (changes) $("notice").textContent = "";
-      const next = {...(pendingArchive ?? shown), ...changes};
-      // Only the Start field and slider pin a start. Keep it even when a
+      const next = {...(pendingArchive ?? shown), ...$("traversal").selection?.(), ...changes};
+      // Only calendar jumps pin a start. Keep it even when a
       // larger window temporarily hits the server's current-time cutoff.
       if (changes && "end" in changes) next.start = undefined;
       if (next.start != null && (changes?.range || changes?.start != null)) {
         next.end = next.start + next.range * 60000;
       }
-      return loadArchive(next);
+      return $("traversal").model.request(next);
     }
-    reloadArchive = () => navigate();
+    reloadArchive = () => {
+      $("traversal").invalidate?.();
+      return navigate();
+    };
     const select = name => navigate({source:name});
     filter.onchange = () => {
       const selected = filter.value;
       filter.value = data.source;
       return select(selected);
     };
-    timeNavigator(data, range, navigate);
+    timeNavigator(data, range, navigate, sources, shown.end == null, start);
     const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
       ? sourceName(nut) : nut.ups);
     if (sources.length > names.length) names.push(data.source);
     $("timeline").hidden = false;
     renderTimeline(pages, names, data.end, select, data.source);
     const selected = historyWindow(data.history, data.start, data.end);
+    const last = selected.intervals.at(-1);
+    if (data.continues && last && last.end === data.history.at(-1)?.at && !last.restored) last.end = data.end;
     const events = pages.flatMap((p, device) => {
       const window = p === data ? selected : historyWindow(p.history, p.start, p.end);
       return window.events.map(e => ({ ...e, device }));
     });
     archiveEvents(events.sort((a, b) => b.at - a.at), names, sources, filterEvents ? data.source : undefined);
     const { points, intervals } = selected;
-    const time = formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format;
+    const time = formatter({hour:"2-digit", minute:"2-digit", second:range < 6 ? "2-digit" : undefined, hourCycle:"h23"}).format;
     redrawArchive = () => {
       $("archivePlot").innerHTML = points.length
         ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
@@ -707,8 +777,19 @@ async function loadArchive({end, source, range = 60, start}, filterEvents = fals
       $("readingTable").scrollTop = 0;
     });
   } catch (error) {
+    const root = $("traversal");
+    if (active() && root.gesture) await root.gesture;
     if (active()) {
-      $("scrub").resetPreview?.();
+      if (root.model) {
+        root.model.reset();
+        root.render?.();
+      }
+      const retry = $("retryArchive");
+      retry.hidden = false;
+      retry.onclick = () => {
+        $("notice").textContent = "";
+        return loadArchive({end, source, range, start, follow}, filterEvents);
+      };
       $("notice").textContent = error.message;
     }
   } finally {

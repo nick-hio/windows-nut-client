@@ -32,6 +32,7 @@ jobs:
       - run: node --check client/static/controls.js
       - run: node --check client/static/app.js
       - run: node --check client/static/history.js
+      - run: node --check client/static/traversal.js
       - run: node --test tests/dashboard.mjs
       - run: cargo test --locked
       - run: cargo build --locked --release

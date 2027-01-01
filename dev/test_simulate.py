@@ -529,6 +529,12 @@ class SimulationTest(unittest.TestCase):
             self.assertEqual(status["additional"][1]["host"], "127.0.0.1")
             query = urlencode({"source": "rack @ 2001:db8::20:4493"})
             self.assertGreaterEqual(len(api(port, "history?" + query, token)["history"]), 120)
+            calendar = api(port, "history?calendar=5760&" + query, token)
+            self.assertIn(len(calendar["cells"]), (384, 385))
+            self.assertEqual(calendar["start"] % calendar["cell_ms"], 0)
+            for day in range(1, 4):
+                self.assertIn("on_battery", calendar["cells"][day*96:(day+1)*96])
+            self.assertIsNone(calendar["cells"][0])
             doc = api(port, "config", token)
             self.assertIn("2001:db8::20", doc["yaml"])
             api(port, "test-connection", token, dict(revision=doc["revision"], config=doc["config"]))

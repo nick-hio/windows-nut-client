@@ -11,6 +11,7 @@
     <script defer src="/controls.js"></script>
     <script defer src="/history.js"></script>
     <script defer src="/app.js"></script>
+    <script defer src="/traversal.js"></script>
   </head>
   <body>
     <div class="sheet" id="reconnect" hidden>
@@ -343,26 +344,77 @@
             </div>
           </div>
           <section class="sheet history">
-            <div class="row">
-              <h2>Outage Timeline</h2>
-              <div class="tabs" id="timelineRanges" role="group" aria-label="Timeline range">
-                <button class="pointer" id="timeline15">15 min</button>
-                <button class="pointer" id="timeline60">1 hour</button>
-                <button class="pointer" id="timeline360">6 hours</button>
-                <button class="pointer" id="timeline720">12 hours</button>
-                <button class="pointer" id="timeline1440">24 hours</button>
+            <button class="pointer" type="button" id="retryArchive" hidden>Retry loading history</button>
+            <div id="traversal" hidden>
+              <div class="duoBar">
+                <h2>Outage Timeline</h2>
+                <div class="dayStep">
+                  <button class="pointer" id="dayBack" aria-label="Previous day">
+                    <svg aria-hidden="true"><use href="/icons.svg#chevron-left" /></svg>
+                  </button>
+                  <button class="pointer" id="dayOpen" aria-haspopup="dialog" aria-expanded="false" aria-controls="dayPop">
+                    <svg aria-hidden="true"><use href="/icons.svg#calendar-days" /></svg><span id="dayLabel"></span>
+                  </button>
+                  <button class="pointer" id="dayForward" aria-label="Next day">
+                    <svg aria-hidden="true"><use href="/icons.svg#chevron-right" /></svg>
+                  </button>
+                </div>
+                <div class="rangeActions">
+                  <div class="tabs" id="timelineRanges" role="group" aria-label="Timeline range">
+                    <button class="pointer" id="timeline15">15 min</button>
+                    <button class="pointer" id="timeline60" aria-label="1 hour">1 h</button>
+                    <button class="pointer" id="timeline360" aria-label="6 hours">6 h</button>
+                    <button class="pointer" id="timeline720" aria-label="12 hours">12 h</button>
+                    <button class="pointer" id="timeline1440" aria-label="24 hours">24 h</button>
+                  </div>
+                  <button class="pointer" id="now">Now</button>
+                </div>
+              </div>
+              <div id="over" aria-hidden="true">
+                <div class="overBox"><div class="overDays"></div><svg class="overLanes"></svg></div>
+                <div class="overView"></div>
+                <div class="overPick"></div>
+                <div class="overScale"></div>
+              </div>
+              <div class="duo">
+                <button class="pointer" id="older" aria-label="Previous window with readings for the selected UPS" title="Previous window with readings for the selected UPS">
+                  <svg aria-hidden="true"><use href="/icons.svg#chevron-left" /></svg>
+                </button>
+                <div class="rulerWrap">
+                  <div id="ruler">
+                    <svg aria-hidden="true"></svg>
+                    <div class="frame" role="slider" tabindex="0" aria-label="Time window"></div>
+                    <div class="grip" data-grip="start" role="slider" tabindex="0" aria-label="Start time"><b></b></div>
+                    <div class="grip" data-grip="end" role="slider" tabindex="0" aria-label="End time"><b></b></div>
+                  </div>
+                  <output class="span" aria-hidden="true"></output>
+                </div>
+                <button class="pointer" id="newer" aria-label="Next window with readings for the selected UPS" title="Next window with readings for the selected UPS">
+                  <svg aria-hidden="true"><use href="/icons.svg#chevron-right" /></svg>
+                </button>
+              </div>
+              <svg class="beam" aria-hidden="true">
+                <defs><linearGradient id="beamFill" x2="0" y2="1">
+                  <stop stop-color="#4b47c4" stop-opacity=".26" />
+                  <stop offset="1" stop-color="#4b47c4" stop-opacity=".07" />
+                </linearGradient></defs>
+                <path fill="url(#beamFill)" stroke="none" />
+              </svg>
+              <div class="timePop" id="dayPop" popover="auto" role="dialog" aria-label="Go to date and time">
+                <div class="popBody">
+                  <wnc-calendar></wnc-calendar>
+                  <div class="reels">
+                    <wnc-reel data-size="24" aria-label="Start hour"></wnc-reel>
+                    <span aria-hidden="true">:</span>
+                    <wnc-reel data-size="60" aria-label="Start minute"></wnc-reel>
+                  </div>
+                </div>
+                <div class="popFoot">
+                  <span id="draft" role="status"></span>
+                  <button class="pointer primary" id="show">Show</button>
+                </div>
               </div>
             </div>
-            <div class="row browse" id="navigator">
-              <button class="pointer" id="older" aria-label="Previous window with readings for the selected UPS" title="Previous window with readings for the selected UPS">‹</button>
-              <label for="jump">Start</label>
-              <input class="pointer" type="datetime-local" id="jump" />
-              <input class="pointer" type="range" id="scrub" aria-label="Window start time" />
-              <output id="scrubTime" for="scrub"></output>
-              <button class="pointer" id="newer" aria-label="Next window with readings for the selected UPS" title="Next window with readings for the selected UPS">›</button>
-              <button class="pointer" id="now">Now</button>
-            </div>
-            <div id="period"></div>
             <div id="timelineTip" role="tooltip" hidden></div>
             <div id="timeline" hidden>
               <div class="timelineRow timelineKey">

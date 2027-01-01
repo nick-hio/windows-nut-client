@@ -880,6 +880,12 @@ impl Archive {
     // unknown database fields never reach the browser.
     pub fn page(&self, request: Page) -> anyhow::Result<String> {
         let db = self.reader()?;
+        let name = request.source.unwrap_or_else(|| self.source.clone());
+        let now = chrono::Utc::now().timestamp_millis();
+        let end = request.end.unwrap_or(now).clamp(0, now);
+        if let Some(minutes) = request.calendar {
+            return calendar(&db, &name, end, minutes);
+        }
         let sources = db
             .prepare(
                 "WITH RECURSIVE sources(name) AS (
@@ -891,9 +897,6 @@ impl Archive {
             )?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        let name = request.source.unwrap_or_else(|| self.source.clone());
-        let now = chrono::Utc::now().timestamp_millis();
-        let end = request.end.unwrap_or(now).clamp(0, now);
         let span = i64::from(
             request
                 .timeline
@@ -918,13 +921,19 @@ impl Archive {
             end: i64,
             older: Option<i64>,
             newer: Option<i64>,
+            continues: bool,
             source: String,
             sources: Vec<String>,
             history: Vec<Point>,
         }
         let mut history = Vec::new();
-        query(&db, &name, start, end, |point| {
-            if request.timeline.is_some() {
+        // The next poll can confirm coverage to the right edge of a short
+        // window. Never include that reading or its transitions in this page.
+        let mut continues = false;
+        query(&db, &name, start, newer.unwrap_or(end), |point| {
+            if point.at > end {
+                continues = !point.gap;
+            } else if request.timeline.is_some() {
                 push_transition(&mut history, point);
             } else {
                 history.push(point);
@@ -935,12 +944,138 @@ impl Archive {
             end,
             older,
             newer: newer.map(|at| at.saturating_add(span).min(now)),
+            continues,
             source: name,
             sources,
             history,
         })?)
     }
 }
+// The calendar has about 30 pixels per day. Summarize up to a week
+// in quarter-hour cells, even if a device changes state every second.
+// Show confirmed intervals and isolated readings. Outages outrank recoveries.
+fn calendar(db: &Connection, name: &str, end: i64, minutes: u16) -> anyhow::Result<String> {
+    const CELL: i64 = 15 * 60_000;
+    let start = end - i64::from(minutes.clamp(1, 7 * 1440)) * 60_000;
+    // Local midnight falls on a quarter-hour boundary even in Kathmandu.
+    let origin = start.div_euclid(CELL) * CELL;
+    let mut cells = vec![None; ((end - origin + CELL - 1) / CELL) as usize];
+    let mut earlier = false;
+    let priority = |power| match power {
+        Power::Online => 1,
+        Power::Calibrating => 2,
+        Power::Unknown => 3,
+        Power::OnBattery | Power::LowBattery | Power::ForcedShutdown => 4,
+    };
+    // A poll after the requested window can confirm that a state crossed
+    // its right boundary. The poll itself is outside the summary.
+    let through = db.query_row(
+        "SELECT COALESCE(min(at),?2) FROM samples WHERE source=?1 AND at>=?2",
+        params![name, end],
+        |r| r.get(0),
+    )?;
+    let mut mark = |point: Point, until: i64| {
+        let from = point.at.max(start);
+        let to = until.min(end);
+        if from >= to {
+            return;
+        }
+        let first = ((from - origin) / CELL) as usize;
+        let last = ((to - 1 - origin) / CELL) as usize;
+        for cell in &mut cells[first..=last] {
+            if cell.is_none_or(|old| priority(point.power) > priority(old)) {
+                *cell = Some(point.power);
+            }
+        }
+    };
+    let mut previous: Option<Point> = None;
+    query(db, name, start, through, |point| {
+        if let Some(last) = previous {
+            // A gap ends coverage at the previous reading.
+            mark(last, if point.gap { last.at + 1 } else { point.at });
+        }
+        earlier |= point.at < start;
+        previous = (point.at < end).then_some(point);
+    })?;
+    if let Some(last) = previous {
+        mark(last, last.at + 1);
+    }
+    Ok(
+        serde_json::json!({"start":origin, "cell_ms":CELL, "cells":cells, "earlier":earlier})
+            .to_string(),
+    )
+}
+
+#[test]
+fn calendar_preserves_brief_outages_and_empty_cells() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT);")
+        .unwrap();
+    for (at, power) in [
+        (1, "online"),
+        (1001, "online"),
+        (1002, "on_battery"),
+        (1003, "online"),
+        (3_601_000, "unknown"),
+    ] {
+        db.execute(
+            "INSERT INTO samples VALUES ('office',?1,?2)",
+            params![
+                at,
+                serde_json::json!({"at":at,"power":power,"gap":power == "unknown"}).to_string()
+            ],
+        )
+        .unwrap();
+    }
+    let result: serde_json::Value =
+        serde_json::from_str(&calendar(&db, "office", 5_401_000, 90).unwrap()).unwrap();
+    assert_eq!(
+        result["cells"],
+        serde_json::json!(["on_battery", null, null, null, "unknown", null, null])
+    );
+    assert_eq!(result["earlier"], true);
+}
+
+#[test]
+fn calendar_follows_an_outage_across_midnight_only_until_confirmed_recovery() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE samples(source TEXT, at INTEGER, point TEXT);")
+        .unwrap();
+    for (at, power, gap) in [
+        (DAY - 5000, "on_battery", false),
+        (DAY + 55_000, "online", false),
+        (2 * DAY - 5000, "on_battery", true),
+        (2 * DAY + 55_000, "online", true),
+    ] {
+        db.execute(
+            "INSERT INTO samples VALUES ('office',?1,?2)",
+            params![
+                at,
+                serde_json::json!({"at":at,"power":power,"gap":gap}).to_string()
+            ],
+        )
+        .unwrap();
+    }
+    let cells = |end, minutes| {
+        let result: serde_json::Value =
+            serde_json::from_str(&calendar(&db, "office", end, minutes).unwrap()).unwrap();
+        result["cells"].clone()
+    };
+    assert_eq!(
+        cells(DAY + 60_000, 2),
+        serde_json::json!(["on_battery", "on_battery"])
+    );
+    assert_eq!(cells(DAY + 60_000, 1), serde_json::json!(["on_battery"]));
+    assert_eq!(
+        cells(DAY + 10_000, 1),
+        serde_json::json!(["on_battery", "on_battery"])
+    );
+    assert_eq!(
+        cells(2 * DAY + 60_000, 2),
+        serde_json::json!(["on_battery", "online"])
+    );
+}
+
 // Preserve the first and last samples of each uninterrupted power state.
 // The last sample bounds the observed span when polling stops or a gap follows.
 fn push_transition(history: &mut Vec<Point>, point: Point) {
@@ -1020,6 +1155,7 @@ fn query(
 
 #[derive(Deserialize)]
 pub struct Page {
+    pub calendar: Option<u16>,
     pub end: Option<i64>,
     pub source: Option<String>,
     // A timeline needs power transitions only, for the requested number of minutes.
@@ -1179,6 +1315,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     count(4);
     let page = archive
         .page(Page {
+            calendar: None,
             end: None,
             timeline: None,
             minutes: None,
@@ -1189,6 +1326,7 @@ fn archive_pages_separate_sources_and_prune_across_restarts() {
     assert_eq!(page["older"], now - 2 * DAY);
     let rack_page = archive
         .page(Page {
+            calendar: None,
             end: None,
             timeline: None,
             minutes: None,
@@ -1242,6 +1380,7 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
     }
     let page = |source: &str| -> serde_json::Value {
         let request = Page {
+            calendar: None,
             end: Some(10),
             timeline: None,
             minutes: None,
@@ -1261,7 +1400,16 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
         params![archive.source, r#"{"at":4,"power":"online","gap":false}"#],
     )
     .unwrap();
+    db.execute(
+        "INSERT INTO samples VALUES (?1,12,?2)",
+        params![
+            archive.source,
+            r#"{"at":12,"power":"on_battery","gap":false}"#
+        ],
+    )
+    .unwrap();
     let request = Page {
+        calendar: None,
         end: Some(10),
         timeline: Some(15),
         minutes: None,
@@ -1271,8 +1419,17 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
         serde_json::from_str(&archive.page(request).unwrap()).unwrap();
     assert_eq!(timeline["start"], 10 - 15 * 60_000);
     assert_eq!(timeline["history"][1]["gap"], true);
+    assert_eq!(timeline["continues"], true);
+    assert_eq!(timeline["history"].as_array().unwrap().len(), 2);
+    db.execute(
+        "UPDATE samples SET point=?1 WHERE at=12",
+        [r#"{"at":12,"power":"on_battery","gap":true}"#],
+    )
+    .unwrap();
+    assert_eq!(page(&archive.source)["continues"], false);
     let raw = archive
         .page(Page {
+            calendar: None,
             end: Some(10),
             minutes: Some(15),
             timeline: None,
