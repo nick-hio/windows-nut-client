@@ -17,7 +17,8 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
   const ui = {};
   for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
-      style: {}, focus() {}, classList: { toggle() {} }, add(option) { this.firstOption ??= option; }, open: false, value: "",
+      style: { setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; } },
+      focus() {}, classList: { toggle() {} }, add(option) { this.firstOption ??= option; }, open: false, value: "",
       setAttribute(key,value) { this[key] = value; },
       removeAttribute(key) { delete this[key]; },
       required: tag.includes("required"), disabled: false, hidden: tag.includes("hidden"),
@@ -129,7 +130,7 @@ test("install waits for login readiness, reloads once and never replays credenti
   const updates = {current:"0.2.1", supported:true, latest:"0.2.2", time_zone:"Eastern Daylight Time (UTC-04:00)"};
   await app.login({...dry, updates});
   assert.equal(app.ui.token.value, "");
-  assert.equal(app.ui.monitorClock.textContent, "Monitor time · Eastern Daylight Time (UTC-04:00)");
+  assert.equal(app.ui.monitorClock.textContent, "Eastern Daylight Time (UTC-04:00)");
   const running = {...updates, busy:true, installing:true};
   app.replies.push(running, {...dry, updates:running});
   await app.ui.installUpdate.onclick();
@@ -961,6 +962,23 @@ test("a recovered update marker redraws the chart without a new reading", async 
   assert.match(app.ui.plot.innerHTML, /Update ·/);
 });
 
+test("both Power History guides track scaled plots and clear outside the axes", () => {
+  const {ui} = dashboard();
+  for (const plot of [ui.plot, ui.archivePlot]) {
+    plot.firstElementChild = {
+      viewBox: {baseVal: {width: 900, height: 230}},
+      getBoundingClientRect: () => ({left: 40, top: 10, width: 450, height: 115}),
+    };
+    plot.onpointermove({clientX: 240, clientY: 60});
+    assert.equal(plot.style["--guide-x"], "400px");
+    plot.onpointermove({clientX: 50, clientY: 60});
+    assert.equal(plot.style["--guide-x"], undefined);
+    plot.onpointermove({clientX: 240, clientY: 60});
+    plot.onpointerleave();
+    assert.equal(plot.style["--guide-x"], undefined);
+  }
+});
+
 test("the chart keeps the ends of level stretches and every gap", () => {
   const draw = runInNewContext(read("history.js") + "\nchart");
   const points = [5, 5, 5, 7, 7, 7, 7, null, 7].map((battery, at) => ({ at, battery, load: null, gap: at === 5 }));
@@ -1204,20 +1222,41 @@ test("countdown extension is bound to the displayed timer", async () => {
   assert.equal(app.ui.countdown.hidden, true);
 });
 
-test("diagnostics filter the log without changing the export snapshot", async () => {
+test("Devices shows main UPS diagnostics and History searches the log without exposing export", async () => {
   const app = dashboard();
+  const {ui, replies} = app;
   await app.login();
-  app.replies.push({ versions: ["Network UPS Tools upsd 2.8.2 - https://www.networkupstools.org/","1.3"], lines: ["UPS Online", "UPS Unknown: stale"], report: { generated_at: 1 } });
-  await app.ui.diagnosticsNav.onclick();
-  assert.equal(app.ui.health.children[0].lastElementChild.textContent, "Network UPS Tools upsd 2.8.2");
-  assert.equal(app.ui.exportReport.disabled, false);
-  app.ui.logFilter.value = "STALE";
-  app.ui.logFilter.oninput();
-  assert.equal(app.ui.logLines.textContent, "UPS Unknown: stale");
-  assert.equal(app.ui.logCount.textContent, "1 of 2");
+  const snapshot = {
+    versions: ["Network UPS Tools upsd 2.8.2 - https://www.networkupstools.org/", "1.3"],
+    lines: ["UPS Online", "UPS Unknown: stale"], report: {generated_at: 1},
+  };
+  replies.push(config, dry, snapshot);
+  await ui.deviceNav.onclick();
+  await ui.openDiagnostics.onclick();
+  assert.equal(ui.diagnosticDialog.open, true);
+  assert.equal(ui.monitorLog.hidden, true);
+  assert.equal(ui.health.children[0].lastElementChild.textContent, "Network UPS Tools upsd 2.8.2");
+  assert.equal(ui.exportReport.disabled, false);
+  assert.equal(ui.logLines.textContent, "");
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  const pending = ui.refreshDiagnostics.onclick();
+  ui.diagnosticClose.onclick();
+  replies.push({source:"A @ office:3493", history:[], start:0, end:3600000}, snapshot);
+  await ui.historyNav.onclick();
+  await ui.openLog.onclick();
+  assert.equal(ui.health.hidden, true);
+  assert.equal(ui.exportReport.hidden, true);
+  ui.logFilter.value = "STALE";
+  ui.logFilter.oninput();
+  release({...snapshot, lines:[]});
+  await pending;
+  assert.equal(ui.logLines.textContent, "UPS Unknown: stale");
+  assert.equal(ui.logCount.textContent, "1 of 2");
+  assert.equal(ui.exportReport.disabled, true);
   await app.poll();
-  assert.equal(app.ui.exportReport.disabled, true);
-  assert.equal(app.ui.logLines.textContent, "");
+  assert.equal(ui.diagnosticDialog.open, false);
+  assert.equal(ui.logLines.textContent, "");
 });
 
 test("active power labels follow the request through a failed poll", async () => {
@@ -1564,8 +1603,11 @@ test("timeline aligns devices, filters events and ignores late replies after dri
   const bar = ui.lanes.children[1].children[1];
   assert.match(bar.innerHTML, /40 min/);
   assert.doesNotMatch(bar.innerHTML, /<title>/);
-  bar.getBoundingClientRect = () => ({left:0, width:100, top:100, bottom:134});
+  bar.getBoundingClientRect = () => ({left:0, width:100, top:100, bottom:134, height:34});
   bar.onpointermove({clientX:50});
+  assert.equal(ui.timelineTip.style["--guide-x"], "50px");
+  assert.equal(ui.timelineTip.style["--bar-top"], "100px");
+  assert.equal(ui.timelineTip.style["--bar-height"], "34px");
   assert.match(ui.timelineTip.textContent, /On battery/);
   assert.equal(ui.timelineTip.hidden, false);
   bar.onpointerleave({pointerType:"mouse"});

@@ -40,7 +40,7 @@ For a coordinated shutdown, see [secondary registration](CONFIGURATION.md#second
 
 ### Monitor additional UPS devices
 
-The sidebar shows the main UPS and any active backup. The main UPS supplies the shutdown readings, tray icon, diagnostics and public power API. Select a UPS beside **Power history** to switch the chart and power events together. **View history** opens that device and time range.
+The sidebar shows the main UPS and any active backup. The main UPS supplies the shutdown readings, tray icon, diagnostics and public power API. Select a UPS beside **Power History** to switch the chart and power events together. **View history** opens that device and time range.
 
 1. In **Devices**, select **Add UPS**. Check the server and port. For authentication on a different server, enter a login for this UPS.
 2. Discover or enter another UPS name. Select **Test connection**, then **Add UPS**.
@@ -49,7 +49,7 @@ The sidebar shows the main UPS and any active backup. The main UPS supplies the 
 
 **Only select backups that actually power this machine.** Any [online backup](CONFIGURATION.md#multiple-ups-devices) cancels a countdown and prevents WNC from starting a power action, even on low battery or forced shutdown. Test with **Dry run** enabled first.
 
-To edit or remove a UPS, select it in **Devices** and open **Connection**. Choose **Save changes** to apply edits. To remove a device, select **Remove UPS** and confirm. WNC keeps its history. Set the default poll interval in **Shared Settings**. Each UPS can [override the default](CONFIGURATION.md#multiple-ups-devices). History retention applies to every device.
+To edit or remove a UPS, open **Connection** for that UPS in **Overview** or **Devices**. Choose **Save changes** to apply edits. To remove a device, select **Remove UPS** and confirm. WNC keeps its history. Set the default poll interval in **Shared Settings**. Each UPS can [override the default](CONFIGURATION.md#multiple-ups-devices). History retention applies to every device.
 
 ## Set shutdown rules
 

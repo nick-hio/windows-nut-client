@@ -71,18 +71,20 @@ Filter **Variables** by name or value. Select a name to request its description.
 
 ![Devices showing identification and live readings for a simulated rack UPS](docs/devices.png)
 
-Open **Diagnostics** to see current errors, NUT server and protocol versions when available, and the latest 250 entries from the last 64 KiB of `monitor.log`. Select **Refresh** to update the log, versions and export snapshot. The log viewer masks whole fields that contain the configured NUT password or setup token. If a matching secret contains whitespace, the viewer hides the entire line. Short secrets can hide unrelated text. Logs and variables may still identify your system. **Export redacted JSON** downloads only version, time, status, numeric readings, counts and monitoring flags. The exported `poll_seconds` is the interval the main UPS and backups use together. The export excludes raw logs, server replies, device names, addresses and credentials.
+On **Devices**, select **Diagnostics** to check the main UPS connection, current errors and NUT server and protocol versions. Select **Refresh** to update the snapshot. **Export redacted JSON** downloads only version, time, status, numeric readings, counts and monitoring flags. The exported `poll_seconds` is the interval the main UPS and backups use together. The export excludes raw logs, server replies, device names, addresses and credentials.
 
 ## Review power history
 
-On **Overview**, select a UPS beside **Power history** and choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **24 hours**. Both panels follow the selection. **View history** opens the same UPS and time range.
+Open **History** → **Monitor Log** to search up to 250 recent entries from the last 64 KiB of `monitor.log`. Select **Refresh** for new entries. The log viewer masks whole fields that contain the configured NUT password or setup token. If a matching secret contains whitespace, the viewer hides the entire line. Short secrets can hide unrelated text. Logs and variables may still identify your system.
+
+On **Overview**, select a UPS beside **Power History** and choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **24 hours**. Both panels follow the selection. **View history** opens the same UPS and time range.
 
 History for additional devices refreshes about every 30 seconds and when their power state changes. If a refresh fails, the last chart stays visible with a warning. “At least” means the first available reading was already on battery.
 
-- **Power history** plots battery charge and UPS load. Amber shows battery operation. Violet marks gaps during updates.
+- **Power History** plots battery charge and UPS load. Move the pointer over the chart to line up both readings. Amber shows battery operation. Violet marks gaps during updates.
 - **Power Events** lists the latest status changes, including when power returned. Event numbers count from the start of the available history window, up to 24 hours.
 
-**History** shows the **Outage Timeline** and **Power history** together, even with one UPS. Each row shows one device and its current role. Hover over or tap a colored interval to see the power state and exact times. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power Events** by UPS or event type.
+**History** shows the **Outage Timeline** and **Power History** together, even with one UPS. Each row shows one device and its current role. Hover over or tap a colored interval to see the power state and exact times. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power Events** by UPS or event type.
 
 ![Time controls, outage timeline and power history chart for four simulated UPS devices](docs/history.png)
 
@@ -156,7 +158,7 @@ At startup or after a failed poll, the API returns HTTP 200 with `unknown` and n
 
 Treat connection failures as unknown too. Check the UTC `sampled_at` for a shorter freshness limit.
 
-To disable access, turn off **Power API** in **Preferences** and save. The endpoint returns HTTP 404. Monitoring and the dashboard keep working.
+To disable access, turn off **Power API** in **Preferences** and save. The endpoint returns HTTP 404 even with a valid token. Monitoring and the dashboard keep working.
 
 ## Manage the monitor
 

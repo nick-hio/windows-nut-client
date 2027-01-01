@@ -60,10 +60,6 @@
             <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>
             History
           </button>
-          <button class="pointer" type="button" id="diagnosticsNav">
-            <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>
-            Diagnostics
-          </button>
           <button class="pointer" type="button" id="preferences">
             <svg aria-hidden="true"><use href="/icons.svg#settings" /></svg>
             Preferences
@@ -168,8 +164,8 @@
               <button class="pointer upsLink" type="button" id="primaryDevice">
                 <span id="primaryName"></span><span class="upsRole mainRole">Main UPS</span><span class="source" id="source"></span>
               </button>
-              <button type="button" class="pointer" id="editPrimary">
-                <svg aria-hidden="true"><use href="/icons.svg#pencil-line" /></svg> Edit
+              <button type="button" class="pointer" id="editPrimary" aria-haspopup="dialog">
+                <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg> Connection
               </button>
             </div>
             <div class="readings">
@@ -213,13 +209,16 @@
           <section class="sheet events" id="monitors" hidden>
             <div class="row">
               <h2>Other UPS devices</h2>
-              <button type="button" class="pointer" id="addMonitor">Add UPS</button>
+              <button type="button" class="pointer primary" id="addMonitor">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
+                Add UPS
+              </button>
             </div>
             <div id="monitorList"></div>
           </section>
           <section class="sheet history">
             <div class="row">
-              <h2>Power history <wnc-picker id="plotPicker" hidden><select class="pointer" id="plotSource" aria-label="Power history UPS"></select></wnc-picker></h2>
+              <h2>Power History <wnc-picker id="plotPicker" hidden><select class="pointer" id="plotSource" aria-label="Power History UPS"></select></wnc-picker></h2>
               <div class="tabs" role="group" aria-label="History range">
                 <button class="pointer" type="button" id="range15">15 min</button>
                 <button class="pointer" type="button" id="range60">1 hour</button>
@@ -245,6 +244,9 @@
           <div class="row heading">
             <h1>Devices</h1>
             <div class="row configTools">
+              <button type="button" class="pointer" id="openDiagnostics" aria-haspopup="dialog">
+                <svg aria-hidden="true"><use href="/icons.svg#ethernet-port" /></svg>Diagnostics
+              </button>
               <button type="button" class="pointer" id="openShared" aria-haspopup="dialog">
                 <svg aria-hidden="true"><use href="/icons.svg#settings" /></svg>Shared Settings
               </button>
@@ -335,8 +337,8 @@
               <button class="pointer" id="openRetention" aria-haspopup="dialog">
                 <svg aria-hidden="true"><use href="/icons.svg#settings" /></svg>Settings
               </button>
-              <button class="pointer" id="manageDevices">
-                <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg>Manage devices
+              <button class="pointer" id="openLog" aria-haspopup="dialog">
+                <svg aria-hidden="true"><use href="/icons.svg#file-code" /></svg>Monitor Log
               </button>
             </div>
           </div>
@@ -371,8 +373,8 @@
           </section>
           <section class="sheet history">
             <div class="row">
-              <h2>Power history</h2>
-              <wnc-picker><select class="pointer" id="sourceFilter" aria-label="Power history UPS"></select></wnc-picker>
+              <h2>Power History</h2>
+              <wnc-picker><select class="pointer" id="sourceFilter" aria-label="Power History UPS"></select></wnc-picker>
             </div>
             <div id="archivePlot"></div>
           </section>
@@ -420,29 +422,6 @@
             </div>
           </details>
         </section>
-        <section id="diagnostics" hidden>
-          <div class="row heading">
-            <h1>Diagnostics</h1>
-            <div class="row">
-              <button class="pointer" type="button" id="refreshDiagnostics">
-                <svg aria-hidden="true"><use href="/icons.svg#refresh-cw" /></svg>Refresh
-              </button>
-              <button class="pointer primary" type="button" id="exportReport" disabled>Export redacted JSON</button>
-            </div>
-          </div>
-          <div role="status" id="diagnosticStatus"></div>
-          <section class="sheet events">
-            <h2>Connection</h2>
-            <dl class="facts" id="health"></dl>
-          </section>
-          <section class="sheet events">
-            <div class="row">
-              <h2>Monitor log <span id="logCount"></span></h2>
-              <input id="logFilter" type="search" aria-label="Filter log" placeholder="Filter log" />
-            </div>
-            <pre id="logLines" tabindex="0" aria-label="Latest log entries"></pre>
-          </section>
-        </section>
         <section id="prefs" hidden>
           <div class="row heading"><h1>Preferences</h1></div>
           <form class="prefs" id="prefsForm">
@@ -461,7 +440,7 @@
                 </span>
                 <span>
                   <b>Power API</b>
-                  <span class="hint">Allow unauthenticated reads of /api/power</span>
+                  <span class="hint">Anyone can read /api/power when enabled. When disabled, even authenticated requests return 404.</span>
                 </span>
                 <input
                   type="checkbox"
@@ -497,7 +476,7 @@
                 <label for="weekday">Weekly on</label>
                 <select class="pointer" id="weekday"></select>
                 <input class="pointer" type="time" id="updateTime" aria-label="Update time" aria-describedby="monitorClock" required />
-                <span class="hint" id="monitorClock">Monitor local time</span>
+                <span class="hint" id="monitorClock"></span>
               </div>
             </div>
             <h2>Dashboard</h2>
@@ -524,6 +503,29 @@
         </section>
       </main>
     </div>
+    <dialog id="diagnosticDialog" aria-labelledby="diagnosticTitle">
+      <div class="row dialoghead">
+        <h2 id="diagnosticTitle"></h2>
+        <button type="button" class="close pointer" id="diagnosticClose" aria-label="Close">
+          <svg aria-hidden="true"><use href="/icons.svg#x" /></svg>
+        </button>
+      </div>
+      <dl class="facts" id="health"></dl>
+      <div id="monitorLog" hidden>
+        <div class="row">
+          <input id="logFilter" type="search" aria-label="Search Monitor Log" placeholder="Search log" />
+          <span id="logCount"></span>
+        </div>
+        <pre id="logLines" tabindex="0" aria-label="Latest log entries"></pre>
+      </div>
+      <footer class="actions">
+        <div role="status" id="diagnosticStatus"></div>
+        <button class="pointer" type="button" id="refreshDiagnostics">
+          <svg aria-hidden="true"><use href="/icons.svg#refresh-cw" /></svg>Refresh
+        </button>
+        <button class="pointer primary" type="button" id="exportReport" disabled>Export redacted JSON</button>
+      </footer>
+    </dialog>
     <dialog id="passwordDialog" aria-labelledby="passwordTitle">
       <form id="passwordForm">
         <div class="row dialoghead"><h2 id="passwordTitle">Set dashboard password</h2></div>
