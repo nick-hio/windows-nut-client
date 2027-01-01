@@ -1611,6 +1611,32 @@ test("timeline only draws observed power states within the requested window", ()
   ]);
 });
 
+test("a later poll confirms the right edge of a sparse timeline without adding a reading", () => {
+  const segments = runInNewContext(read("history.js") + "\npowerSegments");
+  const samples = [{at:5, power:"online"}, {at:65, power:"on_battery"}];
+  assert.deepEqual(structuredClone(segments(samples, 60, false, 120)), [
+    {start:60, end:65, power:"online"}, {start:65, end:120, power:"on_battery"},
+  ]);
+  assert.equal(samples.length, 2);
+  assert.equal(segments(samples, 60).at(-1).end, 65);
+});
+
+test("History can retry a failed first request", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  await app.login();
+  replies.push(Promise.reject(new Error("Unavailable")));
+  await ui.historyNav.onclick();
+  const request = reads.at(-1);
+  assert.equal(ui.retryArchive.hidden, false);
+  replies.push({source:"A @ office:3493", sources:[], history:[], start:0, end:3600000});
+  await ui.retryArchive.onclick();
+  assert.equal(reads.at(-1), request);
+  assert.equal(ui.retryArchive.hidden, true);
+  assert.equal(ui.traversal.hidden, false);
+  assert.equal(ui.notice.textContent, "");
+});
+
 test("daily previews retain isolated outages and join observations across midnight", () => {
   const segments = runInNewContext(read("history.js") + "\npowerSegments");
   const history = [

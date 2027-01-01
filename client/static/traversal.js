@@ -170,7 +170,12 @@
   let state, time;
   const plain = (at) => fullDay(time.day(at)).replace(",", "");
   const clock = (at) => time.clock(at);
-  const endClock = (at) => (at === time.midnight(time.day(state.start) + DAY) ? "24:00" : clock(at));
+  const stamp = (at) => state.range < 6 ? time.seconds(at) : clock(at);
+  const zoned = (at) => state.range < 6 ? time.zonedSeconds(at) : time.zoned(at);
+  const endClock = (at) => {
+    if (at !== time.midnight(time.day(state.start) + DAY)) return stamp(at);
+    return state.range < 6 ? "24:00:00" : "24:00";
+  };
 
   // Align ticks to local midnight, but step in elapsed time across clock changes.
   function* ticks(from, to, step, major) {
@@ -253,7 +258,8 @@
         continue;
       }
       for (const entry of days) {
-        entry.item = { loading: true, summary, segments: cache.get(entry.key)?.segments ?? [] };
+        const old = cache.get(entry.key);
+        entry.item = { loading: true, summary, segments: old?.summary && !summary ? [] : old?.segments ?? [] };
         cache.set(entry.key, entry.item);
       }
       running++;
@@ -329,8 +335,9 @@
         const power = seg.power;
         const kind =
           power === "online" ? online : power === "calibrating" ? "calibration" : power === "unknown" ? "fault" : "out";
-        const a = x(seg.start),
-          b = Math.max(a + (power === "online" ? 0 : 3), x(seg.end));
+        const minimum = power === "online" ? 0 : Math.min(3, width);
+        const a = Math.min(x(seg.start), width - minimum),
+          b = Math.max(a + minimum, x(seg.end));
         const path = paths.get(kind) ?? [];
         path.push(`M${a.toFixed(2)} ${y.toFixed(2)}H${b.toFixed(2)}v${h.toFixed(2)}H${a.toFixed(2)}Z`);
         paths.set(kind, path);
@@ -444,6 +451,8 @@
     }
 
     function begin(event, kind, seek) {
+      clearTimeout(wheelEnd);
+      wheelPosition = null;
       stop();
       live();
       const g = (busy = {
@@ -673,7 +682,7 @@
     grip.setAttribute("aria-valuemin", 0);
     grip.setAttribute("aria-valuemax", (hi - lo) / MIN);
     grip.setAttribute("aria-valuenow", (at - lo) / MIN);
-    grip.setAttribute("aria-valuetext", plain(at) + ", " + time.zoned(at) + ", " + duration(state.range));
+    grip.setAttribute("aria-valuetext", plain(at) + ", " + zoned(at) + ", " + duration(state.range));
   }
   const STEPS = [1, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440];
   const over = $("over"),
@@ -794,7 +803,7 @@
       grip.classList.toggle("away", at < -1 || at > w + 1);
       grip.classList.toggle("roomy", b - a > 70);
       grip.classList.toggle("held", edge === grip.dataset.grip);
-      grip.firstElementChild.textContent = start ? clock(state.start) : endClock(state.end);
+      grip.firstElementChild.textContent = start ? stamp(state.start) : endClock(state.end);
       describe(grip);
     }
     total.textContent = duration(state.range);
@@ -807,7 +816,7 @@
     pane.setAttribute("aria-valuenow", start / MIN);
     pane.setAttribute(
       "aria-valuetext",
-      `${plain(start)}, ${time.zoned(start)} to ${time.zoned(end)}, ${duration(range)}`,
+      `${plain(start)}, ${zoned(start)} to ${zoned(end)}, ${duration(range)}`,
     );
     drawOver();
   }
@@ -943,7 +952,8 @@
   }
   function draft() {
     const wall = new Date(calendar.value + hours.value * HOUR + minutes.value * MIN).toISOString().slice(0, 16);
-    const start = time.parse(wall),
+    // Preserve sub-minute precision and the later occurrence of a repeated hour.
+    const start = wall === time.local(state.start) ? state.start : time.parse(wall),
       latest = state.now - state.range * MIN;
     const end = start + state.range * MIN;
     $("show").disabled = start == null || start > latest;
@@ -951,13 +961,13 @@
       start == null
         ? "This time is skipped by a clock change."
         : start > latest
-          ? "Latest start is " + plain(latest) + ", " + time.zoned(latest)
+          ? "Latest start is " + plain(latest) + ", " + zoned(latest)
           : plain(start) +
             ", " +
-            clock(start) +
+            stamp(start) +
             " – " +
             (time.day(end) !== time.day(start) ? dayMonth(time.day(end)) + " " : "") +
-            time.zoned(end);
+            zoned(end);
     setText("draft", text);
     return wall;
   }
@@ -966,7 +976,7 @@
     if ($("show").disabled) return;
     pop.hidePopover();
     trigger.focus({ preventScroll: true });
-    state.jump(wall);
+    if (wall !== time.local(state.start)) state.jump(wall);
   }
   calendar.addEventListener("pick", (event) => {
     calendar.show(event.detail);
@@ -1040,9 +1050,10 @@
   };
   root.preview = () => {
     if (!state) return;
+    ruler.classList.toggle("seconds", state.range < 6);
     setText("dayLabel", dateText());
     trigger.title =
-      plain(state.start) + ", " + time.zoned(state.start) + " – " + plain(state.end) + ", " + time.zoned(state.end);
+      plain(state.start) + ", " + zoned(state.start) + " – " + plain(state.end) + ", " + zoned(state.end);
     for (const m of [15, 60, 360, 720, 1440]) $("timeline" + m).setAttribute("aria-pressed", m === state.range);
     root.refreshBounds();
     fine.sync();
@@ -1052,28 +1063,33 @@
     queue = [];
     cache.clear();
   };
+  // A new navigation takes over the preview immediately, before its reply.
+  root.selection = () => changed ? {start:undefined, end:state.end, range:state.range} : undefined;
+  root.stopInput = () => {
+    clearTimeout(wheelEnd);
+    changed = false;
+    wheelPosition = null;
+    if (busy) {
+      const g = busy;
+      busy = null;
+      clearTimeout(g.timer);
+      cancelAnimationFrame(g.frame);
+      g.el.classList.remove("dragging");
+      delete g.el.dataset.drag;
+      if (g.el.hasPointerCapture(g.id)) g.el.releasePointerCapture(g.id);
+    }
+  };
   root.cancel = () => {
     if (pop.matches(":popover-open")) pop.hidePopover();
     root.invalidate();
-    clearTimeout(wheelEnd);
+    root.stopInput();
     cancelAnimationFrame(paint);
     fine?.stop();
     coarse?.stop();
-    if (busy) {
-      clearTimeout(busy.timer);
-      cancelAnimationFrame(busy.frame);
-      busy.el.classList.remove("dragging");
-      delete busy.el.dataset.drag;
-      busy = null;
-    }
     state = null;
-    wheelPosition = null;
-    changed = false;
   };
   root.render = () => {
-    clearTimeout(wheelEnd);
-    changed = false;
-    wheelPosition = null;
+    root.stopInput();
     overviewKey = null;
     state = root.model;
     time = state.time;

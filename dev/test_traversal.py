@@ -29,14 +29,49 @@ class TraversalTest(unittest.TestCase):
 
     def test_day_label_sets_start_date_of_overnight_window(self):
         page = self.page
-        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
-        start = (yesterday - timedelta(days=1)).isoformat() + "T23:30"
+        target = datetime.now(timezone.utc).date() - timedelta(days=2)
+        start = (target - timedelta(days=1)).isoformat() + "T23:30"
         page.evaluate("wall => traversal.model.jump(wall)", start)
-        key = page.evaluate("day => Date.parse(day)", yesterday.isoformat())
+        key = page.evaluate("day => Date.parse(day)", target.isoformat())
         page.locator(f'.overDays [data-day="{key}"]').click()
         page.wait_for_selector("#archive:not([aria-busy])")
         self.assertEqual(page.evaluate("traversal.model.time.local(traversal.model.start)"),
-                         yesterday.isoformat() + "T23:30")
+                         target.isoformat() + "T23:30")
+
+    def test_show_keeps_precise_time_when_fields_are_unchanged(self):
+        page = self.page
+        page.evaluate("""() => {
+            const model = traversal.model;
+            model.set(Math.floor(model.now / 60000) * 60000 - 63211, 1);
+            return model.commit();
+        }""")
+        start = page.evaluate("traversal.model.start")
+        page.click("#dayOpen")
+        page.click("#show")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertEqual(page.evaluate("traversal.model.start"), start)
+
+    def test_new_range_supersedes_wheel_and_held_edge(self):
+        page = self.page
+        # Hold the range response until after the wheel timer would have fired.
+        held = []
+        page.route("**/api/history?*minutes=360", held.append, times=1)
+        page.evaluate("""() => {
+            ruler.dispatchEvent(new WheelEvent("wheel", {deltaX:-200}));
+            timeline360.click();
+        }""")
+        page.wait_for_timeout(250)
+        grip = page.locator('.grip[data-grip="start"]').bounding_box()
+        x, y = grip["x"] + grip["width"] - 5, grip["y"] + 50
+        page.mouse.move(x, y)
+        page.mouse.down()
+        held[0].continue_()
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertEqual(page.evaluate("traversal.model.range"), 360)
+        page.mouse.move(x - 12, y)
+        page.mouse.up()
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertEqual(page.evaluate("traversal.model.range"), 360)
 
     def test_vertical_touch_does_not_seek(self):
         page = self.page

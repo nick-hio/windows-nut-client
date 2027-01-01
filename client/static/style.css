@@ -2450,6 +2450,7 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 
 /* The inner side of each bar is the exact time. Bar and time reach outward, so they never meet, even at one minute. */
 .grip { --bar: 12px; --ink: var(--accent); position: absolute; z-index: 2; inset-block: 0; width: 58px; outline: 0; touch-action: none; cursor: ew-resize; }
+#ruler.seconds .grip { width: 72px; }
 .grip[data-grip=start] { transform: translateX(-100%); }
 .grip::before { content: ""; position: absolute; inset-block: 0; width: var(--bar); background: linear-gradient(#ffffffd9, #ffffffd9) 4px 56px / 1.5px 18px no-repeat, linear-gradient(#ffffffd9, #ffffffd9) calc(100% - 4px) 56px / 1.5px 18px no-repeat, var(--ink); }
 .grip[data-grip=start]::before { right: 0; border-radius: 0 0 0 9px; }

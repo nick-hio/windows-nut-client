@@ -921,13 +921,19 @@ impl Archive {
             end: i64,
             older: Option<i64>,
             newer: Option<i64>,
+            continues: bool,
             source: String,
             sources: Vec<String>,
             history: Vec<Point>,
         }
         let mut history = Vec::new();
-        query(&db, &name, start, end, |point| {
-            if request.timeline.is_some() {
+        // The next poll can confirm coverage to the right edge of a short
+        // window. Never include that reading or its transitions in this page.
+        let mut continues = false;
+        query(&db, &name, start, newer.unwrap_or(end), |point| {
+            if point.at > end {
+                continues = !point.gap;
+            } else if request.timeline.is_some() {
                 push_transition(&mut history, point);
             } else {
                 history.push(point);
@@ -938,6 +944,7 @@ impl Archive {
             end,
             older,
             newer: newer.map(|at| at.saturating_add(span).min(now)),
+            continues,
             source: name,
             sources,
             history,
@@ -1330,6 +1337,14 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
         params![archive.source, r#"{"at":4,"power":"online","gap":false}"#],
     )
     .unwrap();
+    db.execute(
+        "INSERT INTO samples VALUES (?1,12,?2)",
+        params![
+            archive.source,
+            r#"{"at":12,"power":"on_battery","gap":false}"#
+        ],
+    )
+    .unwrap();
     let request = Page {
         calendar: None,
         end: Some(10),
@@ -1341,6 +1356,14 @@ fn page_stays_valid_json_when_rows_are_malformed_or_missing() {
         serde_json::from_str(&archive.page(request).unwrap()).unwrap();
     assert_eq!(timeline["start"], 10 - 15 * 60_000);
     assert_eq!(timeline["history"][1]["gap"], true);
+    assert_eq!(timeline["continues"], true);
+    assert_eq!(timeline["history"].as_array().unwrap().len(), 2);
+    db.execute(
+        "UPDATE samples SET point=?1 WHERE at=12",
+        [r#"{"at":12,"power":"on_battery","gap":true}"#],
+    )
+    .unwrap();
+    assert_eq!(page(&archive.source)["continues"], false);
     let raw = archive
         .page(Page {
             calendar: None,

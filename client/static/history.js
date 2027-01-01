@@ -319,7 +319,7 @@ function endOfDay(date, format) {
 
 // Each segment needs two observed boundaries. Never colour downtime,
 // the unobserved start of a window, or time after the last sample.
-function powerSegments(history, start, preview = false) {
+function powerSegments(history, start, preview = false, coveredUntil) {
   const segments = [];
   let previous;
   for (const point of history) {
@@ -336,7 +336,11 @@ function powerSegments(history, start, preview = false) {
     }
     previous = point;
   }
-  if (preview) markOutage(previous);
+  if (previous && previous.at < coveredUntil) {
+    const last = segments.at(-1);
+    if (last?.end === previous.at && last.power === previous.power) last.end = coveredUntil;
+    else segments.push({start:Math.max(start, previous.at), end:coveredUntil, power:previous.power});
+  } else if (preview) markOutage(previous);
   return segments;
 
   // A single outage reading before a gap has no observed duration.
@@ -456,7 +460,7 @@ function renderTimeline(pages, names, end, select, current) {
     button.append(row.badge);
     const bar = document.createElement("div");
     bar.className = "timelineBar";
-    const segments = powerSegments(data.history, start);
+    const segments = powerSegments(data.history, start, false, data.continues ? end : undefined);
     bar.innerHTML = timelineBar(segments, start, end);
     timelineHover(bar, segments, start, end);
     row.status = document.createElement("span");
@@ -545,6 +549,8 @@ function historyClock() {
   const date = formatter({year:"numeric", month:"2-digit", day:"2-digit"});
   const clock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23"}).format;
   const zoned = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23", timeZoneName:"short"}).format;
+  const seconds = formatter({hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23"}).format;
+  const zonedSeconds = formatter({hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23", timeZoneName:"short"}).format;
   const local = at => calendarDate(date, at) + "T" + clock(at);
   const day = at => Date.parse(calendarDate(date, at));
   const bounds = new Map();
@@ -556,7 +562,7 @@ function historyClock() {
     }
     return bounds.get(key);
   }
-  return {clock, zoned, day, midnight, local, parse:(value, advanceGap) => zonedMinute(value, local, advanceGap)};
+  return {clock, zoned, seconds, zonedSeconds, day, midnight, local, parse:(value, advanceGap) => zonedMinute(value, local, advanceGap)};
 }
 
 // Keep previews local. Only a completed gesture requests detailed readings.
@@ -633,7 +639,7 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
     $("timeline" + m).onclick = () => {
       // Keep the chosen start for a calendar jump. Zoom a freely positioned
       // window around its midpoint, and keep a latest window at the present.
-      const requested = pendingArchive ?? {start:anchor, end:live ? null : data.end, range};
+      const requested = root.selection?.() ?? pendingArchive ?? {start:anchor, end:live ? null : data.end, range};
       if (requested.start != null || requested.end == null || requested.end >= state.now) return navigate({range:m});
       return navigate({range:m, end:Math.min(state.now, requested.end + (m - requested.range) * 30000)});
     };
@@ -657,6 +663,8 @@ function cancelArchive() {
 
 async function loadArchive({end, source, range = 60, start}, filterEvents = false) {
   const current = session, request = ++archiveRequest;
+  $("traversal").stopInput?.();
+  $("retryArchive").hidden = true;
   pendingArchive = {end, source, range, start};
   updateNavigation?.(pendingArchive);
   const active = () => current === session && request === archiveRequest && page === "archive";
@@ -691,7 +699,7 @@ async function loadArchive({end, source, range = 60, start}, filterEvents = fals
     // A second action should refine the pending request.
     function navigate(changes) {
       if (changes) $("notice").textContent = "";
-      const next = {...(pendingArchive ?? shown), ...changes};
+      const next = {...(pendingArchive ?? shown), ...$("traversal").selection?.(), ...changes};
       // Only calendar jumps pin a start. Keep it even when a
       // larger window temporarily hits the server's current-time cutoff.
       if (changes && "end" in changes) next.start = undefined;
@@ -717,6 +725,8 @@ async function loadArchive({end, source, range = 60, start}, filterEvents = fals
     $("timeline").hidden = false;
     renderTimeline(pages, names, data.end, select, data.source);
     const selected = historyWindow(data.history, data.start, data.end);
+    const last = selected.intervals.at(-1);
+    if (data.continues && last && last.end === data.history.at(-1)?.at && !last.restored) last.end = data.end;
     const events = pages.flatMap((p, device) => {
       const window = p === data ? selected : historyWindow(p.history, p.start, p.end);
       return window.events.map(e => ({ ...e, device }));
@@ -745,6 +755,13 @@ async function loadArchive({end, source, range = 60, start}, filterEvents = fals
       if (root.model) {
         root.model.reset();
         root.render?.();
+      } else {
+        const retry = $("retryArchive");
+        retry.hidden = false;
+        retry.onclick = () => {
+          $("notice").textContent = "";
+          return loadArchive({end, source, range, start}, filterEvents);
+        };
       }
       $("notice").textContent = error.message;
     }
