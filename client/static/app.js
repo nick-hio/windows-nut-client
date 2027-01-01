@@ -1935,8 +1935,9 @@ function showHealth(data) {
   ]);
 }
 function filterLog() {
+  if (!diagnostics) return;
   const filter = $("logFilter").value.toLowerCase();
-  const entries = diagnostics?.lines?.filter(line => line.toLowerCase().includes(filter));
+  const entries = diagnostics.lines?.filter(line => line.toLowerCase().includes(filter));
   $("logCount").textContent = entries ? entries.length + " of " + diagnostics.lines.length : "";
   $("logLines").textContent = entries ? entries.join("\n") || "No matching entries" : "Log unavailable";
 }
@@ -1962,6 +1963,7 @@ async function loadDiagnostics() {
   }
 }
 function openDiagnostics(log) {
+  editorRequest++;
   $("diagnosticTitle").textContent = log ? "Monitor Log" : "Main UPS Diagnostics";
   $("monitorLog").hidden = !log;
   $("health").hidden = $("exportReport").hidden = log;

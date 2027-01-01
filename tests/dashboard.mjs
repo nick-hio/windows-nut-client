@@ -1222,6 +1222,29 @@ test("countdown extension is bound to the displayed timer", async () => {
   assert.equal(app.ui.countdown.hidden, true);
 });
 
+test("late settings responses cannot open over Diagnostics or Monitor Log", async () => {
+  for (const log of [false, true]) {
+    const app = dashboard();
+    const {ui, replies} = app;
+    await app.login();
+    if (log) {
+      replies.push({source:"A @ office:3493", history:[], start:0, end:3600000});
+      await ui.historyNav.onclick();
+    } else {
+      replies.push(config, dry);
+      await ui.deviceNav.onclick();
+    }
+    let release;
+    replies.push(new Promise(resolve => { release = resolve; }), {report:{generated_at:1}, lines:[]});
+    const pending = (log ? ui.openRetention : ui.openShared).onclick();
+    await (log ? ui.openLog : ui.openDiagnostics).onclick();
+    release(config);
+    await pending;
+    assert.equal(ui.diagnosticDialog.open, true);
+    assert.equal((log ? ui.retention : ui.shared).open, false);
+  }
+});
+
 test("Devices shows main UPS diagnostics and History searches the log without exposing export", async () => {
   const app = dashboard();
   const {ui, replies} = app;
@@ -1242,13 +1265,18 @@ test("Devices shows main UPS diagnostics and History searches the log without ex
   replies.push(new Promise(resolve => { release = resolve; }));
   const pending = ui.refreshDiagnostics.onclick();
   ui.diagnosticClose.onclick();
-  replies.push({source:"A @ office:3493", history:[], start:0, end:3600000}, snapshot);
+  let finishLog;
+  replies.push({source:"A @ office:3493", history:[], start:0, end:3600000},
+    new Promise(resolve => { finishLog = resolve; }));
   await ui.historyNav.onclick();
-  await ui.openLog.onclick();
+  const loading = ui.openLog.onclick();
   assert.equal(ui.health.hidden, true);
   assert.equal(ui.exportReport.hidden, true);
   ui.logFilter.value = "STALE";
   ui.logFilter.oninput();
+  assert.equal(ui.logLines.textContent, "");
+  finishLog(snapshot);
+  await loading;
   release({...snapshot, lines:[]});
   await pending;
   assert.equal(ui.logLines.textContent, "UPS Unknown: stale");
