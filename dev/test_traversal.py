@@ -128,6 +128,8 @@ class TraversalTest(unittest.TestCase):
             m.set(Date.parse("2024-11-10T12:04Z"), 1);
             return m.commit();
         }""")
+        # Each of the four UPS previews can replace the path as it arrives.
+        page.wait_for_function("() => document.querySelector('#ruler .out')?.getAttribute('d').split('M').length === 5")
         box = page.locator("#ruler .out").bounding_box()
         page.mouse.click(box["x"] + box["width"] / 2, box["y"] + 4)
         page.wait_for_selector("#archive:not([aria-busy])")
