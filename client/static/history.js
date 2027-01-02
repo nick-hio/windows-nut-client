@@ -97,7 +97,7 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
   for (let i = 0; i <= 4; i++) {
     const value = (max * i) / 4;
     svg += `<path d="M${left} ${y(value)}H${right}" stroke="var(--border)" stroke-dasharray="4 4"/>
-      <text text-anchor="end" x="42" y="${y(value) + 4}">${value}%</text>`;
+      <text text-anchor="end" x="42" y="${y(value) + 4}">${formatPercent(value)}</text>`;
   }
   const ticks = w < 450 ? 2 : 6;
   for (let i = 0; i <= ticks; i++) {
@@ -144,7 +144,7 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
       const overlap = Math.abs(y(last.battery) - y(last.load)) < 16;
       const offset = overlap && key === "load" ? (last.load > last.battery ? -15 : 15) : 0;
       svg += `<circle cx="${x(last.at)}" cy="${y(last[key])}" r="5" fill="${color}" stroke="var(--card)" stroke-width="2"/>
-        <text x="${right + 7}" y="${y(last[key]) + 4 + offset}" class="${key}">${Math.round(last[key])}%</text>`;
+        <text x="${right + 7}" y="${y(last[key]) + 4 + offset}" class="${key}">${formatPercent(Math.round(last[key]))}</text>`;
     }
   }
   return svg + `<path class="chartGuide" d="M0 ${chartTop}V${bottom}"/></svg>`;
@@ -550,8 +550,9 @@ function zonedMinute(value, local, advanceGap = false) {
 // Calendar keys are UTC dates used only as day numbers. The actual bounds
 // come from the display zone, where a day need not last 24 hours.
 function historyClock() {
-  const date = formatter({year:"numeric", month:"2-digit", day:"2-digit"});
-  const clock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23"}).format;
+  // Date.parse and the time inputs require Gregorian dates and ASCII HH:mm.
+  const date = formatter({year:"numeric", month:"2-digit", day:"2-digit"}, zone, "en-US");
+  const clock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23"}, zone, "en-US").format;
   const zoneClock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23", timeZoneName:"short"});
   const zoned = zoneClock.format;
   const zoneName = at => zoneClock.formatToParts(at).find(part => part.type === "timeZoneName").value;

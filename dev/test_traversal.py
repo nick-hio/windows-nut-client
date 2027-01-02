@@ -28,12 +28,18 @@ class TraversalTest(unittest.TestCase):
         self.page.click("#historyNav")
         self.page.locator("#ruler .lane.mine").wait_for(state="attached")
 
-    def test_calendar_weekdays_follow_language_without_reload(self):
+    def test_device_labels_and_calendar_follow_language_without_reload(self):
         page = self.page
+        meter = page.locator("#devicePicker meter").first
+        page.click("#deviceNav")
+        self.assertEqual(meter.get_attribute("aria-label"), "Battery charge")
         page.click("#preferences")
         page.select_option("#language", "de-DE")
         page.click("#prefssave")
+        page.click("#deviceNav")
+        self.assertEqual(meter.get_attribute("aria-label"), "Batterieladung")
         page.click("#historyNav")
+        self.assertNotIn(" to ", page.locator("#ruler .frame").get_attribute("aria-valuetext"))
         page.click("#dayOpen")
         self.assertEqual(page.locator(".calWeek span").all_text_contents(), ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"])
 

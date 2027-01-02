@@ -80,7 +80,7 @@ const clockOptions = {
 // zone name that they cannot accept as an explicit timeZone.
 const formatters = new Map();
 let localZoneRead = -Infinity;
-function formatter(options, select = zone) {
+function formatter(options, select = zone, language = locale) {
   if (performance.now() - localZoneRead >= 1000) {
     const current = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (current !== localZone) {
@@ -90,10 +90,10 @@ function formatter(options, select = zone) {
     }
     localZoneRead = performance.now();
   }
-  const key = JSON.stringify([select.value, options]);
+  const key = JSON.stringify([language, select.value, options]);
   if (!formatters.has(key)) {
     if (formatters.size === 12) formatters.clear();
-    formatters.set(key, new Intl.DateTimeFormat(locale, { timeZone: select.value || undefined, ...options }));
+    formatters.set(key, new Intl.DateTimeFormat(language, { timeZone: select.value || undefined, ...options }));
   }
   return formatters.get(key);
 }
@@ -1665,7 +1665,7 @@ async function save(kind, body = draft(kind), selection = kind === "connection" 
       fillWeekdays();
       loginMode(false);
       for (const option of localOptions) option.text = tr("Local ({{zone}})", {zone:localZone});
-      for (const id of ["identity", "electrical", "deviceMetrics", "health"]) $(id).replaceChildren();
+      for (const id of ["identity", "electrical", "deviceMetrics", "health", "devicePicker"]) $(id).replaceChildren();
       variableRows = plotPage = undefined;
     }
     zone.value = $("prefZone").value;
