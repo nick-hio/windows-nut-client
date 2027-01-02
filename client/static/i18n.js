@@ -70,8 +70,6 @@ function formatPercent(value) {
 // through verbatim, without treating it as an interpolation template.
 function monitorMessage(message) {
   if (!message || locale === "en-US") return message;
-  const version = /^Version ([\d.]+) available$/.exec(message);
-  if (version) return tr("Version {{version}} available", {version:version[1]});
   let advice = "";
   for (const prefix of ["Installs and history cleanup paused.", "Manual recovery required."]) {
     if (message.startsWith(prefix + " ")) {
@@ -79,5 +77,7 @@ function monitorMessage(message) {
       message = message.slice(prefix.length + 1);
     }
   }
+  const version = /^Version ([\d.]+) available$/.exec(message);
+  if (version) return advice + tr("Version {{version}} available", {version:version[1]});
   return advice + (Object.hasOwn(catalogs[locale], message) ? catalogs[locale][message] : message);
 }

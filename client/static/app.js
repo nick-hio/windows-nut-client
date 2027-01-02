@@ -170,9 +170,16 @@ function updateCountdown() {
   setText("action", seconds > 0 ? label + " · " + seconds + tr("s") : tr("Awaiting next poll"));
   if (lastStatus.controls) {
     const action = lastStatus.rules.action ?? "shutdown";
-    const label = { shutdown: tr("Shutdown"), hibernate: tr("Hibernate"), sleep: tr("Sleep") }[action];
-    setText("countdownLabel", (lastStatus.dry_run ? tr("Dry run") + " · " : "") +
-      (seconds > 0 ? tr("{{action}} in {{seconds}}s", {action:label, seconds}) : label + " · " + tr("Awaiting next poll")));
+    const label = seconds > 0 ? {
+      shutdown: tr("Shutdown in {{seconds}}s", {seconds}),
+      hibernate: tr("Hibernate in {{seconds}}s", {seconds}),
+      sleep: tr("Sleep in {{seconds}}s", {seconds}),
+    } : {
+      shutdown: tr("Shutdown · Awaiting next poll"),
+      hibernate: tr("Hibernate · Awaiting next poll"),
+      sleep: tr("Sleep · Awaiting next poll"),
+    };
+    setText("countdownLabel", (lastStatus.dry_run ? tr("Dry run") + " · " : "") + label[action]);
     $("remaining").max = lastStatus.rules.delay_seconds + (lastStatus.controls.extended ? 60 : 0);
     $("remaining").value = Math.max(0, seconds);
     $("extend").disabled = seconds <= 0 || changingCountdown || lastStatus.controls.extended;

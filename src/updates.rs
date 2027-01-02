@@ -743,7 +743,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, deadline: Opti
                         break;
                     }
                     server.updates.message =
-                        "Waiting for mains power, idle shutdown rules and UPS registration".into();
+                        "Waiting to update until mains power is available, no power action is pending and any required NUT registration is complete.".into();
                 }
                 tokio::time::sleep(
                     Duration::from_secs(delay).min(end.saturating_duration_since(Instant::now())),

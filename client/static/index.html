@@ -699,7 +699,7 @@
         <div class="fields" id="connectionFields">
           <div class="formrow" id="powerRole">
             <label for="backupPriority">Power source</label>
-            <button class="pointer info" type="button" aria-label="Only choose UPS devices that power this machine. Only a current online reading blocks shutdown. A missed reading can allow shutdown. Priority 1 is preferred. Monitor-only devices never block a shutdown.">i</button>
+            <button class="pointer info" type="button" aria-label="Only choose UPS devices that power this machine. Only a current reading showing mains power and an active output blocks shutdown. A missed reading can allow shutdown. Priority 1 is preferred. Monitor-only devices never block a shutdown.">i</button>
             <select class="pointer" id="backupPriority"></select>
             <button class="pointer" type="button" id="makeMain">Assign as Main UPS</button>
           </div>
@@ -820,7 +820,7 @@
                 <option value="sleep">Sleep</option>
               </select>
             </label>
-            <p class="hint" id="suspendWarning" hidden>Monitoring pauses during sleep or hibernation. Sleep still uses power. Failed actions retry without switching to shutdown. Low battery, FSD and configured contact loss request shutdown unless a backup is online.</p>
+            <p class="hint" id="suspendWarning" hidden>Monitoring pauses during sleep or hibernation. Sleep still uses power. Failed actions retry without switching to shutdown. Low battery, FSD and configured contact loss request shutdown unless a backup currently reports mains power and an active output.</p>
             <label class="formrow reason" id="reasonRow" hidden>
               Shutdown reason
               <select class="pointer drop" id="reason"></select>
@@ -969,7 +969,7 @@
           </div>
           <section class="ruleSources" aria-labelledby="sourcesTitle">
             <h3 id="sourcesTitle">Power sources
-              <button class="pointer info" type="button" aria-label="Only choose backups that power this machine. A current online backup blocks shutdown. Priority 1 comes first.">i</button>
+              <button class="pointer info" type="button" aria-label="Only choose backups that power this machine. A backup blocks shutdown if it currently reports mains power and an active output. Priority 1 comes first.">i</button>
             </h3>
             <div id="ruleDevices"></div>
           </section>

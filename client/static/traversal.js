@@ -181,7 +181,7 @@
   const dayMonth = fmt({ day: "numeric", month: "short" });
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
   let state, time;
-  const plain = (at) => fullDay(time.day(at)).replace(",", "");
+  const plain = (at) => fullDay(time.day(at));
   const clock = (at) => time.clock(at);
   const stamp = (at) => state.range < 6 ? time.seconds(at) : clock(at);
   const zoned = (at) => state.range < 6 ? time.zonedSeconds(at) : time.zoned(at);
@@ -839,7 +839,7 @@
       const spot = [p, p + half + 6, p - half - 6].find(free);
       if (spot == null) continue;
       dates.push(spot);
-      out += `<text class="date" x="${spot.toFixed(1)}" y="16" text-anchor="middle">${shortDay(spot < p ? key - DAY : key).replace(",", "")}</text>`;
+      out += `<text class="date" x="${spot.toFixed(1)}" y="16" text-anchor="middle">${shortDay(spot < p ? key - DAY : key)}</text>`;
     }
     for (const { at, day, big } of ticks(t.from, t.to, minor, major)) {
       const p = x(at);
@@ -920,7 +920,7 @@
         head.style.width = width + "%";
         head.dataset.day = day;
         head.classList.toggle("on", at < state.end && next > state.start);
-        if (width * w > 7400) head.textContent = shortDay(day).replace(",", "");
+        if (width * w > 7400) head.textContent = shortDay(day);
         heads.append(head);
       }
       lanes.innerHTML = html;

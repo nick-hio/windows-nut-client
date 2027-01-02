@@ -924,15 +924,28 @@ test("language follows Save and Cancel, survives reopening and stays out of moni
   }
 });
 
-test("localized countdown preserves the action and remaining time", async () => {
+test("localized recovery advice includes the translated version announcement", async () => {
   const app = dashboard(false, undefined, "localhost", new Map([["wnc.language","es-ES"]]));
-  await app.login({...dry, action:"pending", remaining_seconds:8, controls:{id:1},
-    rules:{action:"hibernate", delay_seconds:60}, state:{power:"on_battery"}});
-  app.advance(1000);
-  assert.equal(app.ui.countdownLabel.textContent, "Simulación · Hibernar en 7 s");
-  assert.equal(app.ui.rulesTitle.textContent, "Reglas de hibernación");
-  assert.equal(app.ui.power.textContent, "Con batería");
-  assert.equal(app.ui.remaining.value, 7);
+  const updates = {current:"0.2.3", supported:true, install_paused:true, can_resume:true,
+    recovery_message:"Installs and history cleanup paused. Version 0.2.4 available"};
+  await app.login({...dry, updates});
+  assert.equal(app.ui.updateMessage.textContent,
+    "Instalaciones y limpieza del historial en pausa. Versión 0.2.4 disponible");
+});
+
+test("localized countdown preserves the action and remaining time", async () => {
+  for (const [action, label] of [["shutdown","Apagado"], ["hibernate","Hibernación"], ["sleep","Suspensión"]]) {
+    const app = dashboard(false, undefined, "localhost", new Map([["wnc.language","es-ES"]]));
+    await app.login({...dry, action:"pending", remaining_seconds:8, controls:{id:1},
+      rules:{action, delay_seconds:60}, state:{power:"on_battery"}});
+    app.advance(1000);
+    assert.equal(app.ui.countdownLabel.textContent, `Simulación · ${label} en 7 s`);
+    if (action === "hibernate") assert.equal(app.ui.rulesTitle.textContent, "Reglas de hibernación");
+    assert.equal(app.ui.power.textContent, "Con batería");
+    assert.equal(app.ui.remaining.value, 7);
+    app.advance(7000);
+    assert.equal(app.ui.countdownLabel.textContent, `Simulación · ${label} · ${catalogs["es-ES"]["Awaiting next poll"]}`);
+  }
 });
 
 test("time zone preview can be saved without rewriting server config", async () => {
