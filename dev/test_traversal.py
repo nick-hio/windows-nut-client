@@ -28,6 +28,15 @@ class TraversalTest(unittest.TestCase):
         self.page.click("#historyNav")
         self.page.locator("#ruler .lane.mine").wait_for(state="attached")
 
+    def test_calendar_weekdays_follow_language_without_reload(self):
+        page = self.page
+        page.click("#preferences")
+        page.select_option("#language", "de-DE")
+        page.click("#prefssave")
+        page.click("#historyNav")
+        page.click("#dayOpen")
+        self.assertEqual(page.locator(".calWeek span").all_text_contents(), ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"])
+
     def test_keyboard_can_leave_ruler_and_submit_time_once(self):
         page = self.page
         page.set_viewport_size({"width": 320, "height": 920})

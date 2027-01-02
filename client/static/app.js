@@ -1658,9 +1658,10 @@ async function save(kind, body = draft(kind), selection = kind === "connection" 
   }
   if (kind === "prefs") {
     if ($("language").value !== locale) {
+      // Calendar listeners format weekdays during the language change.
+      formatters.clear();
       setLanguage($("language").value);
       labels = statusLabels();
-      formatters.clear();
       fillWeekdays();
       loginMode(false);
       for (const option of localOptions) option.text = tr("Local ({{zone}})", {zone:localZone});
