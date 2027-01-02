@@ -1510,6 +1510,48 @@ test("Add UPS keeps secondary registration and the PC connection separate", asyn
   assert.equal(ui.connection.open, false);
 });
 
+test("Overview keeps live charge and load trends together and opens the main UPS history", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const rack = { ...main, ups:"rack", port:3494 };
+  const status = (at, charge, load) => ({...dry, generated_at_ms:at, additional:[{...rack, state:{
+    power:"online", sampled_at:new Date(at).toISOString(), battery_percent:charge, load_percent:load, runtime_seconds:600
+  }}]});
+  const now = Date.parse("2026-12-29T22:00:00Z");
+  await app.login(status(now, 80, 30));
+  const stats = ui.monitorList.children[0].children[3];
+  assert.deepEqual(stats.children.slice(0,3).map(b => b.textContent), ["80% charge","30% load","10 min"]);
+  const [, , , charge, load] = stats.children;
+  const initial = [charge.innerHTML, load.innerHTML];
+  let seed;
+  replies.push({...status(now+60000, 0, 105), archive_available:true}, new Promise(resolve => { seed = resolve; }));
+  await app.poll();
+  for (const [i, graph] of [charge, load].entries()) {
+    assert.notEqual(graph.innerHTML, initial[i]);
+    assert.match(graph.innerHTML, /<path d="M[^"]+L/);
+  }
+  seed({history:[{at:now-60000, battery:68, load:20}, {at:now+123, battery:80, load:30}]});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(charge.innerHTML.match(/L/g).length, 2);
+  replies.push(status(now+63000, null, 50));
+  await app.poll();
+  assert.doesNotMatch(charge.innerHTML, /<circle/);
+  assert.match(load.innerHTML, /<circle/);
+  replies.push(status(now+66000, 50, 45));
+  await app.poll();
+  assert.equal((charge.innerHTML.match(/M/g) ?? []).length, 2);
+  replies.push(status(now+1900000, 100, 40));
+  await app.poll();
+  assert.doesNotMatch(load.innerHTML, /L/);
+  assert.deepEqual(reads.filter(path => path.startsWith("/api/history")), ["/api/history?source=rack%20%40%20office%3A3494&minutes=30"]);
+  ui.plotSource.value = "rack @ office:3494";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:now-3600000, end:now};
+  replies.push(data, {...data, source:ui.plotSource.value});
+  await ui.primaryHistory.onclick();
+  assert.match(reads.at(-2), /source=A%20%40%20office%3A3493&minutes=60/);
+  assert.equal(ui.sourceFilter.value, data.source);
+});
+
 test("monitor details follow the source through reordering and clear on removal", async () => {
   const app = dashboard();
   const { ui, replies } = app;

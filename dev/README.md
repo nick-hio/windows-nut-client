@@ -1,6 +1,6 @@
 # Simulate WNC
 
-Use a source checkout with [Rust and the build tools](../OPERATIONS.md#development) and Python 3.10 or later. On Linux, use `python3` in place of `python`.
+Use a source checkout with [Rust and the build tools](../docs/OPERATIONS.md#development) and Python 3.10 or later. On Linux, use `python3` in place of `python`.
 
 ```powershell
 python dev/simulate.py
@@ -87,4 +87,4 @@ These options also work without `--screenshots`. The sidebar and rules reflect t
 
 The delay is in seconds (0–604800, default 60). Allow enough time for all captures. Low battery and forced shutdown bypass the delay and always request shutdown.
 
-Capture opens the dashboard in a clean browser. In the default online state it assigns `network` as **Backup 1** in **Edit Rules**. It tests the rack connection and opens **Add UPS** without saving. It writes or replaces `overview.png`, `rack-history.png`, `shared-settings.png`, `yaml.png`, `rules.png`, `devices.png`, `history.png`, `connection.png` and `add-ups.png` in the selected folder, then exits. Review them before copying them into `docs`. Times use UTC.
+Capture opens the dashboard in a clean browser. In the default online state it assigns `network` as **Backup 1** in **Edit Rules**. It tests the rack connection and opens **Add UPS** without saving. It writes or replaces `overview.png`, `rack-history.png`, `shared-settings.png`, `yaml.png`, `rules.png`, `devices.png`, `history.png`, `connection.png` and `add-ups.png` in the selected folder, then exits. Review them before copying them into `docs/images`. Times use UTC.

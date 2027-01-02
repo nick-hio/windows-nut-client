@@ -243,7 +243,8 @@ function showMonitors(data) {
   $("addMonitor").disabled = extra.length >= 15;
   const list = $("monitorList");
   const sources = deviceRoles(extra);
-  if (list.sources !== sources) {
+  if (list.sources !== sources || list.session !== session) {
+    list.session = session;
     list.sources = sources;
     list.replaceChildren();
     for (const nut of extra) {
@@ -258,15 +259,19 @@ function showMonitors(data) {
       address.className = "source";
       device.append(nut.ups, role, address);
       const history = upsButton(nut, "History for", () => openView("archive", source));
-      history.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>History';
+      history.innerHTML = $("primaryHistory").innerHTML;
+      history.title = $("primaryHistory").title;
       const settings = upsButton(nut, "Connection for", () => openView("device", source, {focusConnection:true}));
       settings.setAttribute("aria-haspopup", "dialog");
-      settings.innerHTML = $("deviceConnection").innerHTML;
+      settings.innerHTML = $("editPrimary").innerHTML;
+      settings.title = $("editPrimary").title;
       const readings = document.createElement("div");
       readings.className = "monitorStats";
-      readings.append(document.createElement("b"), document.createElement("b"), document.createElement("b"));
+      readings.append(document.createElement("b"), document.createElement("b"), document.createElement("b"),
+        document.createElement("span"), document.createElement("span"));
+      readings.points = [];
       const actions = document.createElement("div");
-      actions.className = "row";
+      actions.className = "row upsActions";
       actions.append(history, settings);
       row.append(device, document.createElement("span"), document.createElement("span"), readings, actions);
       list.append(row);
@@ -278,9 +283,13 @@ function showMonitors(data) {
     error.textContent = nut.nut_error || (nut.state.sampled_at ? "" : "No current UPS data");
     error.hidden = !error.textContent;
     readings.hidden = !error.hidden;
-    if (readings.hidden) return;
+    if (readings.hidden) {
+      readings.gap = true;
+      return;
+    }
+    updateTrends(readings, nut, data);
     const [charge, duration, load] = metrics(nut.state);
-    [charge + " charge", duration, load + " load"].forEach((text, index) => {
+    [charge + " charge", load + " load", duration].forEach((text, index) => {
       const field = readings.children[index];
       if (field.textContent !== text) field.textContent = text;
     });
@@ -1090,6 +1099,7 @@ async function openView(next, source, {end, range, focusConnection, filterEvents
 }
 $("deviceNav").onclick = () => openView("device");
 $("primaryDevice").onclick = $("pcSource").onclick = () => openView("device", sourceName(lastStatus));
+$("primaryHistory").onclick = () => openView("archive", sourceName(lastStatus));
 $("editPrimary").onclick = () => openView("device", sourceName(lastStatus), {focusConnection:true});
 $("addMonitor").onclick = () => openView("device", "add", {focusConnection:true});
 $("openRetention").onclick = () => openView("retention");

@@ -1,6 +1,6 @@
 # Windows NUT Client operations
 
-[Quick start](README.md) · [Configuration reference](CONFIGURATION.md)
+[Quick start](../README.md) · [Configuration reference](CONFIGURATION.md)
 
 - [Windows service installation](#start-at-system-startup) and [desktop monitoring](#run-while-signed-in)
 - [Shared NUT login](#shared-nut-login) and [dashboard password recovery](#change-or-recover-a-password)
@@ -69,7 +69,7 @@ Open **Devices** and select a UPS. Expand **UPS information**, **Electrical read
 
 Filter **Variables** by name or value. Select a name to request its description. The list follows the latest valid poll. Driver parameters and common credential fields are omitted. A partial list means the 256 KiB display limit was reached.
 
-![Devices showing identification and live readings for a simulated rack UPS](docs/devices.png)
+![Devices showing identification and live readings for a simulated rack UPS](images/devices.png)
 
 On **Devices**, select **Diagnostics** to check the main UPS connection, current errors and NUT server and protocol versions. Select **Refresh** to update the snapshot. **Export redacted JSON** downloads only version, time, status, numeric readings, counts and monitoring flags. The exported `poll_seconds` is the interval the main UPS and backups use together. The export excludes raw logs, server replies, device names, addresses and credentials.
 
@@ -77,16 +77,18 @@ On **Devices**, select **Diagnostics** to check the main UPS connection, current
 
 Open **History** → **Monitor Log** to search up to 250 recent entries from the last 64 KiB of `monitor.log`. Select **Refresh** for new entries. The log viewer masks whole fields that contain the configured NUT password or setup token. If a matching secret contains whitespace, the viewer hides the entire line. Short secrets can hide unrelated text. Logs and variables may still identify your system.
 
-On **Overview**, select a UPS beside **Power History** and choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **24 hours**. Both panels follow the selection. **View history** opens the same UPS and time range.
+On **Overview**, each row in **Other UPS devices** shows charge and load over the last 30 minutes. The graphs update with new readings. Select **History** beside any UPS, including the main UPS, to open its timeline. On narrow screens, use the clock icon for **History** and the sliders icon for **Connection**.
 
-History for additional devices refreshes about every 30 seconds and when their power state changes. If a refresh fails, the last chart stays visible with a warning. “At least” means the first available reading was already on battery.
+To compare readings without leaving **Overview**, select a UPS beside **Power History** and choose **15 min**, **1 hour**, **6 hours**, **12 hours** or **24 hours**. Both panels follow the selection. **View history** opens the same UPS and time range.
+
+The **Power History** chart for additional devices refreshes about every 30 seconds and when their power state changes. If a refresh fails, the last chart stays visible with a warning. “At least” means the first available reading was already on battery.
 
 - **Power History** plots battery charge and UPS load. Move the pointer over the chart to line up both readings. Amber shows battery operation. Violet marks gaps during updates.
 - **Power Events** lists the latest status changes, including when power returned. Event numbers count from the start of the available history window, up to 24 hours.
 
 **History** shows the **Outage Timeline** and **Power History** together, even with one UPS. Each row shows one device and its current role. Hover over or tap a colored interval to see the power state and exact times. Gaps indicate missing readings. **Current status** always shows live power, even when you browse an earlier date. Filter **Power Events** by UPS or event type.
 
-![Time controls, outage timeline and power history chart for four simulated UPS devices](docs/history.png)
+![Time controls, outage timeline and power history chart for four simulated UPS devices](images/history.png)
 
 Select a UPS name on the timeline or choose a saved source above the chart. Each miniature row in the three-day strip represents one UPS, in the same order as the rows below.
 

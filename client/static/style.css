@@ -1818,7 +1818,7 @@ summary:hover { color: var(--accent); }
   .computer .row { margin-top: 0; }
   #pcSource { font-size: 16px; }
 }
-.protectedUps { padding: 16px 23px 20px; }
+.protectedUps { padding: 16px 23px 20px; container-type: inline-size; }
 .protectedUps .readings { padding: 12px 0 0; gap: 28px; }
 .protectedUps > .row > :last-child { flex: none; }
 #plotPicker { max-width: min(225px, 100%); }
@@ -1853,22 +1853,43 @@ summary:hover { color: var(--accent); }
 }
 #monitorList > div + div { border-top: 1px solid var(--border); }
 #monitorList > div > span:not(.powerState) { overflow-wrap: anywhere; color: var(--muted); font-size: 15px; }
-#monitorList .monitorStats { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; }
+.monitorStats {
+  display: grid;
+  grid-template-columns: 1fr 1fr .8fr;
+  align-items: center;
+  gap: 2px 16px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.monitorStats b:last-of-type { grid-column: 3; grid-row: 1 / 3; }
+.monitorStats span { color: var(--line); height: 24px; }
+.monitorStats span:last-child { color: var(--load); }
+.monitorStats svg { width: 100%; height: 100%; max-width: 150px; }
 #monitorList .row { gap: 6px; }
 #monitorList .row button { padding: 0 10px; min-height: 36px; gap: 7px; }
-@container (width < 830px) {
-  #monitorList > div { grid-template-columns: 1fr auto; gap: 9px; }
-  #monitorList > div > :last-child { grid-column: 2; }
+@container (width < 840px) {
+  #monitorList .upsActions button { padding: 0; width: 36px; }
+  #monitorList .upsActions span { display: none; }
+}
+@container (width < 690px) {
+  #monitorList > div { grid-template-columns: 1fr 1.8fr auto; gap: 4px 10px; padding-block: 9px; }
+  #monitorList .powerState { grid-column: 1; grid-row: 2; }
+  #monitorList > div > :nth-child(3), .monitorStats { grid-column: 2; grid-row: 1 / 3; }
+  #monitorList .upsActions { grid-column: 3; grid-row: 1 / 3; }
+}
+@container (width < 535px) {
+  #monitorList > div { grid-template-columns: 1fr auto; gap: 6px; }
+  #monitorList > div > :nth-child(3), .monitorStats { grid-column: 1/-1; grid-row: 3; }
+  #monitorList .upsActions { grid-column: 2; }
+}
+@container (width < 570px) {
+  .protectedUps .upsActions button { padding: 0; width: 39px; }
+  .protectedUps .upsActions span { display: none; }
+  .monitorStats { font-size: 14px; column-gap: 8px; }
 }
 @media (max-width: 650px) {
   .protectedUps { padding: 12px; }
   .protectedUps .readings { gap: 12px; }
-  #monitorList > div > :nth-child(3), #monitorList .monitorStats { grid-column: 1/-1; }
-  #monitorList > div > :nth-child(2) { grid-column: 1; grid-row: 2; }
-  #monitorList > div > :last-child { grid-row: 1 / 3; }
-  #monitorList .row button { padding: 0 6px; }
-  #monitorList b { font-size: 14px; }
-  #monitorList .row { flex-direction: column; align-items: stretch; }
 }
 
 /* Devices */

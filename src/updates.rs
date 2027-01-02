@@ -141,7 +141,9 @@ impl State {
         if !updating && let Some(reason) = pause {
             crate::log::record(
                 path.parent().unwrap(),
-                format_args!("{reason} Installs and history cleanup paused. See OPERATIONS.md."),
+                format_args!(
+                    "{reason} Installs and history cleanup paused. See docs/OPERATIONS.md."
+                ),
             );
         }
         Self {
@@ -1594,7 +1596,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             if !locked || Instant::now() >= deadline {
                 crate::log::update(
                     dir,
-                    "Update accepted, but the rollback marker could not be cleared. Check OPERATIONS.md before restarting.",
+                    "Update accepted, but the rollback marker could not be cleared. Check docs/OPERATIONS.md before restarting.",
                 );
                 break;
             }
