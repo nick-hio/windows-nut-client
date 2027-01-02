@@ -1,0 +1,130 @@
+"""Exercise theme editing against the real dashboard and its content security policy."""
+
+from contextlib import ExitStack
+import unittest
+
+from playwright.sync_api import sync_playwright
+from simulate import simulation
+
+
+class ThemeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        _, _, port, _ = stack.enter_context(simulation())
+        playwright = stack.enter_context(sync_playwright())
+        cls.browser = playwright.chromium.launch()
+        cls.addClassCleanup(cls.browser.close)
+        cls.url = f"http://127.0.0.1:{port}"
+
+    def setUp(self):
+        self.page = page = self.browser.new_page(reduced_motion="reduce", has_touch=True)
+        self.addCleanup(page.close)
+        page.set_default_timeout(5000)
+        self.errors = []
+        page.on("pageerror", self.errors.append)
+        page.on("console", lambda msg: self.errors.append(msg.text) if msg.type == "error" else None)
+        page.goto(self.url)
+        page.click("#preferences")
+        page.wait_for_selector("#prefs")
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def new_theme(self):
+        self.page.click(".theme-trigger")
+        self.page.click("[data-new]")
+
+    def test_save_edit_switch_and_reload(self):
+        page = self.page
+        page.select_option("#prefZone", "UTC")
+        self.new_theme()
+        page.fill("[data-name]", 'Office <& "work">')
+        page.click("[data-start]")
+        page.click('[data-source][title="Midnight"]')
+        page.click('[data-role="line"]')
+        page.fill("[data-hex]", "4ff")
+        page.click("[data-save]")
+        self.assertTrue(page.is_enabled("#prefssave"))
+        self.assertEqual(page.input_value("#prefZone"), "UTC")
+        self.assertIsNone(page.evaluate("localStorage.getItem('wnc.timeZone')"))
+        page.click("#prefscancel")
+        page.reload()
+        page.click("#preferences")
+        page.wait_for_selector("#prefs")
+        self.assertEqual(page.inner_text(".theme-trigger"), 'Office <& "work">')
+        self.assertEqual(page.evaluate("getComputedStyle(document.body).getPropertyValue('--line')"), "#44ffff")
+        self.assertTrue(page.is_disabled("#prefssave"))
+        page.click(".theme-trigger")
+        self.assertEqual(page.locator(".theme-option").count(), 5)
+        self.assertEqual(page.locator(".theme-option[aria-pressed=true] circle").count(), 6)
+        page.click("[data-edit]")
+        page.fill("[data-name]", "  PRISM ")
+        page.click("[data-save]")
+        self.assertIn("already in use", page.inner_text("#themeError"))
+        page.fill("[data-name]", "Work")
+        page.fill("[data-hex]", "#xy")
+        page.click("[data-save]")
+        self.assertTrue(page.is_visible("#themeEditor"))
+        page.fill("[data-hex]", "abcdff")
+        page.click("[data-save]")
+        page.click(".theme-trigger")
+        page.click('[data-theme-id="prism"]')
+        self.assertEqual(page.get_attribute("body", "data-palette"), "prism")
+        page.click(".theme-trigger")
+        page.get_by_role("button", name="Apply Work").click()
+        self.assertEqual(page.evaluate("getComputedStyle(document.body).getPropertyValue('--accent')"), "#abcdff")
+        self.assertEqual(page.evaluate("JSON.parse(localStorage['wnc.themes']).saved.length"), 1)
+
+    def test_preview_and_contrast_on_phone(self):
+        page = self.page
+        page.set_viewport_size({"width": 320, "height": 760})
+        self.new_theme()
+        for role in ("load", "line"):
+            # Tap the line itself rather than the bounding box of its path.
+            point = page.locator(f".tap[data-r={role}]").evaluate("""path => {
+                const p = path.getPointAtLength(path.getTotalLength() * .45).matrixTransform(path.getScreenCTM());
+                return [p.x, p.y];
+            }""")
+            page.touchscreen.tap(*point)
+            self.assertEqual(page.get_attribute("[data-role][aria-pressed=true]", "data-role"), role)
+        page.fill("[data-hex]", "#292f50")
+        self.assertIn("Low contrast", page.inner_text("[data-verdict]"))
+        page.tap(".theme-fix")
+        self.assertIn("Good contrast", page.inner_text("[data-verdict]"))
+        color = page.input_value("[data-hex]")
+        page.press('[data-hsl="2"]', "ArrowRight")
+        self.assertNotEqual(page.input_value("[data-hex]"), color)
+        self.assertTrue(page.evaluate("themeEditor.scrollWidth <= themeEditor.clientWidth"))
+        page.click("[data-start]")
+        page.keyboard.press("Escape")
+        self.assertTrue(page.is_hidden("#theme-bases"))
+        page.keyboard.press("Escape")
+        page.wait_for_selector("#themePicker")
+        self.assertEqual(page.get_attribute("body", "data-palette"), "prism")
+        self.assertIsNone(page.evaluate("localStorage.getItem('wnc.themes')"))
+
+    def test_large_collection_keyboard_search_and_cancel(self):
+        page = self.page
+        for i in range(12):
+            self.new_theme()
+            page.fill("[data-name]", f"Palette {i}")
+            page.click("[data-save]")
+        page.click(".theme-trigger")
+        self.assertEqual(page.locator("[data-theme-id]").count(), 16)
+        search = page.get_by_role("searchbox")
+        search.fill("missing")
+        self.assertTrue(page.is_visible(".theme-empty"))
+        search.fill("Palette 6")
+        page.click("[data-edit]")
+        page.click("[data-cancel]")
+        page.wait_for_selector("[data-edit]:focus")
+        self.assertEqual(search.input_value(), "Palette 6")
+        search.press("Enter")
+        self.assertEqual(page.inner_text(".theme-trigger"), "Palette 6")
+        self.assertTrue(page.is_disabled("#prefssave"))
+
+
+if __name__ == "__main__":
+    unittest.main()

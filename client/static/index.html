@@ -7,7 +7,8 @@
     <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
-
+    <link rel="stylesheet" href="/themes.css" />
+    <script defer src="/themes.js"></script>
     <script defer src="/controls.js"></script>
     <script defer src="/history.js"></script>
     <script defer src="/app.js"></script>
@@ -477,6 +478,38 @@
         <section id="prefs" hidden>
           <div class="row heading"><h1>Preferences</h1></div>
           <form class="prefs" id="prefsForm">
+            <h2>Dashboard</h2>
+            <div class="settings sheet">
+              <div class="formrow themeUI theme-anchor" id="themes">
+                <span class="square"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 2.1 2.1 0 0 0 1.6-3.5 2.1 2.1 0 0 1 1.6-3.5h2.2A4.6 4.6 0 0 0 22 10.4C22 5.8 17.5 2 12 2z"/><g fill="currentColor" stroke="none"><circle cx="6.5" cy="12" r="1.4"/><circle cx="9" cy="7.3" r="1.4"/><circle cx="14" cy="6.8" r="1.4"/><circle cx="17.7" cy="10.4" r="1.4"/></g></svg></span>
+                <b>Theme</b>
+                <button type="button" class="pointer theme-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="themePicker"></button>
+                <div class="theme-pop" id="themePicker" role="dialog" aria-label="Themes" hidden>
+                  <label class="theme-search">
+                    <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                    <input type="search" placeholder="Find a theme" aria-label="Find a theme" autocomplete="off" />
+                  </label>
+                  <div class="theme-scroll"></div>
+                  <button type="button" class="pointer theme-cta primary" data-new>
+                    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14 M12 5v14"/></svg>New
+                  </button>
+                </div>
+                <span class="theme-sr" role="status" id="themeStatus"></span>
+              </div>
+              <label class="formrow">
+                <span class="square">
+                  <svg aria-hidden="true"><use href="/icons.svg#globe" /></svg>
+                </span>
+                <span>
+                  <b>Time zone</b>
+                  <span class="hint">Saved in this browser</span>
+                </span>
+                <span class="zonePreview">
+                  <select class="pointer drop" id="prefZone" aria-label="Time zone" aria-describedby="timePreview"></select>
+                  <time id="timePreview"></time>
+                </span>
+              </label>
+            </div>
             <h2>Access</h2>
             <div class="settings sheet">
               <div class="formrow" id="passwordRow" hidden>
@@ -531,27 +564,14 @@
                 <span class="hint" id="monitorClock"></span>
               </div>
             </div>
-            <h2>Dashboard</h2>
-            <div class="settings sheet">
-              <label class="formrow">
-                <span class="square">
-                  <svg aria-hidden="true"><use href="/icons.svg#globe" /></svg>
-                </span>
-                <span>
-                  <b>Time zone</b>
-                  <span class="hint">Saved in this browser</span>
-                </span>
-                <span class="zonePreview">
-                  <select class="pointer drop" id="prefZone" aria-label="Time zone" aria-describedby="timePreview"></select>
-                  <time id="timePreview"></time>
-                </span>
-              </label>
-            </div>
             <footer class="actions">
               <button class="pointer" type="button" id="prefscancel">Cancel</button>
               <button class="pointer primary" type="submit" id="prefssave">Save changes</button>
             </footer>
           </form>
+          <div class="themeUI">
+            <dialog class="theme-studio" id="themeEditor" aria-labelledby="themeHeading"></dialog>
+          </div>
         </section>
       </main>
     </div>
