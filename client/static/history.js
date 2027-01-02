@@ -672,7 +672,7 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
   root.render?.();
 }
 
-let archiveRequest = 0, pendingArchive, updateNavigation, redrawArchive, reloadArchive;
+let archiveRequest = 0, pendingArchive, updateNavigation, redrawArchive, reloadArchive, reformatArchive;
 function finishArchive() {
   pendingArchive = undefined;
   updateNavigation?.();
@@ -689,6 +689,8 @@ function cancelArchive() {
 async function loadArchive({end, source, range = 60, start, follow = false}, filterEvents = false) {
   const current = session, request = ++archiveRequest;
   $("traversal").stopInput?.();
+  // The last successful snapshot remains visible while loading and after a failed request.
+  reformatArchive?.();
   $("traversal").resume?.();
   $("retryArchive").hidden = true;
   pendingArchive = {end:follow ? null : end, source, range, start};
@@ -750,12 +752,9 @@ async function loadArchive({end, source, range = 60, start, follow = false}, fil
       filter.value = data.source;
       return select(selected);
     };
-    timeNavigator(data, range, navigate, sources, shown.end == null, start);
     const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
       ? sourceName(nut) : nut.ups);
     if (sources.length > names.length) names.push(data.source);
-    $("timeline").hidden = false;
-    renderTimeline(pages, names, data.end, select, data.source);
     const selected = historyWindow(data.history, data.start, data.end);
     const last = selected.intervals.at(-1);
     if (data.continues && last && last.end === data.history.at(-1)?.at && !last.restored) last.end = data.end;
@@ -763,23 +762,34 @@ async function loadArchive({end, source, range = 60, start, follow = false}, fil
       const window = p === data ? selected : historyWindow(p.history, p.start, p.end);
       return window.events.map(e => ({ ...e, device }));
     });
-    archiveEvents(events.sort((a, b) => b.at - a.at), names, sources, filterEvents ? data.source : undefined);
-    const { points, intervals } = selected;
-    const time = formatter({hour:"2-digit", minute:"2-digit", second:range < 6 ? "2-digit" : undefined, hourCycle:"h23"}).format;
-    redrawArchive = () => {
-      $("archivePlot").innerHTML = points.length
-        ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
-        : `<p class="empty">${tr("No readings in this range")}</p>`;
-    };
-    redrawArchive();
+    events.sort((a, b) => b.at - a.at);
+    function renderSnapshot(initialSource) {
+      const language = locale, timeZone = zone.value;
+      reformatArchive = () => {
+        if (language !== locale || timeZone !== zone.value) renderSnapshot();
+      };
+      timeNavigator(data, range, navigate, sources, shown.end == null, start);
+      $("timeline").hidden = false;
+      renderTimeline(pages, names, data.end, select, data.source);
+      archiveEvents(events, names, sources, initialSource);
+      const { points, intervals } = selected;
+      const time = formatter({hour:"2-digit", minute:"2-digit", second:range < 6 ? "2-digit" : undefined, hourCycle:"h23"}).format;
+      redrawArchive = () => {
+        $("archivePlot").innerHTML = points.length
+          ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
+          : `<p class="empty">${tr("No readings in this range")}</p>`;
+      };
+      redrawArchive();
 
-    const date = formatter({dateStyle:"medium",timeStyle:"medium"}).format;
-    paginate("rows", points.length, (from, to) => {
-      $("readings").innerHTML = points.slice(points.length - to, points.length - from).reverse().map((p) =>
-        `<tr><td>${date(p.at)}</td><td>${labels[p.power]}</td><td>${formatPercent(p.battery)}</td><td>${formatPercent(p.load)}</td></tr>`
-      ).join("");
-      $("readingTable").scrollTop = 0;
-    });
+      const date = formatter({dateStyle:"medium",timeStyle:"medium"}).format;
+      paginate("rows", points.length, (from, to) => {
+        $("readings").innerHTML = points.slice(points.length - to, points.length - from).reverse().map((p) =>
+          `<tr><td>${date(p.at)}</td><td>${labels[p.power]}</td><td>${formatPercent(p.battery)}</td><td>${formatPercent(p.load)}</td></tr>`
+        ).join("");
+        $("readingTable").scrollTop = 0;
+      });
+    }
+    renderSnapshot(filterEvents ? data.source : undefined);
   } catch (error) {
     const root = $("traversal");
     if (active() && root.gesture) await root.gesture;

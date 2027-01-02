@@ -429,7 +429,7 @@
   "Configuration changed": "La configuración ha cambiado",
   "Secondary login refused. Check credentials and upsmon secondary permissions.": "Se ha rechazado el acceso como secundario. Compruebe las credenciales y los permisos de secundario de upsmon.",
   "Secondary registration unconfirmed": "Registro como secundario sin confirmar",
-  "Secondary connection closed": "Conexión secundaria cerrada",
+  "Secondary connection closed": "Se ha cerrado la conexión como secundario",
   "Secondary heartbeat timed out": "Se agotó el tiempo de espera de la señal de actividad del secundario",
   "Secondary login timed out": "Se agotó el tiempo de espera del inicio de sesión como secundario",
   "Electrical power": "Potencia",
@@ -478,5 +478,6 @@
   "Reduce hooks.yaml to 64 KiB before saving.": "Reduzca el tamaño de hooks.yaml a un máximo de 64 KiB antes de guardar.",
   "Hooks exceed the editor limit of 64 KiB": "Los hooks superan el límite de 64 KiB del editor",
   "Cannot use the hook code file. Check folder permissions and retry.": "No se puede usar el archivo del código de acceso a los hooks. Compruebe los permisos de la carpeta y vuelva a intentarlo.",
-  "Hook code file is busy. Retry in a moment.": "El archivo del código de acceso a los hooks está en uso. Vuelva a intentarlo en unos instantes."
+  "Hook code file is busy. Retry in a moment.": "El archivo del código de acceso a los hooks está en uso. Vuelva a intentarlo en unos instantes.",
+  "Re-enter the missing UPS password.": "Vuelva a introducir la contraseña que falta para el SAI."
 }

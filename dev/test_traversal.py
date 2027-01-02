@@ -28,6 +28,26 @@ class TraversalTest(unittest.TestCase):
         self.page.click("#historyNav")
         self.page.locator("#ruler .lane.mine").wait_for(state="attached")
 
+    def test_language_choices_match_the_embedded_catalogs(self):
+        choices = self.page.locator("#language option").evaluate_all("options => options.map(o => o.value).sort()")
+        self.assertEqual(choices, self.page.evaluate("Object.keys(catalogs).sort()"))
+
+    def test_cached_history_follows_language_when_refresh_fails(self):
+        page = self.page
+        page.click("#preferences")
+        page.select_option("#language", "de-DE")
+        page.click("#prefssave")
+        page.route("**/api/history?minutes=*", lambda route: route.fulfill(status=503, body="NUT timed out"), times=1)
+        page.click("#historyNav")
+        page.wait_for_selector("#retryArchive")
+        self.assertIn(" von ", page.locator("#eventsPage").text_content())
+        self.assertIn(" von ", page.locator("#rowsPage").text_content())
+        self.assertEqual(page.locator("#eventType option").first.text_content(), "Alle Ereignisse")
+        self.assertRegex(page.locator("#readings td").first.text_content(), r"^\d{2}\.\d{2}\.\d{4}")
+        page.click("#retryArchive")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertTrue(page.locator("#retryArchive").is_hidden())
+
     def test_device_labels_and_calendar_follow_language_without_reload(self):
         page = self.page
         meter = page.locator("#devicePicker meter").first
