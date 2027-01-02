@@ -5,6 +5,11 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const read = (file) => readFileSync(new URL("../client/static/" + file, import.meta.url), "utf8");
+const languages = [...read("index.html").matchAll(/<option lang="([^"]+)"/g)].map(m => m[1]);
+const catalogs = Object.fromEntries(languages.map(language => [
+  language, language === "en-US" ? {} : JSON.parse(read("locales/" + language + ".json")),
+]));
+const localization = read("i18next.min.js") + "\n" + read("i18n.js") + "\n";
 const submit = { preventDefault() {} };
 const main = { ups: "A", host: "office", port: 3493, authenticate: false };
 const dry = { ...main, rules: {}, history: [], generated_at_ms: 0, dry_run: true, action: "idle", state: { power: "online" } };
@@ -13,7 +18,7 @@ const config = {
   status: { ...dry, dry_run: false, action: "idle", state: { power: "unknown" } },
 };
 
-function dashboard(passwordless = false, confirm, hostname = "localhost") {
+function dashboard(passwordless = false, confirm, hostname = "localhost", local = new Map()) {
   const ui = {};
   for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
@@ -57,11 +62,13 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
   const restart = { marker: "", reloads: 0, logins: 0, logouts: 0 };
   const storage = new Map();
   const replies = [], writes = [], reads = [], document = {};
-  const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
+  const history = runInNewContext(localization + read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
+    catalogs, localStorage: {getItem:k => local.get(k), setItem:(k,v) => local.set(k,v)},
     location: {hostname, reload() { restart.reloads++; }},
     sessionStorage: {getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k)},
     window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
     document: Object.assign(document, {
+      documentElement: {}, body: {childNodes: []},
       querySelectorAll(selector) {
         return [info];
       },
@@ -103,6 +110,7 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
       else reads.push(path);
       const data = await replies.shift();
       if (!data) throw Error("Disconnected");
+      if (data instanceof Error) return {ok:false, text:() => data.message};
       return { ok: true, json: () => data };
     },
   });
@@ -860,6 +868,139 @@ test("history marks confirmed intervals without inferring restoration from gaps 
   assert.equal(afterLoss.intervals[0].partial, true);
 });
 
+test("catalogs cover the dashboard and preserve interpolation variables", () => {
+  const keys = new Set();
+  const html = read("index.html").split("<body>")[1]
+    .replace(/<p>([^<]+)<code>[^<]+<\/code>([^<]+)<\/p>/g, "<p>$1{{command}}$2</p>")
+    .replace(/<option lang=.*?<\/option>|<code>.*?<\/code>/g, "<skip>");
+  const fixed = new Set(["Windows NUT Client", "Windows", "i", "config.yaml", "hooks.yaml", "YAML", "C:\\Tools\\notify.exe"]);
+  for (const [, attr, text] of html.matchAll(/(?:aria-label|title|placeholder)="([^"]+)"|>([^<]+)</g)) {
+    const key = (attr || text).trim();
+    if (!fixed.has(key) && /[a-z]/i.test(key) && !/^(\d+ )?(min|h)$/.test(key)) keys.add(key);
+  }
+  for (const file of ["app.js", "history.js", "themes.js", "traversal.js", "i18n.js"]) {
+    for (const [, key] of read(file).matchAll(/\btr\("([^"]+)"/g)) keys.add(key);
+  }
+  const translated = languages.filter(l => l !== "en-US");
+  // A fixed server message must still match its Rust source exactly.
+  const server = ["main", "monitor", "secondary", "nut", "updates", "auth", "hooks", "config", "diagnostics"]
+    .map(name => readFileSync(new URL("../src/" + name + ".rs", import.meta.url), "utf8")).join("\n");
+  for (const key of Object.keys(catalogs[translated[0]])) {
+    if (!keys.has(key)) assert.ok(server.includes(key), "Stale monitor message: " + key);
+  }
+  for (const [, key] of read("i18n.js").matchAll(/\btr\("([^"]+\{\{\w+\}\}[^"]*)"/g)) {
+    const source = key.replace("{{version}}", "{version}").replace(/{{\w+}}/, "{}");
+    assert.ok(server.includes(source), "Stale monitor template: " + key);
+  }
+  const slots = text => (text.match(/{{\w+}}|--[a-z-]+/g) ?? []).sort();
+  for (const language of translated) {
+    const catalog = catalogs[language];
+    for (const key of keys) assert.ok(catalog[key], language + ": " + key);
+    assert.deepEqual(Object.keys(catalog).sort(), Object.keys(catalogs[translated[0]]).sort());
+    for (const [key, value] of Object.entries(catalog)) {
+      assert.deepEqual(slots(value), slots(key), language + ": " + key);
+      // Some labels are embedded in generated chart and theme markup.
+      assert.doesNotMatch(value, /[<>&"]/);
+    }
+  }
+});
+
+test("language follows Save and Cancel, survives reopening and stays out of monitor settings", async () => {
+  const local = new Map([["wnc.language", "unsupported"]]);
+  const app = dashboard(false, undefined, "localhost", local);
+  const {ui, document} = app;
+  const status = {...dry, ups:"Online", state:{power:"online", battery_percent:86.5, sampled_at:1000}};
+  await app.login(status);
+  assert.equal(document.documentElement.lang, "en-US");
+  app.replies.push(config);
+  await ui.preferences.onclick();
+  assert.equal(ui.language.value, "en-US");
+  ui.language.value = "es-ES";
+  ui.prefsForm.oninput();
+  assert.equal(ui.prefssave.disabled, false);
+  ui.prefscancel.onclick();
+  assert.equal(ui.language.value, "en-US");
+  assert.equal(ui.prefssave.disabled, true);
+  for (const language of ["de-DE", "fr-FR", "es-ES", "en-US"]) {
+    ui.language.value = language;
+    await ui.prefsForm.onsubmit(submit);
+    assert.equal(local.get("wnc.language"), language);
+    assert.equal(document.documentElement.lang, language);
+    assert.equal(ui.primaryName.textContent, "Online");
+    assert.equal(ui.power.textContent, catalogs[language].Online ?? "Online");
+    assert.equal(ui.battery.textContent, (86.5).toLocaleString(language));
+    assert.equal(ui.prefssave.disabled, true);
+    assert.equal(app.writes.length, 0);
+    const reopened = dashboard(false, undefined, "localhost", local);
+    assert.equal(reopened.ui.loginTitle.textContent, catalogs[language]["Sign in"] ?? "Sign in");
+  }
+});
+
+test("secondary registration states follow the dashboard language", async () => {
+  for (const language of languages.filter(l => l !== "en-US")) {
+    const app = dashboard(false, undefined, "localhost", new Map([["wnc.language",language]]));
+    const data = {...dry, secondary:true, dry_run:false, registration:"Registered"};
+    await app.login(data);
+    app.replies.push(config, {...data, variables:{}});
+    await app.ui.deviceNav.onclick();
+    const secondary = () => app.ui.identity.children[6].lastElementChild.textContent;
+    assert.equal(secondary(), catalogs[language].Registered);
+    app.replies.push({...data, registration:"Released"});
+    await app.poll();
+    assert.equal(secondary(), catalogs[language].Released);
+  }
+});
+
+test("switching languages refreshes an active update notice", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  await app.login({...dry, updates:{current:"0.2.1", supported:true, installing:true, busy:true}});
+  assert.equal(ui.updateToast.hidden, false);
+  replies.push(config);
+  await ui.preferences.onclick();
+  ui.language.value = "fr-FR";
+  await ui.prefsForm.onsubmit(submit);
+  assert.equal(ui.updateToast.hidden, false);
+  assert.equal(ui.updateToast.textContent, catalogs["fr-FR"]["Preparing update. WNC will reconnect after restart."]);
+});
+
+test("an interrupted update does not claim Windows restored a backup", async () => {
+  const app = dashboard();
+  await app.login({...dry, updates:{current:"0.2.3", rollback:"0.2.4", message:"Checking for updates…"}});
+  assert.equal(app.ui.updateMessage.textContent, "The update to version 0.2.4 did not complete. Checking for updates…");
+});
+
+test("localized recovery advice includes the translated version announcement", async () => {
+  const app = dashboard(false, undefined, "localhost", new Map([["wnc.language","es-ES"]]));
+  const updates = {current:"0.2.3", supported:true, install_paused:true, can_resume:true,
+    recovery_message:"Installs and history cleanup paused. Version 0.2.4 available"};
+  await app.login({...dry, updates});
+  assert.equal(app.ui.updateMessage.textContent,
+    "Instalaciones y limpieza del historial en pausa. Versión 0.2.4 disponible");
+  for (const [detail, expected] of [["Configuration changed", "La configuración ha cambiado"], ["raw {{x}} $t(Idle)", "raw {{x}} $t(Idle)"]]) {
+    const recovery_message = "Installs and history cleanup paused. Update incomplete · " + detail;
+    app.replies.push({...dry, updates:{...updates, recovery_message}});
+    await app.poll();
+    assert.equal(app.ui.updateMessage.textContent,
+      "Instalaciones y limpieza del historial en pausa. Actualización incompleta · " + expected);
+  }
+});
+
+test("localized countdown preserves the action and remaining time", async () => {
+  for (const [action, label] of [["shutdown","Apagado"], ["hibernate","Hibernación"], ["sleep","Suspensión"]]) {
+    const app = dashboard(false, undefined, "localhost", new Map([["wnc.language","es-ES"]]));
+    await app.login({...dry, action:"pending", remaining_seconds:8, controls:{id:1},
+      rules:{action, delay_seconds:60}, state:{power:"on_battery"}});
+    app.advance(1000);
+    assert.equal(app.ui.countdownLabel.textContent, `Simulación · ${label} en 7 s`);
+    if (action === "hibernate") assert.equal(app.ui.rulesTitle.textContent, "Reglas de hibernación");
+    assert.equal(app.ui.power.textContent, "Con batería");
+    assert.equal(app.ui.remaining.value, 7);
+    app.advance(7000);
+    assert.equal(app.ui.countdownLabel.textContent, `Simulación · ${label} · ${catalogs["es-ES"]["Awaiting next poll"]}`);
+  }
+});
+
 test("time zone preview can be saved without rewriting server config", async () => {
   const app = dashboard();
   await app.login();
@@ -980,7 +1121,9 @@ test("both Power History guides track scaled plots and clear outside the axes", 
 });
 
 test("the chart keeps the ends of level stretches and every gap", () => {
-  const draw = runInNewContext(read("history.js") + "\nchart");
+  const draw = runInNewContext(localization + read("history.js") + "\nchart", {
+    catalogs, document:{documentElement:{}, body:{childNodes:[]}},
+  });
   const points = [5, 5, 5, 7, 7, 7, 7, null, 7].map((battery, at) => ({ at, battery, load: null, gap: at === 5 }));
   const svg = draw(points, [], 0, 8, 904, String);
   const lines = [...svg.matchAll(/<path d="([^"]+)" stroke="var\(--line\)"/g)].map((m) => m[1].replaceAll(/,[\d.]+/g, ""));
@@ -1464,6 +1607,27 @@ test("complete replies and late refreshes do not break the history", async () =>
   assert.deepEqual(times(), [1, 2, 3, 5, 6]);
 });
 
+test("Add UPS translates validation errors while preserving device names and numbers", async () => {
+  const app = dashboard(false, () => true, "localhost", new Map([["wnc.language","de-DE"]]));
+  const {ui, replies} = app;
+  await app.login();
+  replies.push(config, dry);
+  await ui.deviceNav.onclick();
+  ui.addUps.onclick();
+  ui.ups.value = "rack";
+  for (const [message, expected] of [
+    ["Duplicate UPS: Online @ office:3493", "USV bereits vorhanden: Online @ office:3493"],
+    ["Invalid NUT host, port or UPS name for device 12", "Ungültiger NUT-Host, Port oder USV-Name für Gerät 12"],
+    ["Enter a username and password for device 2", "Geben Sie für Gerät 2 einen Benutzernamen und ein Passwort ein"],
+    ["Enter a username and password for devices on another NUT server",
+      "Geben Sie für Geräte auf einem anderen NUT-Server einen Benutzernamen und ein Passwort ein"],
+  ]) {
+    replies.push(new Error(message));
+    await ui.connectionForm.onsubmit(submit);
+    assert.equal(ui.connectionProblem.textContent, expected);
+  }
+});
+
 test("Add UPS keeps secondary registration and the PC connection separate", async () => {
   const app = dashboard(false, () => true);
   const { ui, replies, writes } = app;
@@ -1693,7 +1857,7 @@ test("timeline aligns devices, filters events and ignores late replies after dri
   assert.equal(ui.timelineTip.hidden, true);
   assert.match(ui.archiveEvents.innerHTML, /rack&lt;b>/);
   ui.eventDevice.value = "tower @ office:3493";
-  ui.eventType.value = "On battery";
+  ui.eventType.value = "on_battery";
   ui.eventDevice.onchange();
   assert.doesNotMatch(ui.archiveEvents.innerHTML, /rack/);
   let finish;
@@ -1708,7 +1872,7 @@ test("timeline aligns devices, filters events and ignores late replies after dri
   assert.doesNotMatch(reads.at(-2), /end=/);
   assert.equal(ui.sourceFilter.value, "tower @ office:3493");
   assert.equal(ui.eventDevice.value, "tower @ office:3493");
-  assert.equal(ui.eventType.value, "On battery");
+  assert.equal(ui.eventType.value, "on_battery");
   assert.match(ui.archiveEvents.innerHTML, /tower/);
   assert.doesNotMatch(ui.archiveEvents.innerHTML, /rack/);
   assert.equal(ui.readingSection.hidden, false);
@@ -1736,7 +1900,7 @@ test("History pages events and readings independently and resets on filter chang
   assert.equal(ui.nextRows.disabled, true);
   ui.nextEvents.onclick();
   assert.equal(ui.eventsPage.textContent, "11–20 of 30");
-  ui.eventType.value = "Power restored";
+  ui.eventType.value = "restored";
   ui.eventType.onchange();
   assert.equal(ui.eventsPage.textContent, "1–10 of 15");
   assert.equal(ui.rowsPage.textContent, "26–31 of 31");
@@ -1833,6 +1997,60 @@ test("remote hook YAML keeps its revision and pending writes cannot be dismissed
   assert.equal(ui.hooks.open, false);
   assert.equal(ui.hookCode.value, "");
   assert.equal(ui.hookYaml.value, "");
+});
+
+test("translated hook errors retain the hook number and warn about uncertain saves", async () => {
+  const language = "es-ES", catalog = catalogs[language];
+  const app = dashboard(false, undefined, "localhost", new Map([["wnc.language",language]]));
+  const {ui, replies} = app;
+  await app.login();
+  replies.push(config, dry);
+  await ui.deviceNav.onclick();
+  ui.openHooks.onclick();
+  ui.hookCode.value = "local";
+  replies.push({revision:"r1", yaml:"[]", entries:[]});
+  await ui.hooksForm.onsubmit(submit);
+  for (const key of Object.keys(catalog).filter(key => key.startsWith("Hook {{number}}"))) {
+    replies.push(new Error(key.replace("{{number}}", "12")));
+    await ui.hooksForm.onsubmit(submit);
+    assert.equal(ui.hooksProblem.textContent, catalog[key].replace("{{number}}", "12"));
+  }
+  replies.push(Promise.reject(new DOMException("Timed out", "TimeoutError")));
+  await ui.hooksForm.onsubmit(submit);
+  assert.equal(ui.hooksProblem.textContent, catalog["Save timed out. Check hooks.yaml before retrying."]);
+});
+
+test("localized diagnostics distinguish connection changes, timeouts and network failures", async () => {
+  const app = dashboard(false, undefined, "localhost", new Map([["wnc.language","fr-FR"]]));
+  await app.login();
+  for (const [error, message] of [
+    [new Error("Connection changed. Refresh diagnostics."), "La connexion a changé. Actualisez le diagnostic."],
+    [new DOMException("Request expired", "TimeoutError"), "Délai de réponse de WNC dépassé"],
+    [new TypeError("Failed to fetch"), "WNC indisponible"],
+  ]) {
+    app.replies.push(error.name === "Error" ? error : Promise.reject(error));
+    await app.ui.openDiagnostics.onclick();
+    assert.equal(app.ui.diagnosticStatus.textContent, message);
+    app.ui.diagnosticClose.onclick();
+  }
+});
+
+test("an expired hook code prompts for a new one after translation", async () => {
+  const app = dashboard(false, undefined, "localhost", new Map([["wnc.language","es-ES"]]));
+  const {ui, replies} = app;
+  await app.login();
+  replies.push(config, dry);
+  await ui.deviceNav.onclick();
+  ui.openHooks.onclick();
+  ui.hookCode.value = "old";
+  replies.push({revision:"r1", yaml:"[]", entries:[]});
+  await ui.hooksForm.onsubmit(submit);
+  assert.equal(ui.unlockHooks.hidden, true);
+  replies.push(new Error("Run wnc.exe --edit-hooks for a new code."));
+  await ui.hooksForm.onsubmit(submit);
+  assert.equal(ui.unlockHooks.hidden, false);
+  assert.equal(ui.hookCode.value, "");
+  assert.equal(ui.hooksProblem.textContent, "Ejecute wnc.exe --edit-hooks para obtener un código nuevo.");
 });
 
 test("reopening a dismissed hook editor always starts a new read", async () => {
@@ -3104,6 +3322,51 @@ test("a Connection priority change only applies the final selection", async () =
   assert.deepEqual(writes[0].config.additional.map(n => n.backup_priority), [undefined,2,3]);
 });
 
+test("Overview translates a pending history request without fetching it twice", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  await app.login({...dry, additional:[{...dry, ups:"rack"}]});
+  ui.plotSource.value = "rack @ office:3493";
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  const pending = ui.plotSource.onchange();
+  assert.match(ui.plot.innerHTML, /Loading history…/);
+  replies.push(config);
+  await ui.preferences.onclick();
+  ui.language.value = "es-ES";
+  await ui.prefsForm.onsubmit(submit);
+  const reads = app.reads.length;
+  await ui.home.onclick();
+  assert.equal(app.reads.length, reads);
+  assert.match(ui.plot.innerHTML, /Cargando historial…/);
+  release({start:0, end:60000, history:[{at:0, power:"online", load:20, battery:45}]});
+  await pending;
+  assert.match(ui.plot.innerHTML, /45 %/);
+});
+
+test("Overview keeps secondary readings across a language change and a failed refresh", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  await app.login({...dry, additional:[{...dry, ups:"rack"}]});
+  ui.plotSource.value = "rack @ office:3493";
+  replies.push({start:0, end:60000, history:[{at:0, power:"online", load:20, battery:45}]});
+  await ui.plotSource.onchange();
+  assert.match(ui.plot.innerHTML, /45%/);
+  replies.push(config);
+  await ui.preferences.onclick();
+  ui.language.value = "de-DE";
+  await ui.prefsForm.onsubmit(submit);
+  const reads = app.reads.length;
+  await ui.home.onclick();
+  assert.equal(app.reads.length, reads);
+  assert.match(ui.plot.innerHTML, /45 %/);
+  app.advance(31000);
+  replies.push(new Error("NUT timed out"));
+  await ui.plotSource.onchange();
+  assert.match(ui.plot.innerHTML, /45 %/);
+  assert.equal(ui.plotStale.textContent, catalogs["de-DE"]["History refresh failed. Showing the last available readings."]);
+});
+
 test("overview caches remote history, marks partial outages and keeps the chart through failed refreshes", async () => {
   const app = dashboard();
   const {ui, replies, reads} = app;
@@ -3355,7 +3618,9 @@ test("Add UPS keeps fetching the selected device's details until the dialog is d
 });
 
 test("dense chart paths preserve peaks and gaps without drawing every sample", () => {
-  const draw = runInNewContext(read("history.js") + "\nchart");
+  const draw = runInNewContext(localization + read("history.js") + "\nchart", {
+    catalogs, document:{documentElement:{}, body:{childNodes:[]}},
+  });
   const points = Array.from({length: 86400}, (_, at) => ({
     at, battery: 50 + at % 2, load: 20 + at % 3,
   }));

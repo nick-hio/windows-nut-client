@@ -784,6 +784,17 @@ async fn headers(
     response
 }
 
+const I18N: &str = concat!(
+    "const catalogs = {\"en-US\":{},\"de-DE\":",
+    include_str!("../client/static/locales/de-DE.json"),
+    ",\"es-ES\":",
+    include_str!("../client/static/locales/es-ES.json"),
+    ",\"fr-FR\":",
+    include_str!("../client/static/locales/fr-FR.json"),
+    "};\n",
+    include_str!("../client/static/i18n.js"),
+);
+
 fn router(server: Shared, host: std::net::IpAddr) -> Router {
     macro_rules! asset {
         ($file:literal, $mime:literal) => {
@@ -802,6 +813,23 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
             get(async || Html(include_str!("../client/static/index.html"))),
         )
         .route("/style.css", asset!("style.css", "text/css"))
+        .route(
+            "/i18next.min.js",
+            asset!("i18next.min.js", "text/javascript"),
+        )
+        .route(
+            "/i18next-LICENSE.txt",
+            asset!("i18next-LICENSE.txt", "text/plain"),
+        )
+        .route(
+            "/i18n.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    I18N,
+                )
+            }),
+        )
         .route("/themes.js", asset!("themes.js", "text/javascript"))
         .route("/themes.css", asset!("themes.css", "text/css"))
         .route("/app.js", asset!("app.js", "text/javascript"))

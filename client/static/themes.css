@@ -75,7 +75,7 @@ body[data-palette="dark"] {
 /* Keep all four destinations visible above the picker on phones. */
 @media (max-width: 930px) {
   #dashboard {
-    aside nav { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) minmax(max-content,1fr); gap: 3px }
+    aside nav { display: grid; grid-template-columns: repeat(4,minmax(min-content,1fr)); gap: 3px }
     aside nav button { font-size: 13px }
     .heading { min-height: 34px; margin-bottom: 10px }
   }
@@ -518,3 +518,26 @@ body:has(.themeUI dialog[open]) { overflow: hidden }
  .themeUI .theme-seed .theme-fan i { width: 18px; height: 18px }
 }
 @media(prefers-reduced-motion:reduce){.themeUI * { transition: none!important; animation: none!important }}
+
+/* Leave room for translated status and slider labels in the miniature dashboard. */
+.themeUI:not(:lang(en)) {
+  .theme-slide { grid-template-columns: 94px minmax(0,1fr) 46px }
+  .theme-rating { height: auto; min-height: 46px }
+  .theme-note, .ov-nav span { white-space: normal }
+  .ov-nav span, .ov-btn { height: auto; min-height: 30px }
+  .ov-btn { text-align: center }
+  .ov-rules p { flex-wrap: wrap }
+  .ov-nums { grid-template-columns: 1fr 1.2fr 1fr; row-gap: 6px }
+  .ov-nums .ov-state { grid-column: 1/-1 }
+  .ov-nums > div:nth-child(2) { padding-left: 0; border: none }
+  .ov-tab { flex: none }
+}
+@media (min-width:981px) {
+  .themeUI:not(:lang(en)) .ov { grid-template-columns: 172px minmax(0,1fr) }
+  .themeUI:not(:lang(en)) .ov-btn { padding: 4px 8px }
+}
+@media (max-width:420px) {
+  .themeUI:not(:lang(en)) .theme-read { flex-wrap: wrap }
+  .themeUI:not(:lang(en)) .theme-rating { flex-basis: 100%; padding: 0; border: none }
+  .themeUI:not(:lang(en)) .theme-footer button { height: auto; min-height: 42px; padding-inline: 8px }
+}

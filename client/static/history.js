@@ -92,12 +92,12 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
   const max = points.reduce((max, p) => Math.max(max, Math.ceil(p.load / 100) * 100), 100);
   const x = (at) => left + ((right - left) * (at - start)) / (end - start);
   const y = (value) => bottom - ((bottom - 20) * value) / max;
-  let svg = `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Battery charge and UPS load from ${time(start)} to ${time(end)}">
+  let svg = `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${tr("Battery charge and UPS load from {{start}} to {{end}}", {start:time(start), end:time(end)})}">
     <defs><linearGradient id="${fill}" x2="0" y2="1"><stop stop-color="var(--line)" stop-opacity=".15"/><stop offset="1" stop-color="var(--line)" stop-opacity="0"/></linearGradient></defs>`;
   for (let i = 0; i <= 4; i++) {
     const value = (max * i) / 4;
     svg += `<path d="M${left} ${y(value)}H${right}" stroke="var(--border)" stroke-dasharray="4 4"/>
-      <text text-anchor="end" x="42" y="${y(value) + 4}">${value}%</text>`;
+      <text text-anchor="end" x="42" y="${y(value) + 4}">${formatPercent(value)}</text>`;
   }
   const ticks = w < 450 ? 2 : 6;
   for (let i = 0; i <= ticks; i++) {
@@ -107,7 +107,7 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
   for (const p of points) {
     if (p.update == null) continue;
     const from = x(Math.max(start, p.update));
-    svg += `<rect x="${from}" y="14" width="${Math.max(4,x(p.at)-from)}" height="${bottom-14}" fill="#7164cf" fill-opacity=".35"><title>Update · ${time(p.update)} – ${time(p.at)}</title></rect>`;
+    svg += `<rect x="${from}" y="14" width="${Math.max(4,x(p.at)-from)}" height="${bottom-14}" fill="#7164cf" fill-opacity=".35"><title>${tr("Update")} · ${time(p.update)} – ${time(p.at)}</title></rect>`;
   }
   for (const interval of intervals) {
     const from = x(Math.max(start, interval.start));
@@ -144,7 +144,7 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
       const overlap = Math.abs(y(last.battery) - y(last.load)) < 16;
       const offset = overlap && key === "load" ? (last.load > last.battery ? -15 : 15) : 0;
       svg += `<circle cx="${x(last.at)}" cy="${y(last[key])}" r="5" fill="${color}" stroke="var(--card)" stroke-width="2"/>
-        <text x="${right + 7}" y="${y(last[key]) + 4 + offset}" class="${key}">${Math.round(last[key])}%</text>`;
+        <text x="${right + 7}" y="${y(last[key]) + 4 + offset}" class="${key}">${formatPercent(Math.round(last[key]))}</text>`;
     }
   }
   return svg + `<path class="chartGuide" d="M0 ${chartTop}V${bottom}"/></svg>`;
@@ -188,19 +188,18 @@ async function renderHistory(data) {
   // one-second samples, so avoid fetching and drawing it on each status poll.
   const device = devices.find(d => sourceName(d) === source);
   const matches = item => item?.source === source && item.range === minutes && item.session === session;
-  const layout = [$("plot").clientWidth, zone.value, localZone].join("|");
+  const layout = [$("plot").clientWidth, zone.value, localZone, locale].join("|");
   const cached = matches(plotPage) ? plotPage : undefined;
   const powerChanged = cached?.data?.state.power && cached.data.state.power !== device.state.power;
   if (powerChanged) {
     // Stop claiming an outage is active as soon as the live state changes.
     cached.data = { ...cached.data, state:{} };
-    setText("plotStale", "Updating history…");
-    $("plotStale").hidden = false;
   }
-  if (cached?.data && (powerChanged || cached.layout !== layout)) {
-    drawHistory(cached.data);
+  if (cached && (powerChanged || cached.layout !== layout)) {
+    drawCachedHistory(cached);
     cached.layout = layout;
   }
+  if (!cached) draw("plot", `<p class="empty">${tr("Loading history…")}</p>`);
   if (matches(plotRequest)) {
     // Track transitions while the query runs, without requiring the archive
     // to contain later samples of the same uninterrupted power state.
@@ -216,7 +215,6 @@ async function renderHistory(data) {
     draw("intervals", "");
     draw("events", "");
     setText("dates", "");
-    draw("plot", '<p class="empty">Loading history…</p>');
   }
   const request = plotRequest = { source, range:minutes, session, state:device.state };
   const active = () => plotRequest === request && request.session === session && page === "overview";
@@ -225,31 +223,40 @@ async function renderHistory(data) {
     if (!active()) return;
     const { state } = request;
     const snapshot = { history:response.history, start:response.start, generated_at_ms:response.end, state };
-    drawHistory(snapshot);
     // The archive writer can trail a power change. Retry on the next poll
     // once, then resume normal refreshes even if storage is still behind.
     const last = response.history.at(-1);
     const behind = state.sampled_at ? !last || last.at < Date.parse(state.sampled_at)
       : last?.power !== state.power; // Failed reads have no sample time.
     const retry = behind && cached?.data?.state.power !== state.power;
-    plotPage = { ...request, data:snapshot, layout, refreshAt:retry ? 0 : performance.now() + 30000 };
-    if (behind) setText("plotStale", state.sampled_at
-      ? "History is behind the latest UPS reading." : "No current UPS reading.");
-    $("plotStale").hidden = !behind;
+    plotPage = { ...request, data:snapshot, behind, layout, refreshAt:retry ? 0 : performance.now() + 30000 };
+    drawCachedHistory(plotPage);
     $("allEvents").disabled = false;
   } catch {
     if (!active()) return;
-    plotPage = { ...request, ...cached, failed:true, refreshAt:performance.now() + 30000 };
-    if (cached?.data) {
-      setText("plotStale", "History refresh failed. Showing the last available readings.");
-      $("plotStale").hidden = false;
-      // A stale snapshot cannot confirm that an outage is still active.
-      plotPage.data = { ...cached.data, state:{} };
-      drawHistory(plotPage.data);
-    } else draw("plot", '<p class="empty">History unavailable</p>');
+    // A stale snapshot cannot confirm that an outage is still active.
+    plotPage = { ...request, failed:true, layout, refreshAt:performance.now() + 30000 };
+    if (cached?.data) plotPage.data = { ...cached.data, state:{} };
+    drawCachedHistory(plotPage);
   } finally {
     if (plotRequest === request) plotRequest = undefined;
   }
+}
+
+// A change in language, time zone or width only invalidates the rendered chart.
+function drawCachedHistory({data, failed, behind}) {
+  if (!data) {
+    draw("plot", `<p class="empty">${tr("History unavailable")}</p>`);
+    return;
+  }
+  drawHistory(data);
+  let warning = "";
+  if (failed) warning = tr("History refresh failed. Showing the last available readings.");
+  else if (!data.state.power) warning = tr("Updating history…");
+  else if (behind) warning = data.state.sampled_at
+    ? tr("History is behind the latest UPS reading.") : tr("No current UPS reading.");
+  setText("plotStale", warning);
+  $("plotStale").hidden = !warning;
 }
 
 function drawHistory(data) {
@@ -268,22 +275,27 @@ function drawHistory(data) {
   // A correction can change an earlier reading without moving the latest one.
   draw("plot", points.some((p) => p.battery != null || p.load != null || p.update != null)
     ? chart(points, intervals, start, end, $("plot").clientWidth, time)
-    : '<p class="empty">No readings in this range</p>');
+    : `<p class="empty">${tr("No readings in this range")}</p>`);
   const icon = (name) => `<svg aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`;
   draw("intervals", intervals
     .slice(-3)
     .map((i) => {
       const seconds = Math.floor((i.end - i.start) / 1000);
-      const duration = seconds >= 60 ? Math.floor(seconds / 60) + " min" : seconds + " sec";
+      const duration = formatDuration(seconds);
       if (i.partial) {
-        const when = i.active ? "now" : (i.restored ? "until " : "at ") + time(i.end);
-        return `<span class="event">${icon("battery-medium")} On battery ${when}${seconds ? " · at least " + duration : ""}</span>`;
+        const when = i.active ? tr("now") : i.restored
+          ? tr("until {{time}}", {time:time(i.end)}) : tr("at {{time}}", {time:time(i.end)});
+        return `<span class="event">${icon("battery-medium")} ${tr("On battery")} ${when}${seconds ? " · " + tr("at least {{duration}}", {duration}) : ""}</span>`;
       }
-      return `<span class="event">${icon("battery-medium")} On battery ${time(i.start)}${i.active ? " – now" : seconds ? " – " + time(i.end) : ""}${seconds ? " · " + duration : ""}</span>`;
+      return `<span class="event">${icon("battery-medium")} ${tr("On battery")} ${time(i.start)}${i.active ? " – " + tr("now") : seconds ? " – " + time(i.end) : ""}${seconds ? " · " + duration : ""}</span>`;
     })
     .join(""));
   setText("dates", events.length && !multipleDays ? day(events[0].at) : "");
   draw("events", eventRows(events.slice(0, 100), daily.events.length, multipleDays));
+}
+
+function eventKey(event) {
+  return event.restored ? "restored" : event.power;
 }
 
 function eventRows(events, count, multipleDays, names = []) {
@@ -294,12 +306,12 @@ function eventRows(events, count, multipleDays, names = []) {
   return events.map((e, index) => {
         const battery = e.battery == null ? "" : icon(e.battery >= 75 ? "battery-full" :
           e.battery >= 35 ? "battery-medium" : e.battery > 0 ? "battery-low" : "battery-empty");
-        const name = e.restored ? "Power restored" : labels[e.power];
+        const name = labels[eventKey(e)];
         return `<div class="entry"><span class="square ${e.power === "online" ? "" : "alert"}">${icon(e.power === "online" ? "plug-zap" : "battery-medium")}</span>
       <div><span class="ordinal">${escaped[e.device] ?? "#" + (count-index)}</span><b>${name}</b><time>${multipleDays ? day(e.at) + " · " : ""}${clock(e.at)}</time></div>
-      <span class="change">${battery}${e.battery == null ? "—" : e.battery + "%"}</span></div>`;
+      <span class="change">${battery}${formatPercent(e.battery)}</span></div>`;
       })
-      .join("") || '<p class="empty">No power events in this range</p>';
+      .join("") || `<p class="empty">${tr("No power events in this range")}</p>`;
 }
 
 function calendarDate(format, timestamp) {
@@ -375,14 +387,14 @@ function timelineBar(segments, start, end) {
     const left = (segment.start - start) * scale;
     const width = (segment.end - segment.start) * scale;
     const seconds = Math.round((segment.end - segment.start) / 1000);
-    const duration = seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min";
+    const duration = formatDuration(seconds);
     const text = segment.power === "online" || width < 12 ? "" :
       `<text x="${left + width / 2}%" y="21" text-anchor="middle">${duration}</text>`;
     return `<g class="band-${segment.power}" role="img" aria-label="${labels[segment.power]} · ${time(segment.start)} – ${time(segment.end)}">
       <rect x="${left}%" width="${width}%" height="34"/>
       <rect x="${left}%" width="${width}%" y="30" height="4"/>${text}</g>`;
   }).join("");
-  return bars ? `<svg>${bars}</svg>` : "No interval recorded";
+  return bars ? `<svg>${bars}</svg>` : tr("No interval recorded");
 }
 
 // Look up the actual interval, including when dense lanes share one SVG path.
@@ -434,7 +446,7 @@ function refreshTimelineStatus(data) {
     const device = devices.find(nut => sourceName(nut) === row.source);
     if (device) showPower(row.status, device);
     else {
-      row.status.textContent = "Not monitored";
+      row.status.textContent = tr("Not monitored");
       row.status.className = "";
     }
     row.badge.hidden = !device;
@@ -486,7 +498,7 @@ function paginate(kind, count, drawPage) {
     const limit = Number(size.value) || 100;
     const end = Math.min(offset + limit, count);
     drawPage(offset, end);
-    $(kind + "Page").textContent = (count ? offset + 1 : 0) + "–" + end + " of " + count;
+    $(kind + "Page").textContent = tr("{{shown}} of {{total}}", {shown:(count ? offset + 1 : 0) + "–" + end, total:count});
     previous.disabled = offset === 0;
     next.disabled = end === count;
     previous.onclick = () => show(offset - limit);
@@ -505,22 +517,21 @@ function paginate(kind, count, drawPage) {
 
 function archiveEvents(events, names, sources, initialSource) {
   const device = $("eventDevice"), type = $("eventType");
-  const selected = initialSource ?? device.value, label = type.value;
+  const selected = initialSource ?? device.value, selectedType = type.value;
   device.hidden = names.length < 2;
   device.replaceChildren();
-  device.add(new Option("All devices", ""));
+  device.add(new Option(tr("All devices"), ""));
   names.forEach((name, index) => device.add(new Option(name, sources[index])));
   device.value = !device.hidden && sources.includes(selected) ? selected : "";
   type.replaceChildren();
-  type.add(new Option("All events", ""));
-  const eventName = e => e.restored ? "Power restored" : labels[e.power];
-  const choices = new Set(events.map(eventName));
-  if (label) choices.add(label);
-  for (const choice of choices) type.add(new Option(choice, choice));
-  type.value = label;
+  type.add(new Option(tr("All events"), ""));
+  const choices = new Set(events.map(eventKey));
+  if (selectedType) choices.add(selectedType);
+  for (const choice of choices) type.add(new Option(labels[choice], choice));
+  type.value = selectedType;
   function filter() {
     const matches = events.filter(e =>
-      (!device.value || sources[e.device] === device.value) && (!type.value || eventName(e) === type.value));
+      (!device.value || sources[e.device] === device.value) && (!type.value || eventKey(e) === type.value));
     paginate("events", matches.length, (from, to) => {
       $("archiveEvents").innerHTML = eventRows(matches.slice(from, to), matches.length, true, names);
       $("archiveEvents").scrollTop = 0;
@@ -549,8 +560,9 @@ function zonedMinute(value, local, advanceGap = false) {
 // Calendar keys are UTC dates used only as day numbers. The actual bounds
 // come from the display zone, where a day need not last 24 hours.
 function historyClock() {
-  const date = formatter({year:"numeric", month:"2-digit", day:"2-digit"});
-  const clock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23"}).format;
+  // Date.parse and the time inputs require Gregorian dates and ASCII HH:mm.
+  const date = formatter({year:"numeric", month:"2-digit", day:"2-digit"}, zone, "en-US");
+  const clock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23"}, zone, "en-US").format;
   const zoneClock = formatter({hour:"2-digit", minute:"2-digit", hourCycle:"h23", timeZoneName:"short"});
   const zoned = zoneClock.format;
   const zoneName = at => zoneClock.formatToParts(at).find(part => part.type === "timeZoneName").value;
@@ -670,7 +682,7 @@ function timeNavigator(data, range, navigate, sources, live, anchor) {
   root.render?.();
 }
 
-let archiveRequest = 0, pendingArchive, updateNavigation, redrawArchive, reloadArchive;
+let archiveRequest = 0, pendingArchive, updateNavigation, redrawArchive, reloadArchive, reformatArchive;
 function finishArchive() {
   pendingArchive = undefined;
   updateNavigation?.();
@@ -687,6 +699,8 @@ function cancelArchive() {
 async function loadArchive({end, source, range = 60, start, follow = false}, filterEvents = false) {
   const current = session, request = ++archiveRequest;
   $("traversal").stopInput?.();
+  // The last successful snapshot remains visible while loading and after a failed request.
+  reformatArchive?.();
   $("traversal").resume?.();
   $("retryArchive").hidden = true;
   pendingArchive = {end:follow ? null : end, source, range, start};
@@ -748,12 +762,9 @@ async function loadArchive({end, source, range = 60, start, follow = false}, fil
       filter.value = data.source;
       return select(selected);
     };
-    timeNavigator(data, range, navigate, sources, shown.end == null, start);
     const names = devices.map(nut => devices.some(other => other !== nut && other.ups === nut.ups)
       ? sourceName(nut) : nut.ups);
     if (sources.length > names.length) names.push(data.source);
-    $("timeline").hidden = false;
-    renderTimeline(pages, names, data.end, select, data.source);
     const selected = historyWindow(data.history, data.start, data.end);
     const last = selected.intervals.at(-1);
     if (data.continues && last && last.end === data.history.at(-1)?.at && !last.restored) last.end = data.end;
@@ -761,24 +772,34 @@ async function loadArchive({end, source, range = 60, start, follow = false}, fil
       const window = p === data ? selected : historyWindow(p.history, p.start, p.end);
       return window.events.map(e => ({ ...e, device }));
     });
-    archiveEvents(events.sort((a, b) => b.at - a.at), names, sources, filterEvents ? data.source : undefined);
-    const { points, intervals } = selected;
-    const time = formatter({hour:"2-digit", minute:"2-digit", second:range < 6 ? "2-digit" : undefined, hourCycle:"h23"}).format;
-    redrawArchive = () => {
-      $("archivePlot").innerHTML = points.length
-        ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
-        : '<p class="empty">No readings in this range</p>';
-    };
-    redrawArchive();
+    events.sort((a, b) => b.at - a.at);
+    function renderSnapshot(initialSource) {
+      const language = locale, timeZone = zone.value;
+      reformatArchive = () => {
+        if (language !== locale || timeZone !== zone.value) renderSnapshot();
+      };
+      timeNavigator(data, range, navigate, sources, shown.end == null, start);
+      $("timeline").hidden = false;
+      renderTimeline(pages, names, data.end, select, data.source);
+      archiveEvents(events, names, sources, initialSource);
+      const { points, intervals } = selected;
+      const time = formatter({hour:"2-digit", minute:"2-digit", second:range < 6 ? "2-digit" : undefined, hourCycle:"h23"}).format;
+      redrawArchive = () => {
+        $("archivePlot").innerHTML = points.length
+          ? chart(points, intervals, data.start, data.end, $("archivePlot").clientWidth, time, "archiveFill")
+          : `<p class="empty">${tr("No readings in this range")}</p>`;
+      };
+      redrawArchive();
 
-    const date = formatter({dateStyle:"medium",timeStyle:"medium"}).format;
-    const percent = (value) => value == null ? "—" : value + "%";
-    paginate("rows", points.length, (from, to) => {
-      $("readings").innerHTML = points.slice(points.length - to, points.length - from).reverse().map((p) =>
-        `<tr><td>${date(p.at)}</td><td>${labels[p.power]}</td><td>${percent(p.battery)}</td><td>${percent(p.load)}</td></tr>`
-      ).join("");
-      $("readingTable").scrollTop = 0;
-    });
+      const date = formatter({dateStyle:"medium",timeStyle:"medium"}).format;
+      paginate("rows", points.length, (from, to) => {
+        $("readings").innerHTML = points.slice(points.length - to, points.length - from).reverse().map((p) =>
+          `<tr><td>${date(p.at)}</td><td>${labels[p.power]}</td><td>${formatPercent(p.battery)}</td><td>${formatPercent(p.load)}</td></tr>`
+        ).join("");
+        $("readingTable").scrollTop = 0;
+      });
+    }
+    renderSnapshot(filterEvents ? data.source : undefined);
   } catch (error) {
     const root = $("traversal");
     if (active() && root.gesture) await root.gesture;

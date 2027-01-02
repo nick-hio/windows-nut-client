@@ -28,6 +28,64 @@ class TraversalTest(unittest.TestCase):
         self.page.click("#historyNav")
         self.page.locator("#ruler .lane.mine").wait_for(state="attached")
 
+    def test_language_choices_match_the_embedded_catalogs(self):
+        choices = self.page.locator("#language option").evaluate_all("options => options.map(o => o.value).sort()")
+        self.assertEqual(choices, self.page.evaluate("Object.keys(catalogs).sort()"))
+
+    def test_phone_navigation_fits_each_language(self):
+        page = self.page
+        page.set_viewport_size({"width": 320, "height": 900})
+        page.click("#preferences")
+        page.evaluate("document.fonts.ready")
+        for language in page.evaluate("Object.keys(catalogs)"):
+            if page.input_value("#language") != language:
+                page.select_option("#language", language)
+                page.click("#prefssave")
+            self.assertTrue(page.locator("aside nav, aside nav button").evaluate_all(
+                "items => items.every(item => item.scrollWidth <= item.clientWidth)"), language)
+
+    def test_cached_history_follows_language_when_refresh_fails(self):
+        page = self.page
+        event_type = page.locator("#eventType")
+        event_type.select_option(label="On battery", force=True)
+        self.assertEqual(event_type.input_value(), "on_battery")
+        count = page.locator("#archiveEvents .entry").count()
+        self.assertGreater(count, 0)
+        page.click("#preferences")
+        page.select_option("#language", "de-DE")
+        page.click("#prefssave")
+        page.route("**/api/history?minutes=*", lambda route: route.fulfill(status=503, body="NUT timed out"), times=1)
+        page.click("#historyNav")
+        page.wait_for_selector("#retryArchive")
+        self.assertIn(" von ", page.locator("#eventsPage").text_content())
+        self.assertIn(" von ", page.locator("#rowsPage").text_content())
+        self.assertEqual(page.locator("#eventType option").first.text_content(), "Alle Ereignisse")
+        self.assertEqual(event_type.input_value(), "")  # Leaving History resets the filters.
+        event_type.select_option(label="Batteriebetrieb", force=True)
+        self.assertEqual(event_type.input_value(), "on_battery")
+        self.assertEqual(page.locator("#archiveEvents .entry").count(), count)
+        self.assertRegex(page.locator("#readings td").first.text_content(), r"^\d{2}\.\d{2}\.\d{4}")
+        page.click("#retryArchive")
+        page.wait_for_selector("#archive:not([aria-busy])")
+        self.assertTrue(page.locator("#retryArchive").is_hidden())
+
+    def test_device_labels_and_calendar_follow_language_without_reload(self):
+        page = self.page
+        meter = page.locator("#devicePicker meter").first
+        page.click("#deviceNav")
+        self.assertEqual(meter.get_attribute("aria-label"), "Battery charge")
+        page.click("#preferences")
+        page.select_option("#language", "de-DE")
+        page.click("#prefssave")
+        page.click("#deviceNav")
+        self.assertEqual(meter.get_attribute("aria-label"), "Batterieladung")
+        self.assertEqual(page.locator("#codeRow code").text_content(), r".\wnc.exe --reset-password")
+        self.assertIn("für --config denselben Pfad", page.locator("#unlockHooks p:has(code)").text_content())
+        page.click("#historyNav")
+        self.assertIn(" bis ", page.locator("#ruler .frame").get_attribute("aria-valuetext"))
+        page.click("#dayOpen")
+        self.assertEqual(page.locator(".calWeek span").all_text_contents(), ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"])
+
     def test_keyboard_can_leave_ruler_and_submit_time_once(self):
         page = self.page
         page.set_viewport_size({"width": 320, "height": 920})
@@ -222,7 +280,7 @@ class TraversalTest(unittest.TestCase):
         page = self.page
         page.set_viewport_size({"width": 320, "height": 920})
         page.evaluate('traversal.model.jump("2024-12-31T23:30")')
-        self.assertEqual(page.locator("#dayLabel").text_content(), "31 Dec 2024 – 1 Jan 2025")
+        self.assertEqual(" ".join(page.locator("#dayLabel").text_content().split()), "Dec 31, 2024 – Jan 1, 2025")
         self.assertTrue(page.evaluate("dayOpen.scrollWidth <= dayOpen.clientWidth"))
 
     def test_resize_fetches_activity_beyond_the_three_day_strip(self):

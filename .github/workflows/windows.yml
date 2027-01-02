@@ -29,6 +29,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: node --check client/static/i18n.js
       - run: node --check client/static/controls.js
       - run: node --check client/static/themes.js
       - run: node --check client/static/app.js

@@ -89,6 +89,8 @@ fn monitor_zone() -> String {
 // without publishing the running release number or a hash of that number.
 fn dashboard_id() -> String {
     let hash = Sha256::new()
+        .chain_update(crate::I18N.as_bytes())
+        .chain_update(include_bytes!("../client/static/i18next.min.js").as_slice())
         .chain_update(include_bytes!("../client/static/index.html").as_slice())
         .chain_update(include_bytes!("../client/static/style.css").as_slice())
         .chain_update(include_bytes!("../client/static/controls.js").as_slice())
@@ -229,8 +231,11 @@ pub async fn resume(
         Ok(())
     };
     let storage = || conflict("Cannot confirm saved history. Check storage and retry.");
-    let power =
-        || conflict("Wait for fresh mains power, UPS registration and idle shutdown rules.");
+    let power = || {
+        conflict(
+            "Wait until a recent reading confirms mains power, no power action is pending and any required NUT registration is complete.",
+        )
+    };
     let (config, ack) = {
         let server = app.lock().await;
         verify(&server)?;
@@ -741,7 +746,7 @@ fn launch(app: Shared, server: &mut crate::Server, install: bool, deadline: Opti
                         break;
                     }
                     server.updates.message =
-                        "Waiting for mains power, idle shutdown rules and UPS registration".into();
+                        "Waiting to update until mains power is available, no power action is pending and any required NUT registration is complete.".into();
                 }
                 tokio::time::sleep(
                     Duration::from_secs(delay).min(end.saturating_duration_since(Instant::now())),
