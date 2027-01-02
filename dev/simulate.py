@@ -364,7 +364,7 @@ def screenshots(url, output, sync_playwright, show_backup):
         page.locator("#monitorList .monitorStats:visible").nth(len(DEVICES) - 2).wait_for()
         # The mini graphs load their archived readings after the first status poll.
         page.wait_for_function("""() => [...document.querySelectorAll('.monitorStats')].every(row =>
-            row.points.length > 1)""")
+            row.trend?.loaded && row.points.length > 10)""")
         capture("overview")
         page.locator("#plotSourceButton").click()
         page.get_by_role("option", name="rack", exact=True).click()

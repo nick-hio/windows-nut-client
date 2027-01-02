@@ -1552,6 +1552,45 @@ test("Overview keeps live charge and load trends together and opens the main UPS
   assert.equal(ui.sourceFilter.value, data.source);
 });
 
+test("mini graphs retry a failed archive and refill after a suspended tab resumes", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const start = Date.parse("2026-12-29T22:00:00Z");
+  const status = seconds => ({...dry, generated_at_ms:start + seconds * 1000, archive_available:true,
+    additional:[{...main, ups:"rack", state:{power:"online", battery_percent:90, load_percent:30,
+      sampled_at:new Date(start + seconds * 1000).toISOString()}}]});
+  const requests = () => reads.filter(path => path.startsWith("/api/history")).length;
+  const archive = seconds => ({history:[-60, -30, 0].map(offset =>
+    ({at:start + (seconds + offset) * 1000 + 123, battery:75, load:42}))});
+  await app.login(status(0)); // No queued archive response, so the first request fails.
+  await new Promise(resolve => setImmediate(resolve));
+  const stats = ui.monitorList.children[0].children[3];
+  app.advance(29000);
+  replies.push(status(3));
+  await app.poll();
+  assert.equal(requests(), 1);
+  assert.equal(stats.points.length, 2);
+  app.advance(1000);
+  replies.push(status(3), archive(3));
+  await app.poll();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests(), 2);
+  assert.equal(stats.points[0].at, start - 57000 + 123);
+  let resume;
+  replies.push(status(2000), new Promise(resolve => { resume = resolve; }));
+  await app.poll();
+  assert.equal(requests(), 3);
+  assert.equal(stats.points.length, 1);
+  replies.push(status(2003));
+  await app.poll();
+  resume(archive(2000));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests(), 3);
+  assert.equal(stats.points.length, 4);
+  assert.equal(stats.points.at(-1).at, start + 2003000);
+  assert.equal(stats.children[3].innerHTML.match(/M/g).length, 1);
+});
+
 test("monitor details follow the source through reordering and clear on removal", async () => {
   const app = dashboard();
   const { ui, replies } = app;

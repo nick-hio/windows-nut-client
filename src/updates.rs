@@ -142,7 +142,7 @@ impl State {
             crate::log::record(
                 path.parent().unwrap(),
                 format_args!(
-                    "{reason} Installs and history cleanup paused. See docs/OPERATIONS.md."
+                    "{reason} Installs and history cleanup paused. See docs/OPERATIONS.md in the latest release ZIP."
                 ),
             );
         }
@@ -1596,7 +1596,7 @@ pub fn finish(args: &crate::Args, staged: &Path) -> Result<()> {
             if !locked || Instant::now() >= deadline {
                 crate::log::update(
                     dir,
-                    "Update accepted, but the rollback marker could not be cleared. Check docs/OPERATIONS.md before restarting.",
+                    "Update accepted, but the rollback marker could not be cleared. Check docs/OPERATIONS.md in the latest release ZIP before restarting.",
                 );
                 break;
             }
