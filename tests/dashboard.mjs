@@ -947,6 +947,19 @@ test("secondary registration states follow the dashboard language", async () => 
   }
 });
 
+test("switching languages refreshes an active update notice", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  await app.login({...dry, updates:{current:"0.2.1", supported:true, installing:true, busy:true}});
+  assert.equal(ui.updateToast.hidden, false);
+  replies.push(config);
+  await ui.preferences.onclick();
+  ui.language.value = "fr-FR";
+  await ui.prefsForm.onsubmit(submit);
+  assert.equal(ui.updateToast.hidden, false);
+  assert.equal(ui.updateToast.textContent, catalogs["fr-FR"]["Preparing update. WNC will reconnect after restart."]);
+});
+
 test("an interrupted update does not claim Windows restored a backup", async () => {
   const app = dashboard();
   await app.login({...dry, updates:{current:"0.2.3", rollback:"0.2.4", message:"Checking for updates…"}});
@@ -3246,6 +3259,29 @@ test("a Connection priority change only applies the final selection", async () =
   replies.push(doc, status);
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes[0].config.additional.map(n => n.backup_priority), [undefined,2,3]);
+});
+
+test("Overview keeps secondary readings across a language change and a failed refresh", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  await app.login({...dry, additional:[{...dry, ups:"rack"}]});
+  ui.plotSource.value = "rack @ office:3493";
+  replies.push({start:0, end:60000, history:[{at:0, power:"online", load:20, battery:45}]});
+  await ui.plotSource.onchange();
+  assert.match(ui.plot.innerHTML, /45%/);
+  replies.push(config);
+  await ui.preferences.onclick();
+  ui.language.value = "de-DE";
+  await ui.prefsForm.onsubmit(submit);
+  const reads = app.reads.length;
+  await ui.home.onclick();
+  assert.equal(app.reads.length, reads);
+  assert.match(ui.plot.innerHTML, /45 %/);
+  app.advance(31000);
+  replies.push(new Error("NUT timed out"));
+  await ui.plotSource.onchange();
+  assert.match(ui.plot.innerHTML, /45 %/);
+  assert.equal(ui.plotStale.textContent, catalogs["de-DE"]["History refresh failed. Showing the last available readings."]);
 });
 
 test("overview caches remote history, marks partial outages and keeps the chart through failed refreshes", async () => {

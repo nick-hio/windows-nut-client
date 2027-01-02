@@ -588,7 +588,7 @@
         range.style.setProperty("--now", draft[role]);
         const component = [tr("Hue"), tr("Saturation"), tr("Lightness")][i];
         range.setAttribute("aria-label", labels[role] + " · " + component);
-        range.nextElementSibling.textContent = hsl[i] + (i ? "%" : "°");
+        range.nextElementSibling.textContent = i ? formatPercent(hsl[i]) : hsl[i] + "°";
       });
       q("#themeError").textContent = "";
       const { a, b, value, score, selected } = contrast(draft, role);

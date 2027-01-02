@@ -188,17 +188,15 @@ async function renderHistory(data) {
   // one-second samples, so avoid fetching and drawing it on each status poll.
   const device = devices.find(d => sourceName(d) === source);
   const matches = item => item?.source === source && item.range === minutes && item.session === session;
-  const layout = [$("plot").clientWidth, zone.value, localZone].join("|");
+  const layout = [$("plot").clientWidth, zone.value, localZone, locale].join("|");
   const cached = matches(plotPage) ? plotPage : undefined;
   const powerChanged = cached?.data?.state.power && cached.data.state.power !== device.state.power;
   if (powerChanged) {
     // Stop claiming an outage is active as soon as the live state changes.
     cached.data = { ...cached.data, state:{} };
-    setText("plotStale", tr("Updating history…"));
-    $("plotStale").hidden = false;
   }
-  if (cached?.data && (powerChanged || cached.layout !== layout)) {
-    drawHistory(cached.data);
+  if (cached && (powerChanged || cached.layout !== layout)) {
+    drawCachedHistory(cached);
     cached.layout = layout;
   }
   if (matches(plotRequest)) {
@@ -225,31 +223,40 @@ async function renderHistory(data) {
     if (!active()) return;
     const { state } = request;
     const snapshot = { history:response.history, start:response.start, generated_at_ms:response.end, state };
-    drawHistory(snapshot);
     // The archive writer can trail a power change. Retry on the next poll
     // once, then resume normal refreshes even if storage is still behind.
     const last = response.history.at(-1);
     const behind = state.sampled_at ? !last || last.at < Date.parse(state.sampled_at)
       : last?.power !== state.power; // Failed reads have no sample time.
     const retry = behind && cached?.data?.state.power !== state.power;
-    plotPage = { ...request, data:snapshot, layout, refreshAt:retry ? 0 : performance.now() + 30000 };
-    if (behind) setText("plotStale", state.sampled_at
-      ? tr("History is behind the latest UPS reading.") : tr("No current UPS reading."));
-    $("plotStale").hidden = !behind;
+    plotPage = { ...request, data:snapshot, behind, layout, refreshAt:retry ? 0 : performance.now() + 30000 };
+    drawCachedHistory(plotPage);
     $("allEvents").disabled = false;
   } catch {
     if (!active()) return;
-    plotPage = { ...request, ...cached, failed:true, refreshAt:performance.now() + 30000 };
-    if (cached?.data) {
-      setText("plotStale", tr("History refresh failed. Showing the last available readings."));
-      $("plotStale").hidden = false;
-      // A stale snapshot cannot confirm that an outage is still active.
-      plotPage.data = { ...cached.data, state:{} };
-      drawHistory(plotPage.data);
-    } else draw("plot", `<p class="empty">${tr("History unavailable")}</p>`);
+    // A stale snapshot cannot confirm that an outage is still active.
+    plotPage = { ...request, failed:true, layout, refreshAt:performance.now() + 30000 };
+    if (cached?.data) plotPage.data = { ...cached.data, state:{} };
+    drawCachedHistory(plotPage);
   } finally {
     if (plotRequest === request) plotRequest = undefined;
   }
+}
+
+// A change in language, time zone or width only invalidates the rendered chart.
+function drawCachedHistory({data, failed, behind}) {
+  if (!data) {
+    draw("plot", `<p class="empty">${tr("History unavailable")}</p>`);
+    return;
+  }
+  drawHistory(data);
+  let warning = "";
+  if (failed) warning = tr("History refresh failed. Showing the last available readings.");
+  else if (!data.state.power) warning = tr("Updating history…");
+  else if (behind) warning = data.state.sampled_at
+    ? tr("History is behind the latest UPS reading.") : tr("No current UPS reading.");
+  setText("plotStale", warning);
+  $("plotStale").hidden = !warning;
 }
 
 function drawHistory(data) {

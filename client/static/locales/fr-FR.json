@@ -106,7 +106,7 @@
   "Dashboard password": "Mot de passe du tableau de bord",
   "Set password": "Définir le mot de passe",
   "Power API": "API d’alimentation",
-  "Allow access to /api/power without signing in. When off, even authenticated reads return 404.": "Autoriser l’accès à /api/power sans connexion. Si cette option est désactivée, même les lectures authentifiées renvoient une erreur 404.",
+  "Allow access to /api/power without signing in. When off, even authenticated reads return 404.": "Autoriser l’accès à /api/power sans se connecter. Si cette option est désactivée, même les lectures authentifiées renvoient une erreur 404.",
   "Tray notifications": "Alertes dans la zone de notification",
   "Updates": "Mises à jour",
   "Recovery steps": "Étapes de récupération",
@@ -479,5 +479,8 @@
   "Hooks exceed the editor limit of 64 KiB": "Les hooks dépassent la limite de 64 Kio de l’éditeur",
   "Cannot use the hook code file. Check folder permissions and retry.": "Impossible d’utiliser le fichier du code d’accès aux hooks. Vérifiez les autorisations du dossier et réessayez.",
   "Hook code file is busy. Retry in a moment.": "Le fichier du code d’accès aux hooks est en cours d’utilisation. Réessayez dans un instant.",
-  "Re-enter the missing UPS password.": "Saisissez de nouveau le mot de passe manquant de l’onduleur."
+  "Re-enter the missing UPS password.": "Saisissez de nouveau le mot de passe manquant de l’onduleur.",
+  "NUT response expired": "La réponse de NUT a expiré",
+  "Missing or ambiguous UPS status": "État de l’onduleur absent ou ambigu",
+  "Countdown changed or no longer active": "Le compte à rebours a changé ou n’est plus actif"
 }

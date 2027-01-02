@@ -87,7 +87,7 @@
   "Next power events": "Eventos de alimentación siguientes",
   "Next": "Siguiente",
   "Readings": "Lecturas",
-  "Time": "Hora",
+  "Time": "Fecha y hora",
   "Power": "Alimentación",
   "Charge": "Batería",
   "Load": "Carga",
@@ -479,5 +479,8 @@
   "Hooks exceed the editor limit of 64 KiB": "Los hooks superan el límite de 64 KiB del editor",
   "Cannot use the hook code file. Check folder permissions and retry.": "No se puede usar el archivo del código de acceso a los hooks. Compruebe los permisos de la carpeta y vuelva a intentarlo.",
   "Hook code file is busy. Retry in a moment.": "El archivo del código de acceso a los hooks está en uso. Vuelva a intentarlo en unos instantes.",
-  "Re-enter the missing UPS password.": "Vuelva a introducir la contraseña que falta para el SAI."
+  "Re-enter the missing UPS password.": "Vuelva a introducir la contraseña que falta para el SAI.",
+  "NUT response expired": "La respuesta de NUT ha caducado",
+  "Missing or ambiguous UPS status": "Falta el estado del SAI o es ambiguo",
+  "Countdown changed or no longer active": "La cuenta atrás ha cambiado o ya no está activa"
 }

@@ -534,7 +534,7 @@ async function connect(previous) {
     }
     if ($("dashboard").hidden) return;
     if (restarted && !installing) {
-      setText("updateToast", tr("Monitor reconnected. Check the version in Preferences."));
+      updateToastLabel();
       $("updateToast").hidden = false;
     }
   } else if (probe || (previous && !$("logout").hidden)) {
@@ -789,6 +789,11 @@ $("autoUpdate").onchange = () => {
   $("schedule").hidden = !$("autoUpdate").checked;
   $("updateTime").required = $("autoUpdate").checked;
 };
+function updateToastLabel() {
+  setText("updateToast", installing
+    ? tr("Preparing update. WNC will reconnect after restart.")
+    : tr("Monitor reconnected. Check the version in Preferences."));
+}
 function showUpdates(info) {
   const preparing = !!(info.installing || info.restarting);
   if (installing !== preparing || (preparing && $("updateToast").hidden)) {
@@ -796,8 +801,8 @@ function showUpdates(info) {
     toast.hidden = true;
     void toast.offsetWidth; // Restart the dismiss animation after a reconnect notice.
     toast.hidden = !preparing;
-    if (preparing) setText("updateToast", tr("Preparing update. WNC will reconnect after restart."));
     installing = preparing;
+    if (preparing) updateToastLabel();
   }
   setText("version", tr("Version {{version}}", {version:info.current}));
   setText("monitorClock", info.time_zone || "");
@@ -1669,7 +1674,8 @@ async function save(kind, body = draft(kind), selection = kind === "connection" 
       loginMode(false);
       for (const option of localOptions) option.text = tr("Local ({{zone}})", {zone:localZone});
       for (const id of ["identity", "electrical", "deviceMetrics", "health", "devicePicker"]) $(id).replaceChildren();
-      variableRows = plotPage = undefined;
+      variableRows = undefined;
+      if (!$("updateToast").hidden) updateToastLabel();
     }
     zone.value = $("prefZone").value;
     zone.onchange();

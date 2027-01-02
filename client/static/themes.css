@@ -521,7 +521,7 @@ body:has(.themeUI dialog[open]) { overflow: hidden }
 
 /* Leave room for translated status and slider labels in the miniature dashboard. */
 .themeUI:not(:lang(en)) {
-  .theme-slide { grid-template-columns: 94px minmax(0,1fr) 38px }
+  .theme-slide { grid-template-columns: 94px minmax(0,1fr) 46px }
   .theme-rating { height: auto; min-height: 46px }
   .theme-note, .ov-nav span { white-space: normal }
   .ov-nav span, .ov-btn { height: auto; min-height: 30px }
