@@ -84,12 +84,14 @@ class ThemeTest(unittest.TestCase):
         field = page.locator("[data-hex]")
         field.fill("")
         field.press_sequentially("#12345")
+        self.assertEqual(page.locator("[data-hsl]:disabled").count(), 3)
         page.click('[data-role="load"]')
         self.assertEqual(field.input_value(), "#12345")
         self.assertEqual(page.get_attribute("[data-role][aria-pressed=true]", "data-role"), "accent")
         page.click("[data-save]")
         self.assertIsNone(page.evaluate("localStorage.getItem('wnc.themes')"))
         field.fill("abc")
+        self.assertEqual(page.locator("[data-hsl]:enabled").count(), 3)
         page.click('[data-role="load"]')
         page.click("[data-save]")
         self.assertEqual(page.evaluate("JSON.parse(localStorage['wnc.themes']).saved[0].accent"), "#aabbcc")
@@ -113,17 +115,42 @@ class ThemeTest(unittest.TestCase):
         self.assertEqual(preview, colors[0])
         self.assertGreater(len(set(colors)), 1)
 
-        def luminance(rgb):
+        for color in colors:
+            self.assert_readable(color, "rgb(128, 128, 128)")
+
+    def assert_readable(self, foreground, background):
+        def luminance(css):
             def linear(value):
                 c = value / 255
                 return c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4
 
+            rgb = map(int, re.findall(r"\d+", css))
             return sum(weight * linear(value) for weight, value in zip((.2126, .7152, .0722), rgb))
 
-        for color in colors:
-            rgb = map(int, re.findall(r"\d+", color))
-            dark, light = sorted([luminance(rgb), luminance([128] * 3)])
-            self.assertGreaterEqual((light + .05) / (dark + .05), 4.5)
+        dark, light = sorted([luminance(foreground), luminance(background)])
+        self.assertGreaterEqual((light + .05) / (dark + .05), 4.5, (foreground, background))
+
+    def test_background_contrast_and_event_colors(self):
+        page = self.page
+        self.new_theme()
+        page.click("[data-start]")
+        page.click('[data-source][title="Prism"]')
+        for role, color in (("bg", "#777777"), ("ink", "#000")):
+            page.click(f'[data-role="{role}"]')
+            page.fill("[data-hex]", color)
+        page.click("[data-save]")
+        page.click("#home")
+        pill = page.locator("#monitorList .monitorRole").first
+        self.assert_readable(*pill.evaluate("e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]"))
+        alert = page.locator("#overview .entry .square.alert").first
+        restored = page.locator("#overview .entry .square:not(.alert)").first
+        self.assertNotEqual(alert.evaluate("e => getComputedStyle(e).color"),
+                            restored.evaluate("e => getComputedStyle(e).color"))
+        page.click("#deviceNav")
+        page.click("#showConfig")
+        value = page.locator("#preview strong").first
+        self.assert_readable(*value.evaluate(
+            "e => [getComputedStyle(e).color, getComputedStyle(e.closest('pre')).backgroundColor]"))
 
     def test_preview_and_contrast_on_phone(self):
         page = self.page

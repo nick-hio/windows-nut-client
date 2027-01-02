@@ -167,6 +167,10 @@
       return text.every((value) => readable(value, bg)) ? bg : t.card;
     };
     const soft = tint(t.accent, 0.12, t.ink, t.accent, end);
+    const main = tint(t.bg, 0.52, t.ink);
+    const muted = adjust(mix(t.card, t.ink, 0.76), t.ink, (color) =>
+      [t.card, soft, t.bg, main].every((bg) => readable(color, bg)),
+    );
     const status = (light, dark) =>
       adjust(end === "#ffffff" ? dark : light, end, (color) => readable(color, t.card) && readable(color, soft));
     const success = status("#057c56", "#69e3b6");
@@ -177,8 +181,8 @@
       success,
       warn,
       danger,
-      main: tint(t.bg, 0.52, t.ink),
-      muted: adjust(mix(t.card, t.ink, 0.76), t.ink, (color) => readable(color, t.card) && readable(color, soft)),
+      main,
+      muted,
       warnbg: tint(warn, 0.12, warn),
       successbg: tint(success, 0.13, success),
     };
@@ -598,6 +602,7 @@
     input.oninput = () => {
       const v = cleanHex(input.value);
       input.setAttribute("aria-invalid", !v);
+      for (const range of ranges) range.disabled = !v;
       if (v) {
         draft[role] = v;
         hsl = toHsl(v);

@@ -22,12 +22,13 @@ body:is([data-palette="dark"],[data-palette="light"]) {
   :is(.runtime, .metric:nth-child(2) .key) svg { color: var(--line) }
   :is(.delay, .elapsed) svg { color: var(--load) }
   :is(.prefs .formrow .square, .mainRole, .overDays .on) { color: var(--accent); background: var(--soft) }
-  :is(.entry .square, .backupRole) { background: var(--successbg); color: var(--success) }
+  :is(.entry .square:not(.alert), .backupRole) { background: var(--successbg); color: var(--success) }
+  ::placeholder { color: var(--muted); opacity: 1 }
   .monitorRole { color: var(--muted); background: var(--bg) }
   :is(.code, th, select, textarea, dialog, .choiceMenu, .fields input:not(.switch), #devicePicker button[aria-pressed=true] .upsRole) {
     background-color: var(--card); border-color: var(--border);
   }
-  .code pre { color: var(--ink); background: var(--bg); border-color: var(--border) }
+  .code pre { color: var(--ink); background: var(--soft); border-color: var(--border) }
   .code pre strong { color: var(--success) }
   .code pre em { color: var(--muted) }
   :is(.event, .dry) { background: var(--warnbg); border-color: var(--warn) }
@@ -92,6 +93,7 @@ body[data-palette="dark"] {
 /* Sliders */
 .theme-slide { display: grid; grid-template-columns: 78px minmax(0,1fr) 42px; align-items: center; gap: 10px; min-height: 26px; font-size: 14.5px; font-weight: 570 }
 .theme-slide output { text-align: right; color: var(--muted) }
+.theme-slide input:disabled { opacity: .5; cursor: not-allowed }
 .themeUI .theme-slide input { appearance: none; width: 100%; height: 14px; margin: 0; padding: 0; border: 0; border-radius: 9px; background: var(--track); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--ink) 16%,transparent) }
 .themeUI .theme-slide input::-webkit-slider-thumb { appearance: none; width: 22px; height: 22px; border-radius: 50%; background: var(--now); border: 3px solid #fff; box-shadow: 0 0 0 1px #0a102466,0 2px 6px #0a10244d }
 .themeUI .theme-slide input::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--now); border: 3px solid #fff; box-shadow: 0 0 0 1px #0a102466,0 2px 6px #0a10244d }
