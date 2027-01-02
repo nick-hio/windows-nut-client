@@ -100,5 +100,9 @@ function monitorMessage(message) {
   if (invalid) return advice + tr("Invalid NUT host, port or UPS name for device {{device}}", {device:invalid[1]});
   const credentials = /^Enter a username and password for device (\d+)$/.exec(message);
   if (credentials) return advice + tr("Enter a username and password for device {{device}}", {device:credentials[1]});
+  const program = /^Hook (\d+) needs an absolute single-line program path and arguments without NUL characters$/.exec(message);
+  if (program) return advice + tr("Hook {{number}} needs an absolute single-line program path and arguments without NUL characters", {number:program[1]});
+  const delay = /^Hook (\d+) needs a delay of 0–3600 seconds, or 0 for before_shutdown$/.exec(message);
+  if (delay) return advice + tr("Hook {{number}} needs a delay of 0–3600 seconds, or 0 for before_shutdown", {number:delay[1]});
   return advice + (Object.hasOwn(catalogs[locale], message) ? catalogs[locale][message] : message);
 }

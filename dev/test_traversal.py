@@ -32,6 +32,18 @@ class TraversalTest(unittest.TestCase):
         choices = self.page.locator("#language option").evaluate_all("options => options.map(o => o.value).sort()")
         self.assertEqual(choices, self.page.evaluate("Object.keys(catalogs).sort()"))
 
+    def test_phone_navigation_fits_each_language(self):
+        page = self.page
+        page.set_viewport_size({"width": 320, "height": 900})
+        page.click("#preferences")
+        page.evaluate("document.fonts.ready")
+        for language in page.evaluate("Object.keys(catalogs)"):
+            if page.input_value("#language") != language:
+                page.select_option("#language", language)
+                page.click("#prefssave")
+            self.assertTrue(page.locator("aside nav, aside nav button").evaluate_all(
+                "items => items.every(item => item.scrollWidth <= item.clientWidth)"), language)
+
     def test_cached_history_follows_language_when_refresh_fails(self):
         page = self.page
         event_type = page.locator("#eventType")

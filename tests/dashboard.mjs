@@ -883,10 +883,14 @@ test("catalogs cover the dashboard and preserve interpolation variables", () => 
   }
   const translated = languages.filter(l => l !== "en-US");
   // A fixed server message must still match its Rust source exactly.
-  const server = ["main", "monitor", "secondary", "nut", "updates", "auth", "hooks", "config"]
+  const server = ["main", "monitor", "secondary", "nut", "updates", "auth", "hooks", "config", "diagnostics"]
     .map(name => readFileSync(new URL("../src/" + name + ".rs", import.meta.url), "utf8")).join("\n");
   for (const key of Object.keys(catalogs[translated[0]])) {
     if (!keys.has(key)) assert.ok(server.includes(key), "Stale monitor message: " + key);
+  }
+  for (const [, key] of read("i18n.js").matchAll(/\btr\("([^"]+\{\{\w+\}\}[^"]*)"/g)) {
+    const source = key.replace("{{version}}", "{version}").replace(/{{\w+}}/, "{}");
+    assert.ok(server.includes(source), "Stale monitor template: " + key);
   }
   const slots = text => (text.match(/{{\w+}}|--[a-z-]+/g) ?? []).sort();
   for (const language of translated) {
@@ -1993,6 +1997,42 @@ test("remote hook YAML keeps its revision and pending writes cannot be dismissed
   assert.equal(ui.hooks.open, false);
   assert.equal(ui.hookCode.value, "");
   assert.equal(ui.hookYaml.value, "");
+});
+
+test("translated hook errors retain the hook number and warn about uncertain saves", async () => {
+  const language = "es-ES", catalog = catalogs[language];
+  const app = dashboard(false, undefined, "localhost", new Map([["wnc.language",language]]));
+  const {ui, replies} = app;
+  await app.login();
+  replies.push(config, dry);
+  await ui.deviceNav.onclick();
+  ui.openHooks.onclick();
+  ui.hookCode.value = "local";
+  replies.push({revision:"r1", yaml:"[]", entries:[]});
+  await ui.hooksForm.onsubmit(submit);
+  for (const key of Object.keys(catalog).filter(key => key.startsWith("Hook {{number}}"))) {
+    replies.push(new Error(key.replace("{{number}}", "12")));
+    await ui.hooksForm.onsubmit(submit);
+    assert.equal(ui.hooksProblem.textContent, catalog[key].replace("{{number}}", "12"));
+  }
+  replies.push(Promise.reject(new DOMException("Timed out", "TimeoutError")));
+  await ui.hooksForm.onsubmit(submit);
+  assert.equal(ui.hooksProblem.textContent, catalog["Save timed out. Check hooks.yaml before retrying."]);
+});
+
+test("localized diagnostics distinguish connection changes, timeouts and network failures", async () => {
+  const app = dashboard(false, undefined, "localhost", new Map([["wnc.language","fr-FR"]]));
+  await app.login();
+  for (const [error, message] of [
+    [new Error("Connection changed. Refresh diagnostics."), "La connexion a changé. Actualisez le diagnostic."],
+    [new DOMException("Request expired", "TimeoutError"), "Délai de réponse de WNC dépassé"],
+    [new TypeError("Failed to fetch"), "WNC indisponible"],
+  ]) {
+    app.replies.push(error.name === "Error" ? error : Promise.reject(error));
+    await app.ui.openDiagnostics.onclick();
+    assert.equal(app.ui.diagnosticStatus.textContent, message);
+    app.ui.diagnosticClose.onclick();
+  }
 });
 
 test("an expired hook code prompts for a new one after translation", async () => {

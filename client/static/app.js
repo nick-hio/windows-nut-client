@@ -150,21 +150,27 @@ function statusLabels() {
 let labels = statusLabels();
 async function api(path, body) {
   if (!token && path !== "login") throw Error(tr("Sign in again."));
-  const response = await fetch("/api/" + path, {
-    redirect: "error",
-    signal: AbortSignal.timeout(8000),
-    method: body ? "PUT" : "GET",
-    headers: {
-      ...(token ? { Authorization: "Bearer " + token } : {}),
-      "Content-Type": "application/json",
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!response.ok) {
-    const detail = await response.text();
-    throw Error(monitorMessage(detail) || tr("Check your configuration."), {cause:detail});
+  try {
+    const response = await fetch("/api/" + path, {
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+      method: body ? "PUT" : "GET",
+      headers: {
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+        "Content-Type": "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!response.ok) {
+      const detail = await response.text();
+      throw Error(monitorMessage(detail) || tr("Check your configuration."), {cause:detail});
+    }
+    return await response.json();
+  } catch (error) {
+    if (error.name === "TimeoutError") throw Error(tr("Monitor request timed out"), {cause:error});
+    if (error.name === "TypeError") throw Error(tr("Monitor unavailable"), {cause:error});
+    throw error;
   }
-  return response.json();
 }
 function updateCountdown() {
   const seconds = Math.ceil((deadline - performance.now()) / 1000);
@@ -2154,7 +2160,7 @@ async function updateHooks(toggle) {
     }
   } catch (error) {
     if (current !== session) return;
-    problem.textContent = savingHooks && error.name === "TimeoutError"
+    problem.textContent = savingHooks && error.cause?.name === "TimeoutError"
       ? tr("Save timed out. Check hooks.yaml before retrying.") : error.message;
     if (typeof error.cause === "string" && error.cause.includes("--edit-hooks")) {
       $("unlockHooks").hidden = false;
