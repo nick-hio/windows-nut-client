@@ -94,6 +94,8 @@ fn dashboard_id() -> String {
         .chain_update(include_bytes!("../client/static/controls.js").as_slice())
         .chain_update(include_bytes!("../client/static/history.js").as_slice())
         .chain_update(include_bytes!("../client/static/traversal.js").as_slice())
+        .chain_update(include_bytes!("../client/static/themes.js").as_slice())
+        .chain_update(include_bytes!("../client/static/themes.css").as_slice())
         .chain_update(include_bytes!("../client/static/app.js").as_slice())
         .finalize();
     hash.iter().map(|b| format!("{b:02x}")).collect()

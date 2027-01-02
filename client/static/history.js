@@ -122,7 +122,10 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
       if (!path) return;
       if (!path.includes("L")) path += "l0.01,0";
       if (key === "battery") svg += `<path d="${path}V${bottom}H${first}Z" fill="url(#${fill})"/>`;
-      svg += `<path d="${path}" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" ${key === "load" ? 'stroke-dasharray="6 4"' : ""}/>`;
+      // Keep each trace against the card color even over shaded outages and battery fill.
+      const dash = key === "load" ? 'stroke-dasharray="6 4"' : "";
+      svg += `<path d="${path}" stroke="var(--card)" stroke-width="5" stroke-linecap="butt" stroke-linejoin="round" ${dash}/>
+        <path d="${path}" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" ${dash}/>`;
       path = "";
     }
     const series = chartPoints(points, key, x, right - left);
@@ -140,7 +143,7 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
     if (last && last === points.at(-1)) {
       const overlap = Math.abs(y(last.battery) - y(last.load)) < 16;
       const offset = overlap && key === "load" ? (last.load > last.battery ? -15 : 15) : 0;
-      svg += `<circle cx="${x(last.at)}" cy="${y(last[key])}" r="5" fill="${color}" stroke="white" stroke-width="2"/>
+      svg += `<circle cx="${x(last.at)}" cy="${y(last[key])}" r="5" fill="${color}" stroke="var(--card)" stroke-width="2"/>
         <text x="${right + 7}" y="${y(last[key]) + 4 + offset}" class="${key}">${Math.round(last[key])}%</text>`;
     }
   }

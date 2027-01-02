@@ -802,6 +802,8 @@ fn router(server: Shared, host: std::net::IpAddr) -> Router {
             get(async || Html(include_str!("../client/static/index.html"))),
         )
         .route("/style.css", asset!("style.css", "text/css"))
+        .route("/themes.js", asset!("themes.js", "text/javascript"))
+        .route("/themes.css", asset!("themes.css", "text/css"))
         .route("/app.js", asset!("app.js", "text/javascript"))
         .route("/controls.js", asset!("controls.js", "text/javascript"))
         .route("/history.js", asset!("history.js", "text/javascript"))

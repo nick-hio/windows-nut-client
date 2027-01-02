@@ -30,6 +30,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: node --check client/static/controls.js
+      - run: node --check client/static/themes.js
       - run: node --check client/static/app.js
       - run: node --check client/static/history.js
       - run: node --check client/static/traversal.js

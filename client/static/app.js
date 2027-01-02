@@ -561,7 +561,7 @@ function releaseSession() {
 async function reloadAfterUpdate(marker) {
   loginMarker = marker;
   // Preserve unsaved drafts on automatic installs until the user approves.
-  if ((dirty || saving || (modal && !$(modal + "save").disabled)) &&
+  if ((dirty || saving || $("themeEditor").returnValue === "paused" || (modal && !$(modal + "save").disabled)) &&
       !await confirmAction("The monitor is back. Reload the dashboard and discard unsaved changes?", "Reload")) {
     disconnectedVersion = undefined;
     if (!$("login").hidden) {
@@ -628,6 +628,7 @@ async function refresh() {
     $("updateToast").hidden = true;
     if (modal) $(modal).close();
     if ($("hooks").open) closeHooks();
+    if ($("themeEditor").open) $("themeEditor").close("paused");
     $("passwordDialog").close();
     $("warningDialog").close();
     for (const menu of document.querySelectorAll(".choiceMenu")) menu.hidePopover?.();
@@ -690,6 +691,7 @@ async function signIn(passwordless) {
     }
     timer = setTimeout(refresh, 3000);
     if (modal) $(modal).showModal();
+    if ($("themeEditor").returnValue === "paused") $("themeEditor").showModal();
   } catch (error) {
     if (current === session) {
       // Login may have succeeded before the first status request failed.
