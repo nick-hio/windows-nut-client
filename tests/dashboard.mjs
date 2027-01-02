@@ -110,6 +110,7 @@ function dashboard(passwordless = false, confirm, hostname = "localhost", local 
       else reads.push(path);
       const data = await replies.shift();
       if (!data) throw Error("Disconnected");
+      if (data instanceof Error) return {ok:false, text:() => data.message};
       return { ok: true, json: () => data };
     },
   });
@@ -870,6 +871,7 @@ test("history marks confirmed intervals without inferring restoration from gaps 
 test("catalogs cover the dashboard and preserve interpolation variables", () => {
   const keys = new Set();
   const html = read("index.html").split("<body>")[1]
+    .replace(/<p>([^<]+)<code>[^<]+<\/code>([^<]+)<\/p>/g, "<p>$1{{command}}$2</p>")
     .replace(/<option lang=.*?<\/option>|<code>.*?<\/code>/g, "<skip>");
   const fixed = new Set(["Windows NUT Client", "Windows", "i", "config.yaml", "hooks.yaml", "YAML", "C:\\Tools\\notify.exe"]);
   for (const [, attr, text] of html.matchAll(/(?:aria-label|title|placeholder)="([^"]+)"|>([^<]+)</g)) {
@@ -881,12 +883,12 @@ test("catalogs cover the dashboard and preserve interpolation variables", () => 
   }
   const translated = languages.filter(l => l !== "en-US");
   // A fixed server message must still match its Rust source exactly.
-  const server = ["main", "monitor", "secondary", "nut", "updates", "auth"]
+  const server = ["main", "monitor", "secondary", "nut", "updates", "auth", "hooks"]
     .map(name => readFileSync(new URL("../src/" + name + ".rs", import.meta.url), "utf8")).join("\n");
   for (const key of Object.keys(catalogs[translated[0]])) {
     if (!keys.has(key)) assert.ok(server.includes(key), "Stale monitor message: " + key);
   }
-  const slots = text => (text.match(/{{\w+}}/g) ?? []).sort();
+  const slots = text => (text.match(/{{\w+}}|--[a-z-]+/g) ?? []).sort();
   for (const language of translated) {
     const catalog = catalogs[language];
     for (const key of keys) assert.ok(catalog[key], language + ": " + key);
@@ -943,6 +945,12 @@ test("secondary registration states follow the dashboard language", async () => 
     await app.poll();
     assert.equal(secondary(), catalogs[language].Released);
   }
+});
+
+test("an interrupted update does not claim Windows restored a backup", async () => {
+  const app = dashboard();
+  await app.login({...dry, updates:{current:"0.2.3", rollback:"0.2.4", message:"Checking for updates…"}});
+  assert.equal(app.ui.updateMessage.textContent, "The update to version 0.2.4 did not complete. Checking for updates…");
 });
 
 test("localized recovery advice includes the translated version announcement", async () => {
@@ -1951,6 +1959,24 @@ test("remote hook YAML keeps its revision and pending writes cannot be dismissed
   assert.equal(ui.hooks.open, false);
   assert.equal(ui.hookCode.value, "");
   assert.equal(ui.hookYaml.value, "");
+});
+
+test("an expired hook code prompts for a new one after translation", async () => {
+  const app = dashboard(false, undefined, "localhost", new Map([["wnc.language","es-ES"]]));
+  const {ui, replies} = app;
+  await app.login();
+  replies.push(config, dry);
+  await ui.deviceNav.onclick();
+  ui.openHooks.onclick();
+  ui.hookCode.value = "old";
+  replies.push({revision:"r1", yaml:"[]", entries:[]});
+  await ui.hooksForm.onsubmit(submit);
+  assert.equal(ui.unlockHooks.hidden, true);
+  replies.push(new Error("Run wnc.exe --edit-hooks for a new code."));
+  await ui.hooksForm.onsubmit(submit);
+  assert.equal(ui.unlockHooks.hidden, false);
+  assert.equal(ui.hookCode.value, "");
+  assert.equal(ui.hooksProblem.textContent, "Ejecute wnc.exe --edit-hooks para obtener un código nuevo.");
 });
 
 test("reopening a dismissed hook editor always starts a new read", async () => {

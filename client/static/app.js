@@ -160,7 +160,8 @@ async function api(path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!response.ok) {
-    throw Error(monitorMessage(await response.text()) || tr("Check your configuration."));
+    const detail = await response.text();
+    throw Error(monitorMessage(detail) || tr("Check your configuration."), {cause:detail});
   }
   return response.json();
 }
@@ -803,7 +804,7 @@ function showUpdates(info) {
   const paused = info.install_paused;
   const message = monitorMessage(info.recovery_message ?? info.message);
   setText("updateMessage", info.rollback && info.rollback !== info.current
-    ? tr("Version {{version}} rolled back.", {version:info.rollback}) + " " + message : message);
+    ? tr("The update to version {{version}} did not complete.", {version:info.rollback}) + " " + message : message);
   $("checkUpdates").disabled = info.busy || !info.supported;
   $("recoveryGuide").hidden = !paused;
   $("keepVersion").hidden = !paused || !info.can_resume;
@@ -2142,13 +2143,13 @@ async function updateHooks(toggle) {
       const large = doc.entries?.reduce((count, hook) => count + hook.args.length, 0) > 512;
       showHooks(doc, !doc.entries || large || (toggle && $("hookYaml").hidden));
       if (large) problem.textContent = tr("Edit lists with more than 512 arguments in YAML.");
-      if (!doc.entries) problem.textContent = doc.problem || tr("Correct the invalid hooks.yaml before saving.");
+      if (!doc.entries) problem.textContent = monitorMessage(doc.problem) || tr("Correct the invalid hooks.yaml before saving.");
     }
   } catch (error) {
     if (current !== session) return;
     problem.textContent = savingHooks && error.name === "TimeoutError"
       ? tr("Save timed out. Check hooks.yaml before retrying.") : error.message;
-    if (error.message.includes("--edit-hooks")) {
+    if (typeof error.cause === "string" && error.cause.includes("--edit-hooks")) {
       $("unlockHooks").hidden = false;
       $("hookCode").value = "";
     }

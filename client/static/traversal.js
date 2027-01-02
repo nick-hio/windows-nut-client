@@ -889,7 +889,7 @@
     pane.setAttribute("aria-valuenow", start / MIN);
     pane.setAttribute(
       "aria-valuetext",
-      `${plain(start)}, ${zoned(start)} – ${zoned(end)}, ${duration(range)}`,
+      `${plain(start)}, ${tr("{{start}} to {{end}}", {start:zoned(start), end:zoned(end)})}, ${duration(range)}`,
     );
     drawOver();
   }

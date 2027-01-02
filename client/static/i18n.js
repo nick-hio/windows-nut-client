@@ -38,7 +38,16 @@ function collectText(root) {
         const key = node.getAttribute(attr);
         if (key) staticText.push(() => node.setAttribute(attr, tr(key)));
       }
-      if (node.getAttribute("translate") !== "no" && node.tagName !== "CODE") collectText(node.content ?? node);
+      if (node.getAttribute("translate") === "no" || node.tagName === "CODE") continue;
+      // Translate the whole instruction while keeping the literal command in its code element.
+      const command = node.firstElementChild;
+      if (node.tagName === "P" && node.childElementCount === 1 && command.tagName === "CODE") {
+        const key = node.textContent.replace(command.textContent, "{{command}}");
+        staticText.push(() => {
+          const [before, after] = tr(key).split("{{command}}");
+          node.replaceChildren(before, command, after);
+        });
+      } else collectText(node.content ?? node);
     }
   }
 }

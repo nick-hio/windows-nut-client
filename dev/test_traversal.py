@@ -38,8 +38,10 @@ class TraversalTest(unittest.TestCase):
         page.click("#prefssave")
         page.click("#deviceNav")
         self.assertEqual(meter.get_attribute("aria-label"), "Batterieladung")
+        self.assertEqual(page.locator("#codeRow code").text_content(), r".\wnc.exe --reset-password")
+        self.assertIn("für --config denselben Pfad", page.locator("#unlockHooks p:has(code)").text_content())
         page.click("#historyNav")
-        self.assertNotIn(" to ", page.locator("#ruler .frame").get_attribute("aria-valuetext"))
+        self.assertIn(" bis ", page.locator("#ruler .frame").get_attribute("aria-valuetext"))
         page.click("#dayOpen")
         self.assertEqual(page.locator(".calWeek span").all_text_contents(), ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"])
 

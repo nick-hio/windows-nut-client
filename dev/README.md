@@ -91,8 +91,8 @@ Capture opens the dashboard in a clean browser. In the default online state it a
 
 ## Translate the dashboard
 
-1. Copy a JSON file in `client/static/locales` and name it with the new locale tag. Keep the English keys and translate the values. Preserve each `{{placeholder}}`. Use plain text without HTML, ampersands or straight double quotes because charts and themes embed some labels in markup.
+1. Copy a JSON file in `client/static/locales` and name it with the new locale tag. Keep the English keys and translate the values. Preserve each `{{placeholder}}`, command and command-line option. The dashboard keeps inline commands in their original code elements. Use plain text without HTML, ampersands or straight double quotes because charts and themes embed some labels in markup.
 2. Include the file in `I18N` in `src/main.rs`. Add the language’s own name to the `language` select in `client/static/index.html`. Use the same tag for the catalog, `lang` and `value`.
-3. Run `node --test tests/dashboard.mjs`. Use the simulator to check Preferences, live updates, the calendar, narrow screens and shutdown warnings. Keep sleep, hibernation and shutdown distinct. Check date and number handling before adding a locale with a different calendar, digit system or text direction.
+3. Run `node --test tests/dashboard.mjs`. Use the simulator to check Preferences, live updates, the calendar, narrow screens and shutdown warnings. Keep sleep, hibernation and shutdown distinct. Check the status column with several UPS states at once. The calendar starts on Monday, the percent sign follows the number, and durations use min and h. Check these conventions and text direction before adding a locale.
 
 English UI text doubles as the fallback. The dashboard reads static labels from the initial HTML, including dialog templates. For generated text, call `tr("Updated {{time}}", {time})` with a literal English key. Keep raw values such as UPS names, YAML and protocol identifiers out of translation keys. Update all catalogs when a key changes.

@@ -2376,7 +2376,8 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 #timeline { --state-width: 108px; --state-column: max(var(--state-width), var(--state-min, 0px)) }
 #timeline:has(.forced_shutdown) { --state-width: 154px }
 #timeline:has(.lost,.low_battery):not(:has(.forced_shutdown)) { --state-width: 122px }
-#timeline:lang(de) { --state-min: 136px }
+#timeline:lang(de), #timeline:lang(es) { --state-min: 148px }
+#timeline:lang(fr) { --state-min: 128px }
 #timeline .timelineRow {grid-template-columns:128px minmax(0,1fr) var(--state-column);column-gap:24px}
 #timeline .timelineKey > span:last-child {text-align:center;justify-self:stretch}
 #timeline .timelineRow:not(.timelineKey) > span:last-child {
