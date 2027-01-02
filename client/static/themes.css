@@ -3,21 +3,15 @@
 body[data-palette="prism"] { --load: #a52f75 }
 body[data-palette="dark"] {
   color-scheme: dark;
-  --success: #69e3b6;
-  --warn: #ffcf88;
-  --danger: #ff95a9;
 }
 body:is([data-palette="dark"],[data-palette="light"]) {
   --btn: var(--card);
   --border: color-mix(in srgb, var(--ink) 16%, var(--card));
-  --soft: color-mix(in srgb, var(--accent) 12%, var(--card));
-  --muted: color-mix(in srgb, var(--ink) 76%, var(--card));
-  --warnbg: color-mix(in srgb, var(--warn) 12%, var(--card));
   background: radial-gradient(ellipse at 0 0, color-mix(in srgb, var(--line) 10%, transparent), transparent 60%),
     linear-gradient(155deg, var(--bg) 38%, color-mix(in srgb, var(--load) 9%, var(--bg)));
   background-attachment: fixed;
 
-  main { background: color-mix(in srgb, var(--card) 48%, var(--bg)); border-color: var(--border) }
+  main { background: var(--main); border-color: var(--border) }
   aside :is(nav button[aria-current], .local) { background: var(--card); border-color: var(--border) }
   aside .swirl:before {
     background: radial-gradient(ellipse at 33% 38%, transparent 31%, var(--line) 31.4%, var(--accent) 46%, var(--load) 56%, transparent 61.7%);
@@ -28,7 +22,7 @@ body:is([data-palette="dark"],[data-palette="light"]) {
   :is(.runtime, .metric:nth-child(2) .key) svg { color: var(--line) }
   :is(.delay, .elapsed) svg { color: var(--load) }
   :is(.prefs .formrow .square, .mainRole, .overDays .on) { color: var(--accent); background: var(--soft) }
-  :is(.entry .square, .backupRole) { background: color-mix(in srgb, var(--success) 13%, var(--card)); color: var(--success) }
+  :is(.entry .square, .backupRole) { background: var(--successbg); color: var(--success) }
   .monitorRole { color: var(--muted); background: var(--bg) }
   :is(.code, th, select, textarea, dialog, .choiceMenu, .fields input:not(.switch), #devicePicker button[aria-pressed=true] .upsRole) {
     background-color: var(--card); border-color: var(--border);
@@ -52,9 +46,13 @@ body:is([data-palette="dark"],[data-palette="light"]) {
   #beamFill stop { stop-color: var(--accent) }
   .grip:is(:hover,.held) { --ink: var(--accent) }
   .grip b { color: var(--na) }
+  &.lowContrast nav { border-radius: 12px }
   &.lowContrast :is(#themePicker, .theme-trigger, #themeEditor, #login, #reconnect, nav) { background: #fff; --bg: #f5f7fc; --ink: #152239; --muted: #536176; --accent: #4b47c4; --soft: #efefff; --card: #fff; --btn: #fff; --na: #fff; --border: #dce2ef; --warn: #834609; --success: #057c56; color: var(--ink); color-scheme: light }
 }
 body[data-palette="dark"] {
+  .timelineBar g { fill: #533c24; color: #ffcf88 }
+  .timelineBar .band-online { fill: #20483e; color: #69e3b6 }
+  .timelineBar :is(.band-unknown, .band-low_battery, .band-forced_shutdown) { fill: #522d3b; color: #ff95a9 }
   #traversal .future { fill: var(--bg) }
   #traversal .lane { fill: #27514f }
   #traversal .lane.mine { fill: #28775f }
@@ -64,18 +62,18 @@ body[data-palette="dark"] {
 }
 /* Keep all four destinations visible above the picker on phones. */
 @media (max-width: 930px) {
-  #dashboard:has(#prefs:not([hidden])) {
+  #dashboard {
     aside nav { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) minmax(max-content,1fr); gap: 3px }
     aside nav button { font-size: 13px }
-    .heading { min-height: 34px; margin-bottom: 10px }
+    #prefs .heading { min-height: 34px; margin-bottom: 10px }
   }
 }
 @media (max-width: 650px) {
-  #dashboard:has(#prefs:not([hidden])) {
+  #dashboard {
     aside { gap: 6px; padding: 8px 12px 10px }
     aside nav button { flex-direction: column; height: 48px; padding: 5px 0; gap: 3px }
     aside nav button svg { width: 17px; height: 17px }
-    main { margin-inline: 7px; border-radius: 20px; padding-top: 12px }
+    &:has(#prefs:not([hidden])) main { margin-inline: 7px; border-radius: 20px; padding-top: 12px }
   }
 }
 
@@ -124,13 +122,13 @@ body[data-palette="dark"] {
 .ov-rules p em { white-space: nowrap; margin-left: auto; font-weight: 660; color: var(--t-ink) }
 .ov-btn { display: flex; align-items: center; justify-content: center; gap: 7px; height: 30px; margin-top: 9px; border-radius: 8px; background: var(--t-accent); color: var(--t-na); font-weight: 620 }
 .themeUI .ov-btn svg { width: 14px; height: 14px }
-.ov-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin: 9px 9px 9px 0; padding: 13px 14px 14px; border-radius: 14px; background: color-mix(in srgb,var(--t-card) 48%,var(--t-bg)) }
+.ov-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin: 9px 9px 9px 0; padding: 13px 14px 14px; border-radius: 14px; background: var(--t-main) }
 .ov-title { font-size: 20px; font-weight: 680; letter-spacing: -.5px; line-height: 24px }
 .ov-card { min-width: 0; padding: 12px 14px; border-radius: 13px; background: var(--t-card); border: 1px solid var(--edge) }
 .ov-id { display: flex; align-items: center; gap: 8px; font-size: 16px; letter-spacing: -.2px; min-height: 22px }
 .ov-id b { font-weight: 660 }
-.ov-id em { padding: 2px 8px; border-radius: 20px; font-size: 12px; font-weight: 600; letter-spacing: 0; background: color-mix(in srgb,var(--t-accent) 15%,var(--t-card)); color: color-mix(in srgb,var(--t-accent) 72%,var(--t-ink)) }
-.ov-tab { margin-left: auto; padding: 3px 9px; border-radius: 7px; font-size: 12.5px; font-weight: 640; letter-spacing: 0; color: var(--t-accent); background: color-mix(in srgb,var(--t-accent) 12%,var(--t-card)) }
+.ov-id em { padding: 2px 8px; border-radius: 20px; font-size: 12px; font-weight: 600; letter-spacing: 0; background: var(--t-soft); color: var(--t-accent) }
+.ov-tab { margin-left: auto; padding: 3px 9px; border-radius: 7px; font-size: 12.5px; font-weight: 640; letter-spacing: 0; color: var(--t-accent); background: var(--t-soft) }
 .ov-nums { display: grid; grid-template-columns: 1.1fr 1.3fr 1fr .8fr; margin-top: 9px }
 .ov-nums>div { min-width: 0; padding-left: 13px; border-left: 1px solid var(--edge) }
 .ov-nums>div:first-child { padding: 0; border: 0 }

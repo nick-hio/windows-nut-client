@@ -123,6 +123,7 @@
     ["line", "card", 3],
     ["load", "card", 3],
   ];
+  const lowTextContrast = (theme) => pairs.slice(0, 3).some(([a, b, min]) => ratio(theme[a], theme[b]) < min);
   function contrast(theme, role) {
     const checks = pairs
       .map(([a, b, min]) => {
@@ -136,19 +137,51 @@
     );
   }
 
-  // Adjust only failing pairs. If text can't work on both surfaces, move the card too.
+  // Preserve the hue as far as possible while meeting the contrast target.
+  function adjust(color, target, ok) {
+    if (ok(color)) return color;
+    for (let i = 1; i < 100; i++) {
+      const candidate = mix(color, target, i / 100);
+      if (ok(candidate)) return candidate;
+    }
+    return target;
+  }
+  const textEnd = (background) => (lum(background) < 0.179 ? "#ffffff" : "#000000");
   function repair(t) {
-    const dark = lum(t.bg) < 0.179;
-    const end = dark ? "#ffffff" : "#000000";
-    function move(key, target, ok) {
-      const from = t[key];
-      for (let i = 1; i <= 100 && !ok(); i++) t[key] = mix(from, target, i / 100);
-    }
-    move("ink", end, () => ratio(t.ink, t.bg) >= 4.5 && ratio(t.ink, t.card) >= 4.5);
-    move("card", dark ? "#000000" : "#ffffff", () => ratio(t.ink, t.card) >= 4.5);
+    const end = textEnd(t.bg);
+    t.ink = adjust(t.ink, end, (color) => ratio(color, t.bg) >= 4.5 && ratio(color, t.card) >= 4.5);
+    // If text can't work on both surfaces, move the card too.
+    t.card = adjust(t.card, end === "#ffffff" ? "#000000" : "#ffffff", (color) => ratio(t.ink, color) >= 4.5);
     for (const [key, on, min] of pairs.slice(2)) {
-      move(key, lum(t[on]) < 0.179 ? "#ffffff" : "#000000", () => ratio(t[key], t[on]) >= min);
+      t[key] = adjust(t[key], textEnd(t[on]), (color) => ratio(color, t[on]) >= min);
     }
+  }
+
+  // Status labels also appear on the selected device's tinted row. On mid-tone
+  // cards even black or white can fail against that tint, so reduce it first.
+  function surfaces(t) {
+    const end = textEnd(t.card);
+    const readable = (color, bg) => ratio(color, bg) >= 4.5;
+    const tint = (color, amount, ...text) => {
+      const bg = mix(t.card, color, amount);
+      return text.every((value) => readable(value, bg)) ? bg : t.card;
+    };
+    const soft = tint(t.accent, 0.12, t.ink, t.accent, end);
+    const status = (light, dark) =>
+      adjust(end === "#ffffff" ? dark : light, end, (color) => readable(color, t.card) && readable(color, soft));
+    const success = status("#057c56", "#69e3b6");
+    const warn = status("#834609", "#ffcf88");
+    const danger = status("#ad3448", "#ff95a9");
+    return {
+      soft,
+      success,
+      warn,
+      danger,
+      main: tint(t.bg, 0.52, t.ink),
+      muted: adjust(mix(t.card, t.ink, 0.76), t.ink, (color) => readable(color, t.card) && readable(color, soft)),
+      warnbg: tint(warn, 0.12, warn),
+      successbg: tint(success, 0.13, success),
+    };
   }
 
   const storageKey = "wnc.themes";
@@ -193,14 +226,14 @@
     const body = document.body;
     const prism = active.id === "prism";
     body.dataset.palette = prism ? "prism" : lum(active.card) < 0.179 ? "dark" : "light";
-    for (const key of keys) {
+    const colors = { ...active, ...surfaces(active) };
+    for (const key of [...keys, "main", "soft", "muted", "success", "successbg", "warn", "warnbg", "danger"]) {
       if (prism) body.style.removeProperty("--" + key);
-      else body.style.setProperty("--" + key, active[key]);
+      else body.style.setProperty("--" + key, colors[key]);
     }
     body.style.setProperty("--na", foreground(active.accent));
-    // Leave a way back to the presets even if the user saves an unreadable palette.
-    const unreadable = pairs.slice(0, 3).some(([a, b, min]) => ratio(active[a], active[b]) < min);
-    body.classList.toggle("lowContrast", unreadable);
+    // Keep recovery controls readable if an older saved palette has poor contrast.
+    body.classList.toggle("lowContrast", lowTextContrast(active));
     trigger.innerHTML = `<span class="theme-current">${palette(active)}${down}</span><span class="theme-dismiss">${icon("x")}</span>`;
     trigger.setAttribute("aria-label", "Theme, " + active.name);
   }
@@ -215,7 +248,7 @@
           other.id === original.id && other.name === original.name && keys.every((k) => other[k] === original[k]),
       )
     )
-      return "This theme changed in another tab. Reopen the editor.";
+      return "This theme changed in another tab. Reopen the theme picker.";
     if (!t.id) {
       let n = 1;
       while (list.some((other) => other.id === "custom-" + n)) n++;
@@ -461,7 +494,7 @@
 
     list.onclick = (e) => {
       const choice = e.target.closest("button");
-      if (!choice) return;
+      if (!choice || !input.reportValidity()) return;
       const source = sources[choice.dataset.source];
       for (const key of keys) draft[key] = source[key];
       for (const item of items) item.setAttribute("aria-pressed", item === choice);
@@ -507,7 +540,11 @@
     function show(typing = false) {
       for (const k of keys) preview.style.setProperty("--t-" + k, draft[k]);
       preview.style.setProperty("--t-na", foreground(draft.accent));
-      preview.style.setProperty("--t-ok", lum(draft.card) < 0.179 ? "#69e3b6" : "#057c56");
+      const colors = surfaces(draft);
+      preview.style.setProperty("--t-ok", colors.success);
+      preview.style.setProperty("--t-main", colors.main);
+      preview.style.setProperty("--dim", colors.muted);
+      preview.style.setProperty("--t-soft", colors.soft);
       for (const b of buttons) {
         const k = b.dataset.role,
           color = draft[k];
@@ -536,6 +573,7 @@
         range.setAttribute("aria-label", labels[role] + " " + ["hue", "saturation", "lightness"][i]);
         range.nextElementSibling.textContent = hsl[i] + (i ? "%" : "°");
       });
+      q("#themeError").textContent = "";
       const { a, b, value, score, selected } = contrast(draft, role);
       q(".theme-rating", panel).title = labels[a] + " on " + labels[b].toLowerCase();
       q(".theme-ratio", panel).textContent = (Math.floor(value * 10) / 10).toFixed(1) + ":1";
@@ -551,9 +589,11 @@
       }
     }
     function pick(key) {
+      if (role && !input.reportValidity()) return false;
       role = key;
       hsl = toHsl(draft[role]);
       show();
+      return true;
     }
     input.oninput = () => {
       const v = cleanHex(input.value);
@@ -577,7 +617,7 @@
     );
     verdict.tabIndex = -1;
     verdict.onclick = (e) => {
-      if (!e.target.closest(".theme-fix")) return;
+      if (!e.target.closest(".theme-fix") || !input.reportValidity()) return;
       repair(draft);
       pick(role);
       verdict.focus();
@@ -617,13 +657,18 @@
       if (!step) return;
       e.preventDefault();
       const i = (keys.indexOf(onPreview ? role : e.target.dataset.role) + step + keys.length) % keys.length;
-      pick(keys[i]);
+      if (!pick(keys[i])) return;
       if (onPreview) highlight(role);
       else buttons[i].focus();
     };
 
     form.onsubmit = (e) => {
       e.preventDefault();
+      if (lowTextContrast(draft)) {
+        q("#themeError").textContent = "Improve text contrast or select Fix before applying this theme.";
+        q(".theme-fix", panel).focus();
+        return;
+      }
       draft.name = name.value.trim();
       const error = !draft.name ? "Enter a name." : storeTheme(draft, original);
       if (error) {

@@ -1,6 +1,7 @@
 """Exercise theme editing against the real dashboard and its content security policy."""
 
 from contextlib import ExitStack
+import re
 import unittest
 
 from playwright.sync_api import sync_playwright
@@ -76,6 +77,53 @@ class ThemeTest(unittest.TestCase):
         page.get_by_role("button", name="Apply Work").click()
         self.assertEqual(page.evaluate("getComputedStyle(document.body).getPropertyValue('--accent')"), "#abcdff")
         self.assertEqual(page.evaluate("JSON.parse(localStorage['wnc.themes']).saved.length"), 1)
+
+    def test_partial_hex_cannot_commit_the_three_digit_prefix(self):
+        page = self.page
+        self.new_theme()
+        field = page.locator("[data-hex]")
+        field.fill("")
+        field.press_sequentially("#12345")
+        page.click('[data-role="load"]')
+        self.assertEqual(field.input_value(), "#12345")
+        self.assertEqual(page.get_attribute("[data-role][aria-pressed=true]", "data-role"), "accent")
+        page.click("[data-save]")
+        self.assertIsNone(page.evaluate("localStorage.getItem('wnc.themes')"))
+        field.fill("abc")
+        page.click('[data-role="load"]')
+        page.click("[data-save]")
+        self.assertEqual(page.evaluate("JSON.parse(localStorage['wnc.themes']).saved[0].accent"), "#aabbcc")
+
+    def test_status_contrast_on_gray_cards(self):
+        page = self.page
+        self.new_theme()
+        page.click("[data-start]")
+        page.click('[data-source][title="Prism"]')
+        page.click('[data-role="card"]')
+        page.fill("[data-hex]", "#808080")
+        page.click("[data-save]")
+        self.assertTrue(page.is_visible("#themeError"))
+        page.click(".theme-fix")
+        preview = page.locator(".ov-state").evaluate("e => getComputedStyle(e).color")
+        page.click("[data-save]")
+        page.click("#home")
+        page.wait_for_selector("#monitorList .powerState")
+        colors = page.locator("#indicator, #monitorList .powerState").evaluate_all(
+            "nodes => nodes.map(e => getComputedStyle(e).color)")
+        self.assertEqual(preview, colors[0])
+        self.assertGreater(len(set(colors)), 1)
+
+        def luminance(rgb):
+            def linear(value):
+                c = value / 255
+                return c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4
+
+            return sum(weight * linear(value) for weight, value in zip((.2126, .7152, .0722), rgb))
+
+        for color in colors:
+            rgb = map(int, re.findall(r"\d+", color))
+            dark, light = sorted([luminance(rgb), luminance([128] * 3)])
+            self.assertGreaterEqual((light + .05) / (dark + .05), 4.5)
 
     def test_preview_and_contrast_on_phone(self):
         page = self.page
