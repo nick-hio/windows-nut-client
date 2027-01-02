@@ -123,7 +123,7 @@
     ["line", "card", 3],
     ["load", "card", 3],
   ];
-  const lowTextContrast = (theme) => pairs.slice(0, 3).some(([a, b, min]) => ratio(theme[a], theme[b]) < min);
+  const lowContrast = (theme) => pairs.some(([a, b, min]) => ratio(theme[a], theme[b]) < min);
   function contrast(theme, role) {
     const checks = pairs
       .map(([a, b, min]) => {
@@ -176,7 +176,13 @@
     const success = status("#057c56", "#69e3b6");
     const warn = status("#834609", "#ffcf88");
     const danger = status("#ad3448", "#ff95a9");
+    // The two background gradients can tint a pixel by up to 10% and 9%.
+    // Skip decorations if even this much black or white could obscure the navigation.
+    const plain = !readable(t.ink, mix(t.bg, lum(t.ink) > lum(t.bg) ? "#ffffff" : "#000000", 0.2));
     return {
+      plain,
+      lineLabel: adjust(t.line, end, (color) => readable(color, t.card)),
+      loadLabel: adjust(t.load, end, (color) => readable(color, t.card)),
       soft,
       success,
       warn,
@@ -230,14 +236,15 @@
     const body = document.body;
     const prism = active.id === "prism";
     body.dataset.palette = prism ? "prism" : lum(active.card) < 0.179 ? "dark" : "light";
-    const colors = { ...active, ...surfaces(active) };
-    for (const key of [...keys, "main", "soft", "muted", "success", "successbg", "warn", "warnbg", "danger"]) {
+    const { plain, ...derived } = surfaces(active);
+    body.classList.toggle("plainBackground", !prism && plain);
+    for (const key of [...keys, ...Object.keys(derived)]) {
       if (prism) body.style.removeProperty("--" + key);
-      else body.style.setProperty("--" + key, colors[key]);
+      else body.style.setProperty("--" + key, derived[key] ?? active[key]);
     }
     body.style.setProperty("--na", foreground(active.accent));
     // Keep recovery controls readable if an older saved palette has poor contrast.
-    body.classList.toggle("lowContrast", lowTextContrast(active));
+    body.classList.toggle("lowContrast", lowContrast(active));
     trigger.innerHTML = `<span class="theme-current">${palette(active)}${down}</span><span class="theme-dismiss">${icon("x")}</span>`;
     trigger.setAttribute("aria-label", "Theme, " + active.name);
   }
@@ -545,6 +552,7 @@
       for (const k of keys) preview.style.setProperty("--t-" + k, draft[k]);
       preview.style.setProperty("--t-na", foreground(draft.accent));
       const colors = surfaces(draft);
+      preview.classList.toggle("plainBackground", colors.plain);
       preview.style.setProperty("--t-ok", colors.success);
       preview.style.setProperty("--t-main", colors.main);
       preview.style.setProperty("--dim", colors.muted);
@@ -669,8 +677,8 @@
 
     form.onsubmit = (e) => {
       e.preventDefault();
-      if (lowTextContrast(draft)) {
-        q("#themeError").textContent = "Improve text contrast or select Fix before applying this theme.";
+      if (lowContrast(draft)) {
+        q("#themeError").textContent = "Improve contrast or select Fix before applying this theme.";
         q(".theme-fix", panel).focus();
         return;
       }

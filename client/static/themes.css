@@ -1,6 +1,6 @@
 /* Prism keeps the original dashboard surfaces. Other palettes derive the
    secondary surfaces and controls from the six editable colors. */
-body[data-palette="prism"] { --load: #a52f75 }
+body[data-palette="prism"] { --load: #a52f75; --tune: #f8f8f9 }
 body[data-palette="dark"] {
   color-scheme: dark;
 }
@@ -10,6 +10,8 @@ body:is([data-palette="dark"],[data-palette="light"]) {
   background: radial-gradient(ellipse at 0 0, color-mix(in srgb, var(--line) 10%, transparent), transparent 60%),
     linear-gradient(155deg, var(--bg) 38%, color-mix(in srgb, var(--load) 9%, var(--bg)));
   background-attachment: fixed;
+  &.plainBackground { background: var(--bg) }
+  &.plainBackground .swirl { display: none }
 
   main { background: var(--main); border-color: var(--border) }
   aside :is(nav button[aria-current], .local) { background: var(--card); border-color: var(--border) }
@@ -20,7 +22,13 @@ body:is([data-palette="dark"],[data-palette="light"]) {
   :is(.source, .key, .rule span, .hint, .numfield span, .numfield select) { color: var(--muted) }
   :is(.charge svg, #devicePicker .powerState.online) { color: var(--success) }
   :is(.runtime, .metric:nth-child(2) .key) svg { color: var(--line) }
-  :is(.delay, .elapsed) svg { color: var(--load) }
+  :is(.delay, .elapsed, .loss) svg { color: var(--load) }
+  .safety .formrow .square { color: var(--warn) }
+  .chart .battery { fill: var(--lineLabel) }
+  .chart .load { fill: var(--loadLabel) }
+  #devicePicker button[aria-pressed=true] { border-color: var(--accent) }
+  #devicePicker button[aria-pressed=true] .upsRole { box-shadow: inset 0 0 0 1px var(--border) }
+  #devicePicker meter::-webkit-meter-bar { background: var(--border) }
   :is(.prefs .formrow .square, .mainRole, .overDays .on) { color: var(--accent); background: var(--soft) }
   :is(.entry .square:not(.alert), .backupRole) { background: var(--successbg); color: var(--success) }
   ::placeholder { color: var(--muted); opacity: 1 }
@@ -103,6 +111,8 @@ body[data-palette="dark"] {
 /* Mini Overview. All colors come from --t-*. */
 .ov{--edge:color-mix(in srgb,var(--t-ink) 15%,var(--t-card));--dim:color-mix(in srgb,var(--t-ink) 74%,var(--t-card));position:relative;display:grid;grid-template-columns:168px minmax(0,1fr);overflow:hidden;border-radius:16px;color:var(--t-ink);font-size:13.5px;line-height:1.25;cursor:pointer;
  background:linear-gradient(155deg,color-mix(in srgb,var(--t-line) 9%,var(--t-bg)),var(--t-bg) 42%,color-mix(in srgb,var(--t-load) 10%,var(--t-bg)))}
+.ov.plainBackground { background: var(--t-bg) }
+.ov.plainBackground .ov-side:before { display: none }
 .ov:after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--t-ink) 16%,transparent); pointer-events: none }
 .themeUI .ov svg { width: 16px; height: 16px }
 .ov-side { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 14px 10px 12px 12px; overflow: hidden }
@@ -114,9 +124,9 @@ body[data-palette="dark"] {
 .ov-nav { display: grid; gap: 2px }
 .ov-nav span { display: flex; align-items: center; gap: 10px; height: 29px; padding: 0 9px; border-radius: 9px; white-space: nowrap }
 .ov-nav b { font-weight: 540 }
-.ov-nav .on { background: color-mix(in srgb,var(--t-card) 92%,transparent); color: var(--t-accent) }
+.ov-nav .on { background: var(--t-card); color: var(--t-accent) }
 .ov-nav .on b { font-weight: 680 }
-.ov-rules { margin-top: auto; padding: 11px; border-radius: 13px; background: color-mix(in srgb,var(--t-card) 94%,transparent) }
+.ov-rules { margin-top: auto; padding: 11px; border-radius: 13px; background: var(--t-card) }
 .ov-rules>b { display: block; margin-bottom: 7px; font-size: 13.5px; font-weight: 650 }
 .ov-rules p { display: flex; align-items: center; gap: 7px; margin: 5px 0; font-size: 13px; color: var(--dim) }
 .ov-rules p:nth-of-type(1) svg { color: var(--t-ok) }
@@ -225,7 +235,7 @@ body:has(.themeUI dialog[open]) { overflow: hidden }
 .themeUI .theme-trigger svg { color: var(--muted) }
 .themeUI .theme-fan { display: flex; align-items: center; isolation: isolate; flex: none }
 .themeUI .theme-fan i { position: relative; width: 32px; height: 32px; border-radius: 50%; box-shadow: 0 0 0 2px var(--fan-outline,var(--card)) }
-.themeUI .theme-fan i svg { width: 100%; height: 100%; stroke: none; display: block; border-radius: 50%; border: 1px solid #48628a2b }
+.themeUI .theme-fan i svg { width: 100%; height: 100%; stroke: none; display: block; border-radius: 50%; border: 1px solid color-mix(in srgb,var(--ink) 25%,transparent) }
 .themeUI .theme-trigger .theme-fan i { height: 20px; width: 20px }
 .themeUI .theme-trigger .theme-fan i+i { margin-left: -6px }
 .themeUI .theme-pop { position: absolute; z-index: 3; top: calc(100% - 3px); right: 0; width: min(350px,100%); background: var(--card); border: 1px solid var(--border); padding: 13px 12px 12px; box-shadow: 0 18px 56px #17265024,0 3px 10px #17265010; border-radius: 16px }
@@ -355,7 +365,7 @@ body:has(.themeUI dialog[open]) { overflow: hidden }
 .themeUI [data-role]:focus-visible .swatch-focus { stroke: var(--sw-on); stroke-width: 2 }
 
 /* Hex, contrast and sliders share one panel */
-.themeUI .theme-tune { display: grid; gap: 13px; padding: 14px; border: 1px solid var(--border); border-radius: 15px; background: color-mix(in srgb,var(--ink) 3%,var(--card)) }
+.themeUI .theme-tune { display: grid; gap: 13px; padding: 14px; border: 1px solid var(--border); border-radius: 15px; background: var(--tune,var(--soft)) }
 .themeUI .theme-read { display: flex; align-items: center; gap: 14px; min-width: 0 }
 .themeUI .theme-hex { position: relative; flex: none; display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600 }
 .themeUI .theme-dot { position: absolute; right: 88px; width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px #61729166; pointer-events: none }

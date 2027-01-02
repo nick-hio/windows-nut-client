@@ -140,6 +140,7 @@ class ThemeTest(unittest.TestCase):
             page.fill("[data-hex]", color)
         page.click("[data-save]")
         page.click("#home")
+        self.assertEqual(page.evaluate("getComputedStyle(document.body).backgroundImage"), "none")
         pill = page.locator("#monitorList .monitorRole").first
         self.assert_readable(*pill.evaluate("e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]"))
         alert = page.locator("#overview .entry .square.alert").first
@@ -151,6 +152,23 @@ class ThemeTest(unittest.TestCase):
         value = page.locator("#preview strong").first
         self.assert_readable(*value.evaluate(
             "e => [getComputedStyle(e).color, getComputedStyle(e.closest('pre')).backgroundColor]"))
+
+    def test_chart_lines_and_labels(self):
+        page = self.page
+        self.new_theme()
+        page.click("[data-start]")
+        page.click('[data-source][title="Prism"]')
+        page.click('[data-role="line"]')
+        page.fill("[data-hex]", "#ffffff")
+        page.click("[data-save]")
+        self.assertTrue(page.is_visible("#themeError"))
+        # The line can use 3:1, but the small percentage beside it needs 4.5:1.
+        page.fill("[data-hex]", "#949494")
+        page.click("[data-save]")
+        page.click("#home")
+        label = page.locator("#plot text.battery")
+        self.assert_readable(label.evaluate("e => getComputedStyle(e).fill"), "rgb(255, 255, 255)")
+        self.assertEqual(page.evaluate("document.body.style.getPropertyValue('--line')"), "#949494")
 
     def test_preview_and_contrast_on_phone(self):
         page = self.page
