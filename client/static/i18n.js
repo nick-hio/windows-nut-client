@@ -66,12 +66,18 @@ function formatPercent(value) {
   return value == null ? "—" : measurementNumber.format(value) + percentUnit;
 }
 
+function formatDuration(seconds) {
+  if (seconds == null) return "—";
+  if (seconds < 60) return measurementNumber.format(seconds) + " " + tr("sec");
+  return measurementNumber.format(Math.floor(seconds / 60)) + " min";
+}
+
 // Only translate recognized monitor messages. Pass arbitrary diagnostic text
 // through verbatim, without treating it as an interpolation template.
 function monitorMessage(message) {
   if (!message || locale === "en-US") return message;
   let advice = "";
-  for (const prefix of ["Installs and history cleanup paused.", "Manual recovery required."]) {
+  for (const prefix of ["Installs and history cleanup paused.", "Manual recovery required.", "Update incomplete ·"]) {
     if (message.startsWith(prefix + " ")) {
       advice += tr(prefix) + " ";
       message = message.slice(prefix.length + 1);

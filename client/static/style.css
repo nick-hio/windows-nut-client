@@ -2373,11 +2373,11 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 #dayPop .popFoot #show{flex:none}
 
 /* Keep the words centered under Current status, independently of the indicator. */
-#timeline { --state-width: 108px }
+#timeline { --state-width: 108px; --state-column: max(var(--state-width), var(--state-min, 0px)) }
 #timeline:has(.forced_shutdown) { --state-width: 154px }
 #timeline:has(.lost,.low_battery):not(:has(.forced_shutdown)) { --state-width: 122px }
-#timeline:lang(de) { --state-width: 136px }
-#timeline .timelineRow {grid-template-columns:128px minmax(0,1fr) var(--state-width);column-gap:24px}
+#timeline:lang(de) { --state-min: 136px }
+#timeline .timelineRow {grid-template-columns:128px minmax(0,1fr) var(--state-column);column-gap:24px}
 #timeline .timelineKey > span:last-child {text-align:center;justify-self:stretch}
 #timeline .timelineRow:not(.timelineKey) > span:last-child {
   padding:0; margin:0; justify-self:stretch; justify-content:center; align-items:center;
@@ -2389,7 +2389,7 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
  #timeline {--state-width:99px}
  #timeline:has(.forced_shutdown) {--state-width:min(144px,43%)}
  #timeline:has(.lost,.low_battery):not(:has(.forced_shutdown)){--state-width:111px}
- #timeline .timelineRow:not(.timelineKey){ grid-template-columns:minmax(0,1fr) var(--state-width);column-gap:3px }
+ #timeline .timelineRow:not(.timelineKey){ grid-template-columns:minmax(0,1fr) var(--state-column);column-gap:3px }
  #timeline .timelineRow:not(.timelineKey) > span:last-child {font-size:14px;gap:4px}
  #timeline .timelineRow button {justify-content:flex-start;flex-wrap:wrap}
 }

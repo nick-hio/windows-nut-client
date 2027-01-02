@@ -879,8 +879,14 @@ test("catalogs cover the dashboard and preserve interpolation variables", () => 
   for (const file of ["app.js", "history.js", "themes.js", "traversal.js", "i18n.js"]) {
     for (const [, key] of read(file).matchAll(/\btr\("([^"]+)"/g)) keys.add(key);
   }
-  const slots = text => (text.match(/{{\w+}}/g) ?? []).sort();
   const translated = languages.filter(l => l !== "en-US");
+  // A fixed server message must still match its Rust source exactly.
+  const server = ["main", "monitor", "secondary", "nut", "updates", "auth"]
+    .map(name => readFileSync(new URL("../src/" + name + ".rs", import.meta.url), "utf8")).join("\n");
+  for (const key of Object.keys(catalogs[translated[0]])) {
+    if (!keys.has(key)) assert.ok(server.includes(key), "Stale monitor message: " + key);
+  }
+  const slots = text => (text.match(/{{\w+}}/g) ?? []).sort();
   for (const language of translated) {
     const catalog = catalogs[language];
     for (const key of keys) assert.ok(catalog[key], language + ": " + key);
@@ -924,6 +930,21 @@ test("language follows Save and Cancel, survives reopening and stays out of moni
   }
 });
 
+test("secondary registration states follow the dashboard language", async () => {
+  for (const language of languages.filter(l => l !== "en-US")) {
+    const app = dashboard(false, undefined, "localhost", new Map([["wnc.language",language]]));
+    const data = {...dry, secondary:true, dry_run:false, registration:"Registered"};
+    await app.login(data);
+    app.replies.push(config, {...data, variables:{}});
+    await app.ui.deviceNav.onclick();
+    const secondary = () => app.ui.identity.children[6].lastElementChild.textContent;
+    assert.equal(secondary(), catalogs[language].Registered);
+    app.replies.push({...data, registration:"Released"});
+    await app.poll();
+    assert.equal(secondary(), catalogs[language].Released);
+  }
+});
+
 test("localized recovery advice includes the translated version announcement", async () => {
   const app = dashboard(false, undefined, "localhost", new Map([["wnc.language","es-ES"]]));
   const updates = {current:"0.2.3", supported:true, install_paused:true, can_resume:true,
@@ -931,6 +952,13 @@ test("localized recovery advice includes the translated version announcement", a
   await app.login({...dry, updates});
   assert.equal(app.ui.updateMessage.textContent,
     "Instalaciones y limpieza del historial en pausa. Versión 0.2.4 disponible");
+  for (const [detail, expected] of [["Configuration changed", "La configuración ha cambiado"], ["raw {{x}} $t(Idle)", "raw {{x}} $t(Idle)"]]) {
+    const recovery_message = "Installs and history cleanup paused. Update incomplete · " + detail;
+    app.replies.push({...dry, updates:{...updates, recovery_message}});
+    await app.poll();
+    assert.equal(app.ui.updateMessage.textContent,
+      "Instalaciones y limpieza del historial en pausa. Actualización incompleta · " + expected);
+  }
 });
 
 test("localized countdown preserves the action and remaining time", async () => {

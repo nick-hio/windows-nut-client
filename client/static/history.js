@@ -274,7 +274,7 @@ function drawHistory(data) {
     .slice(-3)
     .map((i) => {
       const seconds = Math.floor((i.end - i.start) / 1000);
-      const duration = seconds >= 60 ? Math.floor(seconds / 60) + " min" : seconds + " " + tr("sec");
+      const duration = formatDuration(seconds);
       if (i.partial) {
         const when = i.active ? tr("now") : i.restored
           ? tr("until {{time}}", {time:time(i.end)}) : tr("at {{time}}", {time:time(i.end)});
@@ -376,7 +376,7 @@ function timelineBar(segments, start, end) {
     const left = (segment.start - start) * scale;
     const width = (segment.end - segment.start) * scale;
     const seconds = Math.round((segment.end - segment.start) / 1000);
-    const duration = seconds < 60 ? seconds + " " + tr("sec") : Math.floor(seconds / 60) + " min";
+    const duration = formatDuration(seconds);
     const text = segment.power === "online" || width < 12 ? "" :
       `<text x="${left + width / 2}%" y="21" text-anchor="middle">${duration}</text>`;
     return `<g class="band-${segment.power}" role="img" aria-label="${labels[segment.power]} · ${time(segment.start)} – ${time(segment.end)}">

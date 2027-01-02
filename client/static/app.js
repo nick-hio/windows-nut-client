@@ -92,7 +92,7 @@ function formatter(options, select = zone, language = locale) {
   }
   const key = JSON.stringify([language, select.value, options]);
   if (!formatters.has(key)) {
-    if (formatters.size === 12) formatters.clear();
+    if (formatters.size === 32) formatters.clear();
     formatters.set(key, new Intl.DateTimeFormat(language, { timeZone: select.value || undefined, ...options }));
   }
   return formatters.get(key);
@@ -208,12 +208,7 @@ function showPower(element, nut) {
 }
 
 function metrics(state) {
-  const seconds = state.runtime_seconds;
-  return [
-    formatPercent(state.battery_percent),
-    seconds == null ? "—" : seconds < 60 ? measurementNumber.format(seconds) + " " + tr("sec") : Math.floor(seconds / 60) + " min",
-    formatPercent(state.load_percent),
-  ];
+  return [formatPercent(state.battery_percent), formatDuration(state.runtime_seconds), formatPercent(state.load_percent)];
 }
 
 function summary(state) {
