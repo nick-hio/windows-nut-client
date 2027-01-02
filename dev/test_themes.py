@@ -118,6 +118,45 @@ class ThemeTest(unittest.TestCase):
         for color in colors:
             self.assert_readable(color, "rgb(128, 128, 128)")
 
+    def test_dark_repair_and_history_surfaces(self):
+        page = self.page
+        self.new_theme()
+        page.click("[data-start]")
+        page.click('[data-source][title="Midnight"]')
+        page.click('[data-role="card"]')
+        page.fill("[data-hex]", "#808080")
+        page.click(".theme-fix")
+        page.click("[data-save]")
+        self.assertEqual(page.get_attribute("body", "data-palette"), "dark")
+        page.click("#rules")
+        field = page.locator(".numfield:has(:disabled)").first
+        self.assert_readable(*field.evaluate("e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]"))
+        page.keyboard.press("Escape")
+        page.click("#historyNav")
+        page.wait_for_selector("#ruler text")
+        self.assert_readable(*page.evaluate("""[
+            getComputedStyle(document.querySelector('#ruler text')).fill,
+            getComputedStyle(document.querySelector('#ruler .future')).fill]"""))
+        frame = page.locator("#ruler .frame")
+        self.assertEqual(frame.evaluate("e => getComputedStyle(e).backgroundClip"), "content-box")
+        day = page.locator(".overDays div:not(.on)").first
+        day.hover()
+        self.assert_readable(*day.evaluate("e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]"))
+
+    def test_saved_palette_with_unreadable_text(self):
+        page = self.page
+        self.new_theme()
+        page.click("[data-save]")
+        page.evaluate("""() => {
+            const data = JSON.parse(localStorage['wnc.themes']);
+            data.saved[0].ink = data.saved[0].bg;
+            localStorage['wnc.themes'] = JSON.stringify(data);
+        }""")
+        page.reload()
+        page.wait_for_selector("#home")
+        self.assert_readable(*page.locator("#monitorList .monitorRole").first.evaluate(
+            "e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]"))
+
     def assert_readable(self, foreground, background):
         def luminance(css):
             def linear(value):
@@ -169,6 +208,14 @@ class ThemeTest(unittest.TestCase):
         label = page.locator("#plot text.battery")
         self.assert_readable(label.evaluate("e => getComputedStyle(e).fill"), "rgb(255, 255, 255)")
         self.assertEqual(page.evaluate("document.body.style.getPropertyValue('--line')"), "#949494")
+        for key in ("line", "load"):
+            trace = page.locator(f'#plot path[stroke="var(--{key})"]').first
+            self.assertTrue(trace.evaluate("""e => {
+                const edge = e.previousElementSibling;
+                return edge.getAttribute("d") === e.getAttribute("d") &&
+                    getComputedStyle(edge).stroke === "rgb(255, 255, 255)" &&
+                    parseFloat(getComputedStyle(edge).strokeWidth) > parseFloat(getComputedStyle(e).strokeWidth);
+            }"""))
 
     def test_preview_and_contrast_on_phone(self):
         page = self.page

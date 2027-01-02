@@ -29,11 +29,11 @@ body:is([data-palette="dark"],[data-palette="light"]) {
   #devicePicker button[aria-pressed=true] { border-color: var(--accent) }
   #devicePicker button[aria-pressed=true] .upsRole { box-shadow: inset 0 0 0 1px var(--border) }
   #devicePicker meter::-webkit-meter-bar { background: var(--border) }
-  :is(.prefs .formrow .square, .mainRole, .overDays .on) { color: var(--accent); background: var(--soft) }
+  :is(.prefs .formrow .square, .mainRole, .overDays .on, .overDays div:hover) { color: var(--accent); background: var(--soft) }
   :is(.entry .square:not(.alert), .backupRole) { background: var(--successbg); color: var(--success) }
   ::placeholder { color: var(--muted); opacity: 1 }
   .monitorRole { color: var(--muted); background: var(--bg) }
-  :is(.code, th, select, textarea, dialog, .choiceMenu, .fields input:not(.switch), #devicePicker button[aria-pressed=true] .upsRole) {
+  :is(.code, th, select:not(.numfield select), textarea, dialog, .choiceMenu, .fields input:not(.switch), #devicePicker button[aria-pressed=true] .upsRole) {
     background-color: var(--card); border-color: var(--border);
   }
   .code pre { color: var(--ink); background: var(--soft); border-color: var(--border) }
@@ -48,26 +48,26 @@ body:is([data-palette="dark"],[data-palette="light"]) {
   .timePop #show:hover { background: var(--accent); filter: brightness(.94) }
   #warningAccept { color: white }
   :is(.powerState.lost, .powerState.output_off, .powerState.forced_shutdown, .powerState.low_battery, #removeUps, #hookList .removeHook) { color: var(--danger, #ad3448) }
+  .numfield:has(:disabled) { background: var(--soft); color: var(--muted); border-color: var(--border) }
   #ruler { background: var(--soft) }
+  #traversal .future { fill: var(--card) }
+  /* Keep the selection tint below the ruler labels. */
+  #ruler .frame { padding-top: 22px; background-clip: content-box }
   #ruler::after, .overView { border-color: color-mix(in srgb, var(--accent) 52%, var(--card)) }
   .frame, .overView { background: color-mix(in srgb, var(--accent) 11%, transparent) }
   .overPick { background: color-mix(in srgb, var(--accent) 30%, transparent) }
   #beamFill stop { stop-color: var(--accent) }
   .grip:is(:hover,.held) { --ink: var(--accent) }
   .grip b { color: var(--na) }
-  &.lowContrast nav { border-radius: 12px }
-  &.lowContrast :is(#themePicker, .theme-trigger, #themeEditor, #login, #reconnect, nav) { background: #fff; --bg: #f5f7fc; --ink: #152239; --muted: #536176; --accent: #4b47c4; --soft: #efefff; --card: #fff; --btn: #fff; --na: #fff; --border: #dce2ef; --warn: #834609; --success: #057c56; color: var(--ink); color-scheme: light }
 }
 body[data-palette="dark"] {
   .timelineBar g { fill: #533c24; color: #ffcf88 }
   .timelineBar .band-online { fill: #20483e; color: #69e3b6 }
   .timelineBar :is(.band-unknown, .band-low_battery, .band-forced_shutdown) { fill: #522d3b; color: #ff95a9 }
-  #traversal .future { fill: var(--bg) }
   #traversal .lane { fill: #27514f }
   #traversal .lane.mine { fill: #28775f }
   #ruler .minor { stroke: var(--muted) }
   .grip::before { background-image: linear-gradient(var(--na), var(--na)), linear-gradient(var(--na), var(--na)) }
-  .numfield:has(:disabled) { background: var(--soft); color: var(--muted); border-color: var(--border) }
 }
 /* Keep all four destinations visible above the picker on phones. */
 @media (max-width: 930px) {
@@ -159,6 +159,7 @@ body[data-palette="dark"] {
 .ov-plot path { vector-effect: non-scaling-stroke; fill: none; stroke-width: 2.4 }
 .ov-plot .g { stroke: var(--edge); stroke-width: 1 }
 .ov-plot .area { fill: var(--t-line); stroke: none; opacity: .13 }
+.ov-plot .trace-edge { stroke: var(--t-card); stroke-width: 5 }
 .ov-plot .bat { stroke: var(--t-line) }
 .ov-plot .ld { stroke: var(--t-load); stroke-dasharray: 6 4 }
 .ov-y:nth-of-type(1) { top: 0 }
@@ -319,8 +320,8 @@ body:has(.themeUI dialog[open]) { overflow: hidden }
 @media(max-width:650px){
  .themeUI .theme-pop { box-shadow: 0 16px 40px #17265024,0 3px 10px #17265010; padding-bottom: 16px }
 }
-.themeUI .theme-option .theme-unselected { background: #dce0e9 }
-.themeUI .theme-option:hover .theme-unselected { background: #c5cbda }
+.themeUI .theme-option .theme-unselected { background: var(--border) }
+.themeUI .theme-option:hover .theme-unselected { background: color-mix(in srgb,var(--ink) 26%,var(--card)) }
 
 /* Editor modal: color controls left, live Overview right */
 .themeUI .theme-studio { width: 1064px; margin: auto; padding: 22px 24px; animation: theme-arrive .16s ease-out; overscroll-behavior: contain }
@@ -334,8 +335,8 @@ body:has(.themeUI dialog[open]) { overflow: hidden }
 .themeUI #theme-bases { width: 100%; scrollbar-width: thin }
 .themeUI [data-source] { height: 44px; gap: 9px; font-weight: 560 }
 .themeUI [data-source] .theme-trim { margin-right: auto }
-.themeUI [data-source] .theme-check { width: 18px; height: 18px; background: #dce0e9 }
-.themeUI [data-source]:hover .theme-check { background: #c5cbda }
+.themeUI [data-source] .theme-check { width: 18px; height: 18px; background: var(--border) }
+.themeUI [data-source]:hover .theme-check { background: color-mix(in srgb,var(--ink) 26%,var(--card)) }
 .themeUI [data-source] .theme-check svg { width: 12px; height: 12px; opacity: 0 }
 .themeUI [data-source][aria-pressed=true] { font-weight: 665 }
 .themeUI [data-source][aria-pressed=true] .theme-check { background: var(--accent) }

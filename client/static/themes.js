@@ -146,21 +146,23 @@
     }
     return target;
   }
-  const textEnd = (background) => (lum(background) < 0.179 ? "#ffffff" : "#000000");
+  const darkCard = (t) => lum(t.ink) > lum(t.card);
+  const cardForeground = (t) => darkCard(t) ? "#ffffff" : "#000000";
   function repair(t) {
-    const end = textEnd(t.bg);
+    const end = lum(t.bg) < 0.179 ? "#ffffff" : "#000000";
     t.ink = adjust(t.ink, end, (color) => ratio(color, t.bg) >= 4.5 && ratio(color, t.card) >= 4.5);
-    // If text can't work on both surfaces, move the card too.
-    t.card = adjust(t.card, end === "#ffffff" ? "#000000" : "#ffffff", (color) => ratio(t.ink, color) >= 4.5);
+    // If we have to move the card, leave room for distinct status colors.
+    if (ratio(t.ink, t.card) < 4.5)
+      t.card = adjust(t.card, end === "#ffffff" ? "#000000" : "#ffffff", (color) => ratio(t.ink, color) >= 7);
     for (const [key, on, min] of pairs.slice(2)) {
-      t[key] = adjust(t[key], textEnd(t[on]), (color) => ratio(color, t[on]) >= min);
+      t[key] = adjust(t[key], cardForeground(t), (color) => ratio(color, t[on]) >= min);
     }
   }
 
   // Status labels also appear on the selected device's tinted row. On mid-tone
   // cards even black or white can fail against that tint, so reduce it first.
   function surfaces(t) {
-    const end = textEnd(t.card);
+    const end = cardForeground(t);
     const readable = (color, bg) => ratio(color, bg) >= 4.5;
     const tint = (color, amount, ...text) => {
       const bg = mix(t.card, color, amount);
@@ -216,6 +218,7 @@
           list.some((other) => other.id === t.id || other.name.toLowerCase() === t.name.toLowerCase())
         )
           continue;
+        if (lowContrast(t)) repair(t);
         list.push(t);
       }
     }
@@ -235,7 +238,7 @@
     active = current;
     const body = document.body;
     const prism = active.id === "prism";
-    body.dataset.palette = prism ? "prism" : lum(active.card) < 0.179 ? "dark" : "light";
+    body.dataset.palette = prism ? "prism" : darkCard(active) ? "dark" : "light";
     const { plain, ...derived } = surfaces(active);
     body.classList.toggle("plainBackground", !prism && plain);
     for (const key of [...keys, ...Object.keys(derived)]) {
@@ -243,8 +246,6 @@
       else body.style.setProperty("--" + key, derived[key] ?? active[key]);
     }
     body.style.setProperty("--na", foreground(active.accent));
-    // Keep recovery controls readable if an older saved palette has poor contrast.
-    body.classList.toggle("lowContrast", lowContrast(active));
     trigger.innerHTML = `<span class="theme-current">${palette(active)}${down}</span><span class="theme-dismiss">${icon("x")}</span>`;
     trigger.setAttribute("aria-label", "Theme, " + active.name);
   }
@@ -437,7 +438,9 @@
     <div class="ov-plot"><svg viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">
       <path class="g" d="M0 0H600M0 50H600M0 100H600"/>
       <path class="area" d="${battery}V100H0Z"/>
+      <path class="trace-edge" d="${battery}"/>
       <path class="bat" data-r="line" d="${battery}"/>
+      <path class="trace-edge" d="${load}" stroke-dasharray="6 4"/>
       <path class="ld" data-r="load" d="${load}"/>
       <path class="tap" data-r="line" d="${battery}"/>
       <path class="tap" data-r="load" d="${load}"/></svg>${[100, 50, 0].map((v) => `<span class="ov-y" data-r="ink">${v}%</span>`).join("")}</div>
