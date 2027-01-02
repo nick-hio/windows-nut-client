@@ -166,9 +166,14 @@
               <button class="pointer upsLink" type="button" id="primaryDevice">
                 <span id="primaryName"></span><span class="upsRole mainRole">Main UPS</span><span class="source" id="source"></span>
               </button>
-              <button type="button" class="pointer" id="editPrimary" aria-haspopup="dialog">
-                <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg> Connection
-              </button>
+              <div class="row upsActions">
+                <button type="button" class="pointer" id="primaryHistory" aria-label="History for main UPS" title="History">
+                  <svg aria-hidden="true"><use href="/icons.svg#clock" /></svg><span>History</span>
+                </button>
+                <button type="button" class="pointer" id="editPrimary" aria-label="Connection for main UPS" title="Connection" aria-haspopup="dialog">
+                  <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal" /></svg><span>Connection</span>
+                </button>
+              </div>
             </div>
             <div class="readings">
               <div class="line">
@@ -547,7 +552,7 @@
             <div class="settings sheet">
               <div class="row browse version formrow">
                 <span><b id="version"></b><span class="hint" id="updateMessage" role="status"></span>
-                  <a class="pointer" id="recoveryGuide" href="https://github.com/nick-hio/windows-nut-client/blob/main/OPERATIONS.md#in-app-updates" target="_blank" rel="noreferrer" hidden>Recovery steps</a>
+                  <a class="pointer" id="recoveryGuide" href="https://github.com/nick-hio/windows-nut-client/blob/main/docs/OPERATIONS.md#in-app-updates" target="_blank" rel="noreferrer" hidden>Recovery steps</a>
                 </span>
                 <button class="pointer" type="button" id="checkUpdates">Check for updates</button>
                 <button class="pointer" type="button" id="keepVersion" hidden>Keep this version</button>

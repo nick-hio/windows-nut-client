@@ -66,6 +66,80 @@ function chartPoints(points, key, x, width) {
   return result;
 }
 
+const trendMinutes = 30;
+// The longest poll interval plus the same allowance as the history writer.
+const trendGap = 68000;
+
+// Fetch the archive on first display and after a long polling gap. Live
+// readings continue while the request is pending or storage is unavailable.
+async function updateTrends(row, nut, data) {
+  const at = Date.parse(nut.state.sampled_at);
+  if (!Number.isFinite(at)) return;
+  const last = row.points.at(-1);
+  if (last && at < last.at) row.points = [];
+  const paused = at - last?.at > trendGap;
+  if (!last || paused || at < last.at) row.trend = {at};
+  if (last?.at !== at) {
+    row.points.push({at, battery:nut.state.battery_percent, load:nut.state.load_percent, gap:row.gap || paused});
+    row.gap = false;
+    drawTrends(row);
+  }
+
+  const trend = row.trend;
+  if (!data.archive_available || trend.loading || trend.loaded || performance.now() < trend.retryAt) return;
+  trend.loading = true;
+  let response;
+  try {
+    response = await api("history?source=" + encodeURIComponent(sourceName(nut)) + "&minutes=" + trendMinutes);
+  } catch {
+    trend.retryAt = performance.now() + 30000;
+    return;
+  } finally {
+    trend.loading = false;
+  }
+  if (row.trend !== trend) return;
+  trend.loaded = true;
+  // Replace only the part before this run of live polls. Live timestamps
+  // have second precision, so an archive point in the same second overlaps.
+  const prior = response.history.filter(p => p.at < trend.at);
+  if (!prior.length) return;
+  const live = row.points.filter(p => p.at >= trend.at);
+  const match = response.history[prior.length];
+  live[0].gap = live[0].at - prior.at(-1).at > trendGap || (match?.at < live[0].at + 1000 && match.gap);
+  row.points = prior.concat(live);
+  drawTrends(row);
+}
+
+function drawTrends(row) {
+  const end = row.points.at(-1).at;
+  const span = trendMinutes * 60000;
+  const points = row.points = row.points.filter(p => p.at >= end - span);
+  const x = at => 97 - 94 * (end - at) / span;
+  for (const [i, key] of ["battery", "load"].entries()) {
+    const series = chartPoints(points, key, x, 100);
+    const values = series.map(p => p[key]).filter(v => v != null);
+    const graph = row.children[3 + i];
+    if (!values.length) {
+      graph.title = graph.innerHTML = "";
+      continue;
+    }
+    // Keep small fluctuations visible without magnifying rounding noise.
+    const low = Math.min(...values), high = Math.max(...values);
+    graph.title = `Last ${trendMinutes} min · ${low}% – ${high}%`;
+    const y = value => (12 - 18 * (value - (high + low) / 2) / Math.max(25, high - low)).toFixed(2);
+    let path = "", move = true;
+    for (const point of series) {
+      if (point.gap || point[key] == null) move = true;
+      if (point[key] == null) continue;
+      path += (move ? "M" : "L") + x(point.at).toFixed(2) + "," + y(point[key]);
+      move = false;
+    }
+    const current = points.at(-1)[key];
+    const dot = current == null ? "" : `<circle cx="97" cy="${y(current)}" r="2.5" fill="currentColor" stroke="none"/>`;
+    graph.innerHTML = `<svg aria-hidden="true" viewBox="0 0 100 24" preserveAspectRatio="none"><path d="${path}" vector-effect="non-scaling-stroke"/>${dot}</svg>`;
+  }
+}
+
 // Keep the position on the container so a live SVG redraw preserves the guide.
 function chartHover(plot) {
   const hide = () => plot.style.removeProperty("--guide-x");

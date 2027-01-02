@@ -1,6 +1,6 @@
 # YAML reference
 
-Keep the YAML file and `.env` together in a private, writable directory. The default is the executable’s directory. A missing YAML file is initialized from [config.example.yaml](config.example.yaml) on startup. The limit is 64 KiB. Duplicate keys, aliases and unknown settings are rejected. Back up the YAML before upgrading. For a downgrade, restore that backup or remove settings the older version does not recognize, such as `backup_priority`, `nut.username`, `nut.credential`, `additional`, `shutdown.action`, `nut.secondary` and `notifications`.
+Keep the YAML file and `.env` together in a private, writable directory. The default is the executable’s directory. A missing YAML file is initialized from [config.example.yaml](../config.example.yaml) on startup. The limit is 64 KiB. Duplicate keys, aliases and unknown settings are rejected. Back up the YAML before upgrading. For a downgrade, restore that backup or remove settings the older version does not recognize, such as `backup_priority`, `nut.username`, `nut.credential`, `additional`, `shutdown.action`, `nut.secondary` and `notifications`.
 
 ## Environment
 
@@ -105,7 +105,7 @@ A failed command keeps the login. Sleep and hibernation leave the login open. If
 
 ## Local shutdown
 
-Set these properties under `shutdown`. Use [config.example.yaml](config.example.yaml) as a starting point.
+Set these properties under `shutdown`. Use [config.example.yaml](../config.example.yaml) as a starting point.
 
 | Property | Default | Meaning |
 | --- | --- | --- |

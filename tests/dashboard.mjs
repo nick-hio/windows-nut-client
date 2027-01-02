@@ -1510,6 +1510,87 @@ test("Add UPS keeps secondary registration and the PC connection separate", asyn
   assert.equal(ui.connection.open, false);
 });
 
+test("Overview keeps live charge and load trends together and opens the main UPS history", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const rack = { ...main, ups:"rack", port:3494 };
+  const status = (at, charge, load) => ({...dry, generated_at_ms:at, additional:[{...rack, state:{
+    power:"online", sampled_at:new Date(at).toISOString(), battery_percent:charge, load_percent:load, runtime_seconds:600
+  }}]});
+  const now = Date.parse("2026-12-29T22:00:00Z");
+  await app.login(status(now, 80, 30));
+  const stats = ui.monitorList.children[0].children[3];
+  assert.deepEqual(stats.children.slice(0,3).map(b => b.textContent), ["80% charge","30% load","10 min"]);
+  const [, , , charge, load] = stats.children;
+  const initial = [charge.innerHTML, load.innerHTML];
+  let seed;
+  replies.push({...status(now+60000, 0, 105), archive_available:true}, new Promise(resolve => { seed = resolve; }));
+  await app.poll();
+  for (const [i, graph] of [charge, load].entries()) {
+    assert.notEqual(graph.innerHTML, initial[i]);
+    assert.match(graph.innerHTML, /<path d="M[^"]+L/);
+  }
+  seed({history:[{at:now-60000, battery:68, load:20}, {at:now+123, battery:80, load:30}]});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(charge.innerHTML.match(/L/g).length, 2);
+  replies.push(status(now+63000, null, 50));
+  await app.poll();
+  assert.doesNotMatch(charge.innerHTML, /<circle/);
+  assert.match(load.innerHTML, /<circle/);
+  replies.push(status(now+66000, 50, 45));
+  await app.poll();
+  assert.equal((charge.innerHTML.match(/M/g) ?? []).length, 2);
+  replies.push(status(now+1900000, 100, 40));
+  await app.poll();
+  assert.doesNotMatch(load.innerHTML, /L/);
+  assert.deepEqual(reads.filter(path => path.startsWith("/api/history")), ["/api/history?source=rack%20%40%20office%3A3494&minutes=30"]);
+  ui.plotSource.value = "rack @ office:3494";
+  const data = {source:"A @ office:3493", sources:[], history:[], start:now-3600000, end:now};
+  replies.push(data, {...data, source:ui.plotSource.value});
+  await ui.primaryHistory.onclick();
+  assert.match(reads.at(-2), /source=A%20%40%20office%3A3493&minutes=60/);
+  assert.equal(ui.sourceFilter.value, data.source);
+});
+
+test("mini graphs retry a failed archive and refill after a suspended tab resumes", async () => {
+  const app = dashboard();
+  const {ui, replies, reads} = app;
+  const start = Date.parse("2026-12-29T22:00:00Z");
+  const status = seconds => ({...dry, generated_at_ms:start + seconds * 1000, archive_available:true,
+    additional:[{...main, ups:"rack", state:{power:"online", battery_percent:90, load_percent:30,
+      sampled_at:new Date(start + seconds * 1000).toISOString()}}]});
+  const requests = () => reads.filter(path => path.startsWith("/api/history")).length;
+  const archive = seconds => ({history:[-60, -30, 0].map(offset =>
+    ({at:start + (seconds + offset) * 1000 + 123, battery:75, load:42}))});
+  await app.login(status(0)); // No queued archive response, so the first request fails.
+  await new Promise(resolve => setImmediate(resolve));
+  const stats = ui.monitorList.children[0].children[3];
+  app.advance(29000);
+  replies.push(status(3));
+  await app.poll();
+  assert.equal(requests(), 1);
+  assert.equal(stats.points.length, 2);
+  app.advance(1000);
+  replies.push(status(3), archive(3));
+  await app.poll();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests(), 2);
+  assert.equal(stats.points[0].at, start - 57000 + 123);
+  let resume;
+  replies.push(status(2000), new Promise(resolve => { resume = resolve; }));
+  await app.poll();
+  assert.equal(requests(), 3);
+  assert.equal(stats.points.length, 1);
+  replies.push(status(2003));
+  await app.poll();
+  resume(archive(2000));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests(), 3);
+  assert.equal(stats.points.length, 4);
+  assert.equal(stats.points.at(-1).at, start + 2003000);
+  assert.equal(stats.children[3].innerHTML.match(/M/g).length, 1);
+});
+
 test("monitor details follow the source through reordering and clear on removal", async () => {
   const app = dashboard();
   const { ui, replies } = app;

@@ -1279,7 +1279,7 @@ async fn serve(args: &Args, path: &std::path::Path, dir: &std::path::Path) -> Re
                         }
                         // Nobody is left to restore the old process. Keep polling,
                         // but leave retention suspended until manual verification.
-                        log::record(dir, "Update helper disappeared. Monitoring continues. Verify the installation and follow the rollback marker steps in OPERATIONS.md.");
+                        log::record(dir, "Update helper disappeared. Monitoring continues. Verify the installation and follow the rollback marker steps in docs/OPERATIONS.md in the latest release ZIP.");
                         let mut state = server.lock().await;
                         state.updates.busy = false;
                         state.updates.install_paused = true;
