@@ -18,6 +18,8 @@ Choose **one** way to run the monitor on each PC.
 - **While signed in**, open `wnc.exe` and select **Open dashboard**. Closing the window keeps monitoring in the tray by default. Choose **Exit** from the tray to stop. Signing out stops monitoring.
 - To monitor **before sign-in and after sign-out**, [install the Windows service](OPERATIONS.md#start-at-system-startup). To switch from the desktop app, save UPS passwords in **Devices**, connect to mains and select **Run unattended**. The service runs as SYSTEM. History and hooks stay in the original folder.
 
+The dashboard starts in English (US). To use German, Spanish or French, open **Preferences → Language** and select **Save changes**. The choice stays in this browser.
+
 ## Connect to your UPS
 
 On first launch, the monitor creates `config.yaml` beside the running executable. The dashboard opens without a password by default. **Any local user can manage the monitor until you set a password.** On a shared PC, set a password in a private desktop installation before switching to the service. Avoid system-wide password variables because other users can read them.

@@ -47,7 +47,7 @@ const zone = $("timezone");
 let localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const localOptions = [];
 for (const select of [zone, $("prefZone")]) {
-  const option = new Option(`Local (${localZone})`, "");
+  const option = new Option(tr("Local ({{zone}})", {zone:localZone}), "");
   localOptions.push(option);
   select.add(option);
   select.add(new Option("UTC", "UTC"));
@@ -86,14 +86,14 @@ function formatter(options, select = zone) {
     if (current !== localZone) {
       localZone = current;
       formatters.clear();
-      for (const option of localOptions) option.text = `Local (${current})`;
+      for (const option of localOptions) option.text = tr("Local ({{zone}})", {zone:current});
     }
     localZoneRead = performance.now();
   }
   const key = JSON.stringify([select.value, options]);
   if (!formatters.has(key)) {
     if (formatters.size === 12) formatters.clear();
-    formatters.set(key, new Intl.DateTimeFormat("en-US", { timeZone: select.value || undefined, ...options }));
+    formatters.set(key, new Intl.DateTimeFormat(locale, { timeZone: select.value || undefined, ...options }));
   }
   return formatters.get(key);
 }
@@ -127,25 +127,28 @@ function redrawCharts() {
   if (lastStatus && page === "archive") redrawArchive?.();
   if (lastStatus && page === "overview") renderHistory(lastStatus);
 }
-const labels = {
-  online: "Online",
-  calibrating: "Calibrating",
-  on_battery: "On battery",
-  low_battery: "Low battery",
-  forced_shutdown: "Forced shutdown",
-  unknown: "Unknown",
-  idle: "Idle",
-  pending: "Pending",
-  awaiting_metric: "Awaiting UPS reading",
-  shutdown: "Shutdown requested",
-  sleep: "Sleep requested",
-  hibernate: "Hibernation requested",
-  dry_run: "Would shut down",
-  sent: "Sent",
-  local_error: "Power action failed",
-};
+function statusLabels() {
+  return {
+    online: tr("Online"),
+    calibrating: tr("Calibrating"),
+    on_battery: tr("On battery"),
+    low_battery: tr("Low battery"),
+    forced_shutdown: tr("Forced shutdown"),
+    unknown: tr("Unknown"),
+    idle: tr("Idle"),
+    pending: tr("Pending"),
+    awaiting_metric: tr("Awaiting UPS reading"),
+    shutdown: tr("Shutdown requested"),
+    sleep: tr("Sleep requested"),
+    hibernate: tr("Hibernation requested"),
+    dry_run: tr("Would shut down"),
+    sent: tr("Sent"),
+    local_error: tr("Power action failed"),
+  };
+}
+let labels = statusLabels();
 async function api(path, body) {
-  if (!token && path !== "login") throw Error("Sign in again.");
+  if (!token && path !== "login") throw Error(tr("Sign in again."));
   const response = await fetch("/api/" + path, {
     redirect: "error",
     signal: AbortSignal.timeout(8000),
@@ -157,19 +160,19 @@ async function api(path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!response.ok) {
-    throw Error((await response.text()) || "Check your configuration.");
+    throw Error(monitorMessage(await response.text()) || tr("Check your configuration."));
   }
   return response.json();
 }
 function updateCountdown() {
   const seconds = Math.ceil((deadline - performance.now()) / 1000);
-  const label = lastStatus.state.power === "unknown" ? "Contact loss" : "Pending";
-  setText("action", seconds > 0 ? label + " · " + seconds + "s" : "Awaiting next poll");
+  const label = lastStatus.state.power === "unknown" ? tr("Contact loss") : tr("Pending");
+  setText("action", seconds > 0 ? label + " · " + seconds + tr("s") : tr("Awaiting next poll"));
   if (lastStatus.controls) {
     const action = lastStatus.rules.action ?? "shutdown";
-    const label = { shutdown: "Shutdown", hibernate: "Hibernate", sleep: "Sleep" }[action];
-    setText("countdownLabel", (lastStatus.dry_run ? "Dry run · " : "") + label +
-      (seconds > 0 ? " in " + seconds + "s" : " · Awaiting next poll"));
+    const label = { shutdown: tr("Shutdown"), hibernate: tr("Hibernate"), sleep: tr("Sleep") }[action];
+    setText("countdownLabel", (lastStatus.dry_run ? tr("Dry run") + " · " : "") +
+      (seconds > 0 ? tr("{{action}} in {{seconds}}s", {action:label, seconds}) : label + " · " + tr("Awaiting next poll")));
     $("remaining").max = lastStatus.rules.delay_seconds + (lastStatus.controls.extended ? 60 : 0);
     $("remaining").value = Math.max(0, seconds);
     $("extend").disabled = seconds <= 0 || changingCountdown || lastStatus.controls.extended;
@@ -193,23 +196,22 @@ function showPower(element, nut) {
   const off = nut.backup_priority && power !== "forced_shutdown" && nut.state.status?.split(/\s+/).includes("OFF");
   const style = "powerState " + (lost ? "lost" : off ? "output_off" : power);
   if (element.className !== style) element.className = style;
-  const text = lost ? "Lost contact" : off ? "Output off" : labels[power];
+  const text = lost ? tr("Lost contact") : off ? tr("Output off") : labels[power];
   if (element.textContent !== text) element.textContent = text;
 }
 
 function metrics(state) {
   const seconds = state.runtime_seconds;
-  const pct = value => value == null ? "—" : value + "%";
   return [
-    pct(state.battery_percent),
-    seconds == null ? "—" : seconds < 60 ? seconds + " sec" : Math.floor(seconds / 60) + " min",
-    pct(state.load_percent),
+    formatPercent(state.battery_percent),
+    seconds == null ? "—" : seconds < 60 ? measurementNumber.format(seconds) + " " + tr("sec") : Math.floor(seconds / 60) + " min",
+    formatPercent(state.load_percent),
   ];
 }
 
 function summary(state) {
   const [charge, duration, load] = metrics(state);
-  return charge + " charge · " + duration + " · " + load + " load";
+  return [tr("{{charge}} charge", {charge}), duration, tr("{{load}} load", {load})].join(" · ");
 }
 
 function upsButton(nut, label, action) {
@@ -222,8 +224,8 @@ function upsButton(nut, label, action) {
 }
 
 function roleName(nut, additional) {
-  if (!additional) return "Main UPS";
-  return nut.backup_priority ? "Backup " + nut.backup_priority : "Monitor Only";
+  if (!additional) return tr("Main UPS");
+  return nut.backup_priority ? tr("Backup {{rank}}", {rank:nut.backup_priority}) : tr("Monitor Only");
 }
 function roleClass(nut, additional) {
   return "upsRole " + (!additional ? "mainRole" : nut.backup_priority ? "backupRole" : "monitorRole");
@@ -235,7 +237,7 @@ function roleBadge(element, nut, additional) {
   element.textContent = name;
 }
 function deviceRoles(devices) {
-  return JSON.stringify(devices.map(n => [sourceName(n), n.backup_priority]));
+  return locale + JSON.stringify(devices.map(n => [sourceName(n), n.backup_priority]));
 }
 function showMonitors(data) {
   const extra = data.additional ?? [];
@@ -249,7 +251,7 @@ function showMonitors(data) {
     for (const nut of extra) {
       const source = sourceName(nut);
       const row = document.createElement("div");
-      const device = upsButton(nut, "Inspect", () => openView("device", source));
+      const device = upsButton(nut, tr("Inspect"), () => openView("device", source));
       device.className = "pointer upsLink";
       const address = document.createElement("span");
       const role = document.createElement("span");
@@ -257,9 +259,9 @@ function showMonitors(data) {
       address.textContent = endpoint(nut);
       address.className = "source";
       device.append(nut.ups, role, address);
-      const history = upsButton(nut, "History for", () => openView("archive", source));
-      history.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>History';
-      const settings = upsButton(nut, "Connection for", () => openView("device", source, {focusConnection:true}));
+      const history = upsButton(nut, tr("History for"), () => openView("archive", source));
+      history.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#clock" /></svg>' + tr("History");
+      const settings = upsButton(nut, tr("Connection for"), () => openView("device", source, {focusConnection:true}));
       settings.setAttribute("aria-haspopup", "dialog");
       settings.innerHTML = $("deviceConnection").innerHTML;
       const readings = document.createElement("div");
@@ -275,12 +277,12 @@ function showMonitors(data) {
   extra.forEach((nut, i) => {
     const [, power, error, readings] = list.children[i].children;
     showPower(power, nut);
-    error.textContent = nut.nut_error || (nut.state.sampled_at ? "" : "No current UPS data");
+    error.textContent = monitorMessage(nut.nut_error) || (nut.state.sampled_at ? "" : tr("No current UPS data"));
     error.hidden = !error.textContent;
     readings.hidden = !error.hidden;
     if (readings.hidden) return;
     const [charge, duration, load] = metrics(nut.state);
-    [charge + " charge", duration, load + " load"].forEach((text, index) => {
+    [tr("{{charge}} charge", {charge}), duration, tr("{{load}} load", {load})].forEach((text, index) => {
       const field = readings.children[index];
       if (field.textContent !== text) field.textContent = text;
     });
@@ -315,19 +317,19 @@ function show(data, requestedAt) {
     const backup = data.active_backup;
     $("backupRole").hidden = false;
     roleBadge($("backupRole"), backup, true);
-    setText("backupStatus", "Online · " + backup.ups);
+    setText("backupStatus", tr("Online") + " · " + backup.ups);
     $("activeBackup").onclick = () => openView("device", sourceName(backup));
   } else if (data.checking_backup) {
     $("backupRole").hidden = true;
-    setText("backupStatus", "Checking backup power…");
+    setText("backupStatus", tr("Checking backup power…"));
     $("activeBackup").onclick = null;
   }
   setText("power", labels[state.power]);
   $("indicator").classList.toggle("alert", state.power !== "online");
   if (page === "archive") refreshTimelineStatus(data);
   setText("sample", state.sampled_at
-    ? "Updated " + formatDate(state.sampled_at)
-    : data.nut_error || "No current UPS data");
+    ? tr("Updated {{time}}", {time:formatDate(state.sampled_at)})
+    : monitorMessage(data.nut_error) || tr("No current UPS data"));
   const percent = state.battery_percent ?? 0;
   $("charge").style.width = percent + "%";
   // Interpolate red → amber → green, with solid colors at the extremes.
@@ -336,16 +338,17 @@ function show(data, requestedAt) {
   $("charge").style.backgroundColor = `hsl(${hue} 85% 52%)`;
   const seconds = state.runtime_seconds;
   for (const [id, value, unit] of [
-    ["battery", state.battery_percent, "%"],
-    ["load", state.load_percent, "%"],
+    ["battery", state.battery_percent, percentUnit],
+    ["load", state.load_percent, percentUnit],
     [
       "runtime",
       seconds == null || seconds < 60 ? seconds : Math.floor(seconds / 60),
-      seconds < 60 ? " sec" : " min",
+      seconds < 60 ? " " + tr("sec") : " min",
     ],
   ]) {
-    if ($(id).textContent === (value == null ? "—" : value + unit)) continue;
-    $(id).textContent = value == null ? "—" : String(value);
+    const number = value == null ? "—" : measurementNumber.format(value);
+    if ($(id).textContent === (value == null ? number : number + unit)) continue;
+    $(id).textContent = number;
     if (value != null) {
       const suffix = document.createElement("small");
       suffix.textContent = unit;
@@ -353,22 +356,22 @@ function show(data, requestedAt) {
     }
   }
   const ordinary = data.rules.action ?? "shutdown";
-  setText("rulesTitle", ({sleep:"Sleep", hibernate:"Hibernate", shutdown:"Shutdown"})[ordinary] + " Rules");
-  setText("mode", data.dry_run ? "Dry run" : "Live");
+  setText("rulesTitle", {sleep:tr("Sleep Rules"), hibernate:tr("Hibernate Rules"), shutdown:tr("Shutdown Rules")}[ordinary]);
+  setText("mode", data.dry_run ? tr("Dry run") : tr("Live"));
   $("mode").classList.toggle("live", !data.dry_run);
   $("countdown").hidden = !data.controls;
   if (data.action === "pending") updateCountdown();
   else if (state.power === "on_battery" && ordinary !== "shutdown" && data.action === "dry_run") {
-    setText("action", "Would " + ordinary);
+    setText("action", ordinary === "sleep" ? tr("Would sleep") : tr("Would hibernate"));
   } else setText("action", labels[data.action]);
-  setText("failure", data.shutdown_error ? "Power action failed · " + data.shutdown_error : "");
+  setText("failure", data.shutdown_error ? tr("Power action failed") + " · " + monitorMessage(data.shutdown_error) : "");
   $("warning").hidden = data.dry_run || data.force;
   $("forceSummary").hidden = !data.force;
   for (const key of criteria) {
     const value = data.rules[key];
     $(key + "Summary").hidden = value == null;
     const [scale, unit] = units(key, value);
-    setText(key + "Value", value / scale + (unit === "%" ? "%" : " " + unit));
+    setText(key + "Value", measurementNumber.format(value / scale) + (unit === "%" ? percentUnit : " " + tr(unit)));
   }
   if (page === "device") showDevice(data);
   if ($("diagnosticDialog").open && !$("health").hidden) {
@@ -384,7 +387,11 @@ async function changeCountdown(choice) {
   const current = session, controls = lastStatus?.controls;
   if (!controls || changingCountdown) return;
   if (choice === "now" && !lastStatus.dry_run &&
-      !await confirmAction("Request " + lastStatus.rules.action + " now if the UPS still qualifies?", "Run now")) return;
+      !await confirmAction({
+        shutdown: tr("Request shutdown now if the UPS still qualifies?"),
+        sleep: tr("Request sleep now if the UPS still qualifies?"),
+        hibernate: tr("Request hibernate now if the UPS still qualifies?"),
+      }[lastStatus.rules.action ?? "shutdown"], tr("Run now"))) return;
   if (controls.id !== lastStatus?.controls?.id) return;
   changingCountdown = true;
   updateCountdown();
@@ -426,11 +433,11 @@ let installing = false, loginMarker, disconnectedVersion, reconnectUntil = 0;
 const reconnectWindow = 90000;
 async function probeLogin() {
   const response = await fetch("/api/login?state", {redirect:"error", signal:AbortSignal.timeout(4000)});
-  if (!response.ok) throw Error("Monitor unavailable");
+  if (!response.ok) throw Error(tr("Monitor unavailable"));
   const state = await response.json();
   // Older monitors ignore the query and return a boolean after rollback.
   if (typeof state === "boolean") return {passwordless:state, marker:""};
-  if (typeof state?.passwordless !== "boolean" || typeof state.marker !== "string") throw Error("Invalid login response");
+  if (typeof state?.passwordless !== "boolean" || typeof state.marker !== "string") throw Error(tr("Invalid login response"));
   return state;
 }
 
@@ -460,8 +467,8 @@ function watchLogin(marker) {
 function waitingForMonitor() {
   $("reconnect").hidden = false;
   $("retry").hidden = true;
-  setText("reconnectTitle", installing ? "Updating WNC" : "Reconnecting");
-  setText("restartMessage", installing ? "Waiting for the monitor to restart…" : "");
+  setText("reconnectTitle", installing ? tr("Updating WNC") : tr("Reconnecting"));
+  setText("restartMessage", installing ? tr("Waiting for the monitor to restart…") : "");
 }
 
 function retryReconnect(previous) {
@@ -469,7 +476,7 @@ function retryReconnect(previous) {
   if (performance.now() < reconnectUntil) {
     timer = setTimeout(() => connect(previous), 1500);
   } else {
-    setText("restartMessage", "The monitor has not reconnected. Check the monitor PC and try again.");
+    setText("restartMessage", tr("The monitor has not reconnected. Check the monitor PC and try again."));
     $("retry").hidden = false;
     $("retry").onclick = () => {
       reconnectUntil = performance.now() + reconnectWindow;
@@ -510,7 +517,7 @@ async function connect(previous) {
     $("retry").hidden = false;
     return reloadAfterUpdate(marker);
   }
-  setText("reconnectTitle", "Disconnected");
+  setText("reconnectTitle", tr("Disconnected"));
   setText("restartMessage", "");
   // Only compare to a known marker.
   const baseline = marker || previous?.update_id || "";
@@ -524,7 +531,7 @@ async function connect(previous) {
     }
     if ($("dashboard").hidden) return;
     if (restarted && !installing) {
-      setText("updateToast", "Monitor reconnected. Check the version in Preferences.");
+      setText("updateToast", tr("Monitor reconnected. Check the version in Preferences."));
       $("updateToast").hidden = false;
     }
   } else if (probe || (previous && !$("logout").hidden)) {
@@ -534,11 +541,11 @@ async function connect(previous) {
       $("loginUpdate").hidden = false;
       $("loginUpdate").classList.toggle("success", !!probe.updated_to);
       setText("loginUpdate", probe.updated_to
-        ? "WNC has updated to " + probe.updated_to + "."
-        : "WNC restarted. Please sign in again.");
+        ? tr("WNC has updated to {{version}}.", {version:probe.updated_to})
+        : tr("WNC restarted. Please sign in again."));
     } else if (previous) {
-      setText("error", installing ? "Sign in to check update progress."
-        : "Disconnected. Check the monitor and sign in again.");
+      setText("error", installing ? tr("Sign in to check update progress.")
+        : tr("Disconnected. Check the monitor and sign in again."));
     }
     watchLogin(baseline);
   } else {
@@ -562,14 +569,14 @@ async function reloadAfterUpdate(marker) {
   loginMarker = marker;
   // Preserve unsaved drafts on automatic installs until the user approves.
   if ((dirty || saving || $("themeEditor").returnValue === "paused" || (modal && !$(modal + "save").disabled)) &&
-      !await confirmAction("The monitor is back. Reload the dashboard and discard unsaved changes?", "Reload")) {
+      !await confirmAction(tr("The monitor is back. Reload the dashboard and discard unsaved changes?"), tr("Reload"))) {
     disconnectedVersion = undefined;
     if (!$("login").hidden) {
       watchLogin(marker);
       return false;
     }
-    setText("reconnectTitle", "Monitor reconnected");
-    setText("restartMessage", "Reconnect to keep editing. Reload after saving.");
+    setText("reconnectTitle", tr("Monitor reconnected"));
+    setText("restartMessage", tr("Reconnect to keep editing. Reload after saving."));
     return;
   }
   // Capture the deadline before logout, which can finish after it expires.
@@ -649,7 +656,7 @@ async function signIn(passwordless) {
   clearTimeout(timer);
   try {
     const length = Array.from($("token").value).length;
-    if (!$("codeRow").hidden && (length < 12 || length > 256)) throw Error("Use a password of 12–256 characters.");
+    if (!$("codeRow").hidden && (length < 12 || length > 256)) throw Error(tr("Use a password of 12–256 characters."));
     const login = api("login", passwordless ? {} : {
       password: $("token").value,
       code: $("codeRow").hidden ? undefined : $("code").value,
@@ -712,13 +719,13 @@ $("logout").onclick = async () => {
 };
 
 function loginMode(reset) {
-  $("loginTitle").textContent = reset ? "Reset password" : "Sign in";
-  $("passwordLabel").textContent = reset ? "New password (12–256 characters)" : "Password";
+  $("loginTitle").textContent = reset ? tr("Reset password") : tr("Sign in");
+  $("passwordLabel").textContent = reset ? tr("New password (12–256 characters)") : tr("Password");
   $("token").autocomplete = reset ? "new-password" : "current-password";
   $("token").minLength = reset ? 12 : 1;
   $("codeRow").hidden = !reset;
   $("code").required = reset;
-  $("forgot").textContent = reset ? "Back" : "Forgot password?";
+  $("forgot").textContent = reset ? tr("Back") : tr("Forgot password?");
   $("forgot").onclick = () => loginMode(!reset);
   $("error").textContent = "";
 }
@@ -739,11 +746,11 @@ $("passwordForm").onsubmit = async (event) => {
   const password = $("newPassword").value;
   const length = Array.from(password).length;
   if (length < 12 || length > 256) {
-    $("passwordError").textContent = "Use a password of 12–256 characters.";
+    $("passwordError").textContent = tr("Use a password of 12–256 characters.");
     return;
   }
   if (password !== $("confirmPassword").value) {
-    $("passwordError").textContent = "Passwords do not match.";
+    $("passwordError").textContent = tr("Passwords do not match.");
     return;
   }
   const current = session;
@@ -759,7 +766,7 @@ $("passwordForm").onsubmit = async (event) => {
     $("passwordRow").hidden = true;
     $("logout").hidden = false;
     $("passwordDialog").close();
-    $("notice").textContent = "Dashboard password set";
+    $("notice").textContent = tr("Dashboard password set");
   } catch (error) {
     $("passwordError").textContent = error.message;
   } finally {
@@ -769,8 +776,12 @@ $("passwordForm").onsubmit = async (event) => {
   }
 };
 
-for (const [i, day] of ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"].entries())
-  $("weekday").add(new Option(day, i));
+function fillWeekdays() {
+  const day = formatter({weekday:"long", timeZone:"UTC"});
+  $("weekday").replaceChildren();
+  for (let i = 0; i < 7; i++) $("weekday").add(new Option(day.format(Date.UTC(2023, 0, 1 + i)), i));
+}
+fillWeekdays();
 $("autoUpdate").onchange = () => {
   $("schedule").hidden = !$("autoUpdate").checked;
   $("updateTime").required = $("autoUpdate").checked;
@@ -782,28 +793,29 @@ function showUpdates(info) {
     toast.hidden = true;
     void toast.offsetWidth; // Restart the dismiss animation after a reconnect notice.
     toast.hidden = !preparing;
-    if (preparing) setText("updateToast", "Preparing update. WNC will reconnect after restart.");
+    if (preparing) setText("updateToast", tr("Preparing update. WNC will reconnect after restart."));
     installing = preparing;
   }
-  setText("version", "Version " + info.current);
+  setText("version", tr("Version {{version}}", {version:info.current}));
   setText("monitorClock", info.time_zone || "");
   const paused = info.install_paused;
+  const message = monitorMessage(info.recovery_message ?? info.message);
   setText("updateMessage", info.rollback && info.rollback !== info.current
-    ? "Version " + info.rollback + " rolled back. " + info.message : info.recovery_message ?? info.message);
+    ? tr("Version {{version}} rolled back.", {version:info.rollback}) + " " + message : message);
   $("checkUpdates").disabled = info.busy || !info.supported;
   $("recoveryGuide").hidden = !paused;
   $("keepVersion").hidden = !paused || !info.can_resume;
   $("keepVersion").disabled = info.busy;
   $("installUpdate").hidden = paused || !info.latest || info.busy;
   $("available").hidden = (!paused && !info.latest) || page === "prefs";
-  setText("available", paused ? "Installs and history cleanup paused · View updates"
-    : "Version " + info.latest + " available · View updates");
+  setText("available", paused ? tr("Installs and history cleanup paused · View updates")
+    : tr("Version {{version}} available · View updates", {version:info.latest}));
 }
 async function update(install) {
-  const prompt = "Restart monitoring to install the latest version?" +
-    ($("logout").hidden ? "" : " You’ll need to sign in again.");
-  if (install && (dirty || !await confirmAction(prompt, "Install now"))) {
-    if (dirty) $("notice").textContent = "Save or cancel changes first.";
+  const prompt = tr("Restart monitoring to install the latest version?") +
+    ($("logout").hidden ? "" : " " + tr("You’ll need to sign in again."));
+  if (install && (dirty || !await confirmAction(prompt, tr("Install now")))) {
+    if (dirty) $("notice").textContent = tr("Save or cancel changes first.");
     return;
   }
   const current = session;
@@ -822,23 +834,25 @@ $("checkUpdates").onclick = () => update(false);
 $("installUpdate").onclick = () => update(true);
 $("keepVersion").onclick = async () => {
   if (dirty || saving) {
-    $("notice").textContent = "Save or cancel changes first.";
+    $("notice").textContent = tr("Save or cancel changes first.");
     return;
   }
   const { revision, config } = edit;
   const version = lastStatus.updates.current;
-  let warning = "Keep version " + version + "? Future installs can replace the recovery backup.";
-  if (config.updates?.enabled) warning += " Automatic installs will resume.";
+  let warning = tr("Keep version {{version}}? Future installs can replace the recovery backup.", {version});
+  if (config.updates?.enabled) warning += " " + tr("Automatic installs will resume.");
   const days = config.history_days;
-  if (days) warning += " Readings older than " + days + (days === 1 ? " day" : " days") + " will be permanently deleted.";
-  if (!await confirmAction(warning, "Keep this version")) return;
+  if (days) warning += " " + (days === 1
+    ? tr("Readings older than 1 day will be permanently deleted.")
+    : tr("Readings older than {{days}} days will be permanently deleted.", {days}));
+  if (!await confirmAction(warning, tr("Keep this version"))) return;
   const current = session;
   try {
     const updates = await api("update/resume", { version, revision });
     if (session !== current) return;
     lastStatus.updates = updates;
     showUpdates(updates);
-    $("notice").textContent = "Recovery complete";
+    $("notice").textContent = tr("Recovery complete");
   } catch (error) {
     if (session === current) $("notice").textContent = error.message;
   }
@@ -879,7 +893,7 @@ function fillSources(config) {
     address.textContent = endpoint(nut);
     const choice = document.createElement("select");
     choice.className = "pointer";
-    choice.setAttribute("aria-label", "Power source for " + sourceName(nut));
+    choice.setAttribute("aria-label", tr("Power source for {{source}}", {source:sourceName(nut)}));
     choice.onchange = async () => {
       if (choice.value === "main") {
         choice.value = nut.backup_priority ?? "";
@@ -927,7 +941,7 @@ function fillRules(config) {
   };
   $("powerAction").onchange();
   $("reason").replaceChildren();
-  $("reason").add(new Option("Windows default", ""));
+  $("reason").add(new Option(tr("Windows default"), ""));
   for (const [code, label] of Object.entries(edit.reasons ?? {}))
     $("reason").add(new Option(label + " (" + code + ")", code));
   $("reasonRow").hidden = !Object.keys(edit.reasons ?? {}).length;
@@ -936,8 +950,8 @@ function fillRules(config) {
   $("force").value = rules.force ? "force" : "normal";
   $("force").onchange = () => {
     setText("forceHint", $("force").value === "force"
-      ? "Windows closes apps without warning. Unsaved work can be lost."
-      : "Apps can ask you to save and block shutdown.");
+      ? tr("Windows closes apps without warning. Unsaved work can be lost.")
+      : tr("Apps can ask you to save and block shutdown."));
   };
   $("force").onchange();
   for (const key of criteria) {
@@ -950,7 +964,7 @@ function fillRules(config) {
       suffix.onchange = () => {
         input.max = suffix.value === "min" ? 10080 : 604800;
       };
-    } else suffix.textContent = unit;
+    } else suffix.textContent = tr(unit);
     if (key !== "contact_loss_seconds") input.min = 0;
     input.max = key === "battery_below" ? 100 : 604800 / scale;
     input.value = value == null ? "" : value / scale;
@@ -977,10 +991,10 @@ $("authenticate").onchange = () => {
     delete connections[targetIndex].pendingPassword;
   }
   const current = connections[targetIndex];
-  $("nutPassword").placeholder = current.pendingPassword ? "New password entered" :
+  $("nutPassword").placeholder = current.pendingPassword ? tr("New password entered") :
     !current.credential || !$("nutUsername").value ? "" :
     savedLogin(current) && !edit.missing_credentials?.includes(current.credential)
-      ? "Saved" : "Re-enter password";
+      ? tr("Saved") : tr("Re-enter password");
   $("secondary").disabled = !$("authenticate").checked;
   if ($("secondary").disabled) $("secondary").checked = false;
 };
@@ -997,7 +1011,7 @@ function fillPage(doc, index = 0) {
     if (typeof index === "string") {
       const target = connections.findIndex(nut => sourceName(nut) === index);
       editTarget(Math.max(0, target));
-      if (target < 0) $("notice").textContent = "UPS no longer configured.";
+      if (target < 0) $("notice").textContent = tr("UPS no longer configured.");
     } else editTarget(connections[index] ? index : 0);
     $("preview").replaceChildren();
     for (const [index, line] of doc.yaml.trimEnd().split("\n").entries()) {
@@ -1020,6 +1034,7 @@ function fillPage(doc, index = 0) {
     $("updateTime").value = doc.config.updates?.time ?? "03:00";
     $("autoUpdate").onchange();
     if (lastStatus?.updates) showUpdates(lastStatus.updates);
+    $("language").value = locale;
     $("prefZone").value = zone.value;
     $("prefZone").onchange();
     trackChanges("prefs");
@@ -1059,7 +1074,7 @@ async function openView(next, source, {end, range, focusConnection, filterEvents
   try {
     const doc = ["overview", "archive"].includes(next) ? null : next === "raw" ? edit : await api("config");
     if (current !== session || request !== editorRequest || $("warningDialog").onclose) return;
-    if (dirty && !await confirmAction("Discard unsaved changes?", "Discard")) return;
+    if (dirty && !await confirmAction(tr("Discard unsaved changes?"), tr("Discard"))) return;
     if (current !== session || request !== editorRequest) return;
     if (next === "editor" || next === "raw" || next === "shared" || next === "retention") {
       if (next !== "raw" || dirty) fillPage(doc, savedSelection());
@@ -1114,9 +1129,9 @@ $("editYaml").onclick = () => openView("raw");
 $("copy").onclick = async () => {
   try {
     await navigator.clipboard.writeText(edit.yaml);
-    $("notice").textContent = "YAML copied";
+    $("notice").textContent = tr("YAML copied");
   } catch {
-    $("notice").textContent = "Clipboard unavailable. Select and copy the YAML manually.";
+    $("notice").textContent = tr("Clipboard unavailable. Select and copy the YAML manually.");
   }
 };
 let connections, targetIndex;
@@ -1157,7 +1172,9 @@ function hideHelp() {
 }
 for (const button of document.querySelectorAll(".info")) {
   if (!help.showPopover) {
-    button.title = button.getAttribute("aria-label");
+    const syncTitle = () => { button.title = button.getAttribute("aria-label"); };
+    syncTitle();
+    i18next.on("languageChanged", syncTitle);
     continue;
   }
   button.onmouseenter = button.onfocus = () => showHelp(button);
@@ -1218,17 +1235,17 @@ function priorityOptions(priority, devices, selected, includeMain = false) {
   if (original?.backup_priority) ranks.add(original.backup_priority);
   priority.replaceChildren();
   if (includeMain) {
-    priority.add(new Option("Main UPS", "main"));
+    priority.add(new Option(tr("Main UPS"), "main"));
     if (selected === devices[0]) {
       priority.value = "main";
       return;
     }
   }
-  priority.add(new Option("Monitor Only", ""));
+  priority.add(new Option(tr("Monitor Only"), ""));
   for (const rank of [...ranks].sort((a, b) => a - b)) {
     const other = devices.find(n => n.backup_priority === rank);
     const label = other && rank !== current ? " · " + other.ups : "";
-    priority.add(new Option("Backup " + rank + label, String(rank)));
+    priority.add(new Option(tr("Backup {{rank}}", {rank}) + label, String(rank)));
   }
   priority.value = current ?? "";
 }
@@ -1238,8 +1255,8 @@ function updateAuthentication() {
   const remote = targetIndex !== 0 && (port !== connections[0].port ||
     host.toLowerCase() !== connections[0].host.toLowerCase());
   $("authLimit").textContent = remote
-    ? "Use this UPS’s own credentials on a different server."
-    : "Leave both fields blank to use the NUT credentials from the environment.";
+    ? tr("Use this UPS’s own credentials on a different server.")
+    : tr("Leave both fields blank to use the NUT credentials from the environment.");
   $("authenticate").onchange();
 }
 
@@ -1296,9 +1313,9 @@ function readTarget() {
 }
 
 async function promote(devices, index, main, previous = devices[0]) {
-  const registration = previous.secondary ? " NUT secondary registration will turn off." : "";
-  if (!await confirmAction("Make " + sourceName(main) + " the main UPS?\n\n" +
-      sourceName(previous) + " will become monitor-only." + registration, "Assign as Main UPS")) return false;
+  const registration = previous.secondary ? " " + tr("NUT secondary registration will turn off.") : "";
+  if (!await confirmAction(tr("Make {{source}} the main UPS?", {source:sourceName(main)}) + "\n\n" +
+      tr("{{source}} will become monitor-only.", {source:sourceName(previous)}) + registration, tr("Assign as Main UPS"))) return false;
   delete main.backup_priority;
   previous.secondary = false;
   devices[index] = devices[0];
@@ -1358,8 +1375,8 @@ function openConnection(adding = false) {
   editorRequest++;
   previousSelection = targetIndex;
   modal = "connection";
-  $("connectionTitle").textContent = adding ? "Add UPS" : "Connection · " + connections[targetIndex].ups;
-  $("connectionsave").textContent = adding ? "Add UPS" : "Save changes";
+  $("connectionTitle").textContent = adding ? tr("Add UPS") : tr("Connection") + " · " + connections[targetIndex].ups;
+  $("connectionsave").textContent = adding ? tr("Add UPS") : tr("Save changes");
   $("connectionProblem").textContent = "";
   if (adding) {
     const {host, port} = connections[targetIndex];
@@ -1375,7 +1392,7 @@ $("deviceConnection").onclick = () => openConnection();
 $("addUps").onclick = () => {
   if (saving) return;
   if (connections.length >= 16) {
-    $("notice").textContent = "You can monitor up to 16 UPS devices.";
+    $("notice").textContent = tr("You can monitor up to 16 UPS devices.");
     return;
   }
   openConnection(true);
@@ -1384,8 +1401,8 @@ $("removeUps").onclick = async () => {
   if (!targetIndex || saving) return;
   const {revision, config} = structuredClone(edit);
   const [removed] = config.additional.splice(targetIndex - 1, 1);
-  const warning = dirty ? " Unsaved changes will be discarded." : "";
-  if (await confirmAction("Remove " + sourceName(removed) + "? Its history will be kept." + warning, "Remove UPS"))
+  const warning = dirty ? " " + tr("Unsaved changes will be discarded.") : "";
+  if (await confirmAction(tr("Remove {{source}}? Its history will be kept.", {source:sourceName(removed)}) + warning, tr("Remove UPS")))
     await save("connection", {revision, config}, 0);
 };
 
@@ -1441,7 +1458,7 @@ $("discover").onclick = async () => {
   resetProbe();
   const request = probeRequest;
   $("discover").disabled = true;
-  $("result").textContent = "Searching…";
+  $("result").textContent = tr("Searching…");
   try {
     const body = probeDraft();
     body.config.nut.secondary = false;
@@ -1450,11 +1467,11 @@ $("discover").onclick = async () => {
     const entries = Object.entries(devices);
     const list = $("devices");
     list.replaceChildren();
-    list.add(new Option("Select a UPS", ""));
+    list.add(new Option(tr("Select a UPS"), ""));
     for (const [name, description] of entries)
       list.add(new Option(description ? name + " · " + description : name, name));
     list.hidden = !entries.length;
-    $("result").textContent = entries.length ? "" : "No devices found. Enter the UPS name manually.";
+    $("result").textContent = entries.length ? "" : tr("No devices found. Enter the UPS name manually.");
     if (entries.length) $("devicesButton")?.focus();
   } catch (error) {
     if (request === probeRequest) $("result").textContent = error.message;
@@ -1477,12 +1494,12 @@ $("test").onclick = async () => {
   const request = probeRequest;
   $("test").disabled = true;
   $("result").className = "";
-  $("result").textContent = "Testing…";
+  $("result").textContent = tr("Testing…");
   try {
     await api("test-connection", probeDraft());
     if (request === probeRequest) {
       $("result").className = "success";
-      $("result").textContent = "Connection successful";
+      $("result").textContent = tr("Connection successful");
     }
   } catch (error) {
     if (request === probeRequest) {
@@ -1548,7 +1565,7 @@ function formValues(kind) {
   }
   if (kind === "shared") return $("sharedPoll").valueAsNumber;
   if (kind === "raw") return $("yaml").value;
-  if (kind === "prefs") return JSON.stringify([draft(kind).config, $("prefZone").value]);
+  if (kind === "prefs") return JSON.stringify([draft(kind).config, $("prefZone").value, $("language").value]);
   if (kind === "retention") return $("history_days").valueAsNumber || 0;
   // An enabled but empty numeric field serializes to null like a disabled
   // rule. Keep the switch state so Save can show the required-field error.
@@ -1640,13 +1657,23 @@ async function save(kind, body = draft(kind), selection = kind === "connection" 
     if (!saved && kind === "connection") updateDirty(kind);
   }
   if (kind === "prefs") {
+    if ($("language").value !== locale) {
+      setLanguage($("language").value);
+      labels = statusLabels();
+      formatters.clear();
+      fillWeekdays();
+      loginMode(false);
+      for (const option of localOptions) option.text = tr("Local ({{zone}})", {zone:localZone});
+      for (const id of ["identity", "electrical", "deviceMetrics", "health"]) $(id).replaceChildren();
+      variableRows = plotPage = undefined;
+    }
     zone.value = $("prefZone").value;
     zone.onchange();
   }
   if (modal) dismiss();
   if (kind === "connection") $("deviceSearch").value = "";
   fillPage(saved ?? edit, selection);
-  $("notice").textContent = "Changes saved";
+  $("notice").textContent = tr("Changes saved");
   // A status request can disconnect while the save is committing.
   // Retire the saved draft even if the next sign-in is still pending.
   if (!lastStatus || !saved) return;
@@ -1656,7 +1683,9 @@ async function save(kind, body = draft(kind), selection = kind === "connection" 
 
 async function saveRetention() {
   const days = $("history_days").valueAsNumber;
-  if (days && !await confirmAction("Permanently delete readings older than " + days + " days for all UPS sources?", "Delete readings")) return;
+  if (days && !await confirmAction(days === 1
+    ? tr("Permanently delete readings older than 1 day for all UPS sources?")
+    : tr("Permanently delete readings older than {{days}} days for all UPS sources?", {days}), tr("Delete readings"))) return;
   await save("retention");
   if (!modal && page === "archive" && lastStatus) await reloadArchive?.();
 }
@@ -1676,7 +1705,7 @@ function facts(id, fields) {
     const reading = field.lastElementChild;
     const text = value || "—";
     if (main) {
-      if (reading.textContent === text + " Main UPS") return;
+      if (reading.textContent === text + " " + tr("Main UPS")) return;
       const role = document.createElement("span");
       roleBadge(role, main, 0);
       reading.textContent = text + " ";
@@ -1686,8 +1715,8 @@ function facts(id, fields) {
 }
 
 function registrationStatus(data) {
-  if (!data.secondary) return "Off";
-  return data.dry_run ? "Inactive in dry run" : data.registration || "Connecting…";
+  if (!data.secondary) return tr("Off");
+  return data.dry_run ? tr("Inactive in dry run") : monitorMessage(data.registration) || tr("Connecting…");
 }
 
 let selectedDevice = "";
@@ -1732,7 +1761,7 @@ function showDirectory(drafts, readings, selectedIndex) {
       status.append(document.createElement("span"), document.createElement("b"));
       const charge = document.createElement("meter");
       charge.max = 100;
-      charge.setAttribute("aria-label", "Battery charge");
+      charge.setAttribute("aria-label", tr("Battery charge"));
       button.append(title, address, status, charge);
       picker.append(button);
     });
@@ -1740,17 +1769,17 @@ function showDirectory(drafts, readings, selectedIndex) {
   drafts.forEach((nut, i) => {
     const button = picker.children[i];
     button.setAttribute("aria-pressed", i === selectedIndex);
-    button.title = (nut.ups || "New UPS") + " · " + endpoint(nut);
+    button.title = (nut.ups || tr("New UPS")) + " · " + endpoint(nut);
     button.setAttribute("aria-label", roleName(nut, i) + " " + button.title);
     const [title, address, status, charge] = button.children;
-    title.children[0].textContent = nut.ups || "New UPS";
+    title.children[0].textContent = nut.ups || tr("New UPS");
     roleBadge(title.children[1], nut, i);
     address.textContent = endpoint(nut);
     const live = readings[i];
     if (live) showPower(status.children[0], live);
     else {
       status.children[0].className = "draftState";
-      status.children[0].textContent = live === null ? "Unsaved" : "No data";
+      status.children[0].textContent = live === null ? tr("Unsaved") : tr("No data");
     }
     status.children[1].textContent = live ? metrics(live.state)[0] : "";
     charge.hidden = live?.state.battery_percent == null;
@@ -1766,8 +1795,8 @@ async function refreshDevices(request) {
   const active = () => request === statusRequest && page === "device" && edit === previous;
   const editing = () => dirty || saving || modal || $("warningDialog").open || !connections[targetIndex].original.ups;
   const warn = () => {
-    if (!$("notice").textContent || $("notice").textContent === "Changes saved")
-      setText("notice", "Settings changed elsewhere. Reopen Devices to load the latest configuration.");
+    if (!$("notice").textContent || $("notice").textContent === tr("Changes saved"))
+      setText("notice", tr("Settings changed elsewhere. Reopen Devices to load the latest configuration."));
   };
   if (editing()) return warn();
   try {
@@ -1805,18 +1834,18 @@ function showDevice(primary) {
   // UPS or promoting an unsaved draft. Cancel can then restore its details.
   if (modal !== "connection") selectedDevice = selected ? savedSelection() : "";
   $("deviceHistory").disabled = !data;
-  setText("deviceName", nut.ups || "New UPS");
+  setText("deviceName", nut.ups || tr("New UPS"));
   roleBadge($("deviceRole"), nut, selected);
   setText("deviceSource", endpoint(nut));
   setText("connectionStats", !adding && data?.state.sampled_at && !data.nut_error ? summary(data.state) : "");
   const [battery, duration, percent] = metrics(data?.state ?? {});
-  facts("deviceMetrics", [["Battery charge", battery], ["Runtime", duration], ["UPS load", percent]]);
+  facts("deviceMetrics", [[tr("Battery charge"), battery], [tr("Runtime"), duration], [tr("UPS load"), percent]]);
   for (const id of ["devicePower", "infoPanel", "electricalPanel", "variablePanel"]) $(id).hidden = !data;
   if (!data) {
     clearDeviceReading();
     renderVariables({});
     for (const id of ["identity", "electrical"]) $(id).replaceChildren();
-    $("deviceState").textContent = data === null ? "Unsaved connection" : "No current UPS data";
+    $("deviceState").textContent = data === null ? tr("Unsaved connection") : tr("No current UPS data");
     return;
   }
   if (source !== variableSource || !data.state.sampled_at) {
@@ -1829,36 +1858,36 @@ function showDevice(primary) {
   const v = deviceReading.variables ?? {};
   renderVariables(deviceReading);
   showPower($("devicePower"), data);
-  $("deviceState").textContent = deviceReading.nut_error || (deviceReading.state.sampled_at
-    ? "Updated " + formatDate(deviceReading.state.sampled_at) : "No current UPS data");
+  $("deviceState").textContent = monitorMessage(deviceReading.nut_error) || (deviceReading.state.sampled_at
+    ? tr("Updated {{time}}", {time:formatDate(deviceReading.state.sampled_at)}) : tr("No current UPS data"));
   facts("identity", [
-    ["Manufacturer", v["device.mfr"] || v["ups.mfr"]],
-    ["Model", v["device.model"] || v["ups.model"]],
-    ["Serial number", v["device.serial"] || v["ups.serial"]],
-    ["Firmware", v["ups.firmware"]], ["Driver", v["driver.name"]],
-    ["Status", v["ups.status"]],
-    ["Secondary", registrationStatus(data), !!selected],
+    [tr("Manufacturer"), v["device.mfr"] || v["ups.mfr"]],
+    [tr("Model"), v["device.model"] || v["ups.model"]],
+    [tr("Serial number"), v["device.serial"] || v["ups.serial"]],
+    [tr("Firmware"), v["ups.firmware"]], [tr("Driver"), v["driver.name"]],
+    [tr("Status"), v["ups.status"]],
+    [tr("Secondary"), registrationStatus(data), !!selected],
   ]);
   function measurement(key, unit) {
     const raw = v[key]?.trim();
     const n = Number(raw);
     if (!raw || !Number.isFinite(n) || (unit !== "°C" && n < 0)) return;
-    return n + " " + unit;
+    return measurementNumber.format(n) + " " + unit;
   }
   const watts = measurement("ups.realpower", "W") ?? measurement("output.realpower", "W");
   const rated = Number(v["ups.realpower.nominal"]);
   const load = deviceReading.state.load_percent;
   const estimate = rated > 0 && load != null ? rated * load / 100 : NaN;
   facts("electrical", [
-    ["Input voltage", measurement("input.voltage", "V")],
-    ["Output voltage", measurement("output.voltage", "V")],
-    ["Battery voltage", measurement("battery.voltage", "V")],
-    ["Input frequency", measurement("input.frequency", "Hz")],
-    ["Output frequency", measurement("output.frequency", "Hz")],
-    ["Power", watts ?? (Number.isFinite(estimate) ? Math.round(estimate) + " W (estimated)" : null)],
-    ["UPS temperature", measurement("ups.temperature", "°C")],
-    ["Battery temperature", measurement("battery.temperature", "°C")],
-    ["Apparent power", measurement("ups.power", "VA")],
+    [tr("Input voltage"), measurement("input.voltage", "V")],
+    [tr("Output voltage"), measurement("output.voltage", "V")],
+    [tr("Battery voltage"), measurement("battery.voltage", "V")],
+    [tr("Input frequency"), measurement("input.frequency", "Hz")],
+    [tr("Output frequency"), measurement("output.frequency", "Hz")],
+    [tr("Electrical power"), watts ?? (Number.isFinite(estimate) ? tr("{{watts}} W (estimated)", {watts:measurementNumber.format(Math.round(estimate))}) : null)],
+    [tr("UPS temperature"), measurement("ups.temperature", "°C")],
+    [tr("Battery temperature"), measurement("battery.temperature", "°C")],
+    [tr("Apparent power"), measurement("ups.power", "VA")],
   ]);
 }
 
@@ -1872,7 +1901,7 @@ function renderVariables(data) {
   const filter = $("variableFilter").value.trim().toLowerCase();
   const entries = Object.entries(data.variables ?? {}).filter(([key, value]) =>
     (key + " " + value).toLowerCase().includes(filter));
-  $("variableCount").textContent = entries.length + (data.variables_truncated ? " (partial)" : "");
+  $("variableCount").textContent = data.variables_truncated ? tr("{{total}} (partial)", {total:entries.length}) : String(entries.length);
   const keys = JSON.stringify(entries.map(([key]) => key));
   const table = $("variables");
   if (keys !== variableRows) {
@@ -1885,11 +1914,11 @@ function renderVariables(data) {
       button.type = "button";
       button.className = "pointer";
       button.textContent = key;
-      button.title = "Read description";
+      button.title = tr("Read description");
       button.onclick = async () => {
         const request = ++descriptionRequest, current = session;
         const target = $("variableDescription");
-        target.textContent = key + " · Loading…";
+        target.textContent = key + " · " + tr("Loading…");
         let message;
         try {
           const query = selectedDevice ? "?source=" + encodeURIComponent(selectedDevice) : "";
@@ -1931,20 +1960,20 @@ function showHealth(data) {
   const [server, protocol] = diagnostics?.versions ?? [];
   // Some upsd versions append the project URL to the VER reply.
   facts("health", [
-    ["NUT server", server?.replace(/\s*(?:-\s*)?https?:\/\/\S+$/i, "")],
-    ["Protocol", protocol], ["Secondary", registrationStatus(data)],
-    ["UPS", data.additional?.length ? sourceName(data) : data.ups + " @ " + data.host, false, data],
-    ["Variables", String(data.variable_count ?? 0)],
-    ["Last reading", data.state.sampled_at && formatDate(data.state.sampled_at)],
-    ["Connection error", data.nut_error], ["Power action error", data.shutdown_error],
+    [tr("NUT server"), server?.replace(/\s*(?:-\s*)?https?:\/\/\S+$/i, "")],
+    [tr("Protocol"), protocol], [tr("Secondary"), registrationStatus(data)],
+    [tr("UPS"), data.additional?.length ? sourceName(data) : data.ups + " @ " + data.host, false, data],
+    [tr("Variables"), String(data.variable_count ?? 0)],
+    [tr("Last reading"), data.state.sampled_at && formatDate(data.state.sampled_at)],
+    [tr("Connection error"), monitorMessage(data.nut_error)], [tr("Power action error"), monitorMessage(data.shutdown_error)],
   ]);
 }
 function filterLog() {
   if (!diagnostics) return;
   const filter = $("logFilter").value.toLowerCase();
   const entries = diagnostics.lines?.filter(line => line.toLowerCase().includes(filter));
-  $("logCount").textContent = entries ? entries.length + " of " + diagnostics.lines.length : "";
-  $("logLines").textContent = entries ? entries.join("\n") || "No matching entries" : "Log unavailable";
+  $("logCount").textContent = entries ? tr("{{shown}} of {{total}}", {shown:entries.length, total:diagnostics.lines.length}) : "";
+  $("logLines").textContent = entries ? entries.join("\n") || tr("No matching entries") : tr("Log unavailable");
 }
 async function loadDiagnostics() {
   clearDiagnostics();
@@ -1952,12 +1981,12 @@ async function loadDiagnostics() {
   const log = !$("monitorLog").hidden;
   if (!log) showHealth(lastStatus);
   const request = diagnosticRequest;
-  $("diagnosticStatus").textContent = log ? "Reading log…" : "Reading diagnostics…";
+  $("diagnosticStatus").textContent = log ? tr("Reading log…") : tr("Reading diagnostics…");
   try {
     const result = await api("diagnostics");
     if (request !== diagnosticRequest || !$("diagnosticDialog").open) return;
     diagnostics = result;
-    $("diagnosticStatus").textContent = "Snapshot · " + formatDate(result.report.generated_at);
+    $("diagnosticStatus").textContent = tr("Snapshot") + " · " + formatDate(result.report.generated_at);
     if (log) filterLog();
     else {
       $("exportReport").disabled = false;
@@ -1969,7 +1998,7 @@ async function loadDiagnostics() {
 }
 function openDiagnostics(log) {
   editorRequest++;
-  $("diagnosticTitle").textContent = log ? "Monitor Log" : "Main UPS Diagnostics";
+  $("diagnosticTitle").textContent = log ? tr("Monitor Log") : tr("Main UPS Diagnostics");
   $("monitorLog").hidden = !log;
   $("health").hidden = $("exportReport").hidden = log;
   $("logFilter").value = "";
@@ -2009,7 +2038,7 @@ $("openHooks").onclick = () => {
   editorRequest++;
   $("hookEditor").hidden = true;
   $("unlockHooks").hidden = false;
-  $("hooksSubmit").textContent = "Open hooks";
+  $("hooksSubmit").textContent = tr("Open hooks");
   $("hooks").showModal();
   $("hookCode").focus();
 };
@@ -2078,8 +2107,8 @@ function showHooks(doc, raw) {
   hookDoc = doc;
   $("unlockHooks").hidden = true;
   $("hookEditor").hidden = false;
-  $("hooksSubmit").textContent = "Save hooks";
-  $("toggleHooks").textContent = raw ? "Show registrations" : "Edit hooks.yaml";
+  $("hooksSubmit").textContent = tr("Save hooks");
+  $("toggleHooks").textContent = raw ? tr("Show registrations") : tr("Edit hooks.yaml");
   $("addHook").hidden = $("hookList").hidden = raw;
   $("hookYaml").hidden = !raw;
   $("hookYaml").value = doc.yaml;
@@ -2105,17 +2134,17 @@ async function updateHooks(toggle) {
     if (current !== session) return;
     if (savingHooks) {
       closeHooks();
-      $("notice").textContent = "Hooks saved";
+      $("notice").textContent = tr("Hooks saved");
     } else {
       const large = doc.entries?.reduce((count, hook) => count + hook.args.length, 0) > 512;
       showHooks(doc, !doc.entries || large || (toggle && $("hookYaml").hidden));
-      if (large) problem.textContent = "Edit lists with more than 512 arguments in YAML.";
-      if (!doc.entries) problem.textContent = doc.problem || "Correct the invalid hooks.yaml before saving.";
+      if (large) problem.textContent = tr("Edit lists with more than 512 arguments in YAML.");
+      if (!doc.entries) problem.textContent = doc.problem || tr("Correct the invalid hooks.yaml before saving.");
     }
   } catch (error) {
     if (current !== session) return;
     problem.textContent = savingHooks && error.name === "TimeoutError"
-      ? "Save timed out. Check hooks.yaml before retrying." : error.message;
+      ? tr("Save timed out. Check hooks.yaml before retrying.") : error.message;
     if (error.message.includes("--edit-hooks")) {
       $("unlockHooks").hidden = false;
       $("hookCode").value = "";

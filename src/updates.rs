@@ -89,6 +89,8 @@ fn monitor_zone() -> String {
 // without publishing the running release number or a hash of that number.
 fn dashboard_id() -> String {
     let hash = Sha256::new()
+        .chain_update(crate::I18N.as_bytes())
+        .chain_update(include_bytes!("../client/static/i18next.min.js").as_slice())
         .chain_update(include_bytes!("../client/static/index.html").as_slice())
         .chain_update(include_bytes!("../client/static/style.css").as_slice())
         .chain_update(include_bytes!("../client/static/controls.js").as_slice())

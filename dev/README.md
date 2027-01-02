@@ -88,3 +88,11 @@ These options also work without `--screenshots`. The sidebar and rules reflect t
 The delay is in seconds (0–604800, default 60). Allow enough time for all captures. Low battery and forced shutdown bypass the delay and always request shutdown.
 
 Capture opens the dashboard in a clean browser. In the default online state it assigns `network` as **Backup 1** in **Edit Rules**. It tests the rack connection and opens **Add UPS** without saving. It writes or replaces `overview.png`, `rack-history.png`, `shared-settings.png`, `yaml.png`, `rules.png`, `devices.png`, `history.png`, `connection.png` and `add-ups.png` in the selected folder, then exits. Review them before copying them into `docs`. Times use UTC.
+
+## Translate the dashboard
+
+1. Copy a JSON file in `client/static/locales` and name it with the new locale tag. Keep the English keys and translate the values. Preserve each `{{placeholder}}`. Use plain text without HTML, ampersands or straight double quotes because charts and themes embed some labels in markup.
+2. Include the file in `I18N` in `src/main.rs`. Add the language’s own name to the `language` select in `client/static/index.html`. Use the same tag for the catalog, `lang` and `value`.
+3. Run `node --test tests/dashboard.mjs`. Use the simulator to check Preferences, live updates, the calendar, narrow screens and shutdown warnings. Keep sleep, hibernation and shutdown distinct. Check date and number handling before adding a locale with a different calendar, digit system or text direction.
+
+English UI text doubles as the fallback. The dashboard reads static labels from the initial HTML, including dialog templates. For generated text, call `tr("Updated {{time}}", {time})` with a literal English key. Keep raw values such as UPS names, YAML and protocol identifiers out of translation keys. Update all catalogs when a key changes.

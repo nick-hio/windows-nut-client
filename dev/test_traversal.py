@@ -222,7 +222,7 @@ class TraversalTest(unittest.TestCase):
         page = self.page
         page.set_viewport_size({"width": 320, "height": 920})
         page.evaluate('traversal.model.jump("2024-12-31T23:30")')
-        self.assertEqual(page.locator("#dayLabel").text_content(), "31 Dec 2024 – 1 Jan 2025")
+        self.assertEqual(" ".join(page.locator("#dayLabel").text_content().split()), "Dec 31, 2024 – Jan 1, 2025")
         self.assertTrue(page.evaluate("dayOpen.scrollWidth <= dayOpen.clientWidth"))
 
     def test_resize_fetches_activity_beyond_the_three_day_strip(self):

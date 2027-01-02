@@ -11,13 +11,14 @@ if (HTMLElement.prototype.showPopover) customElements.define("wnc-picker", class
     menu.className = "choiceMenu";
     menu.id = select.id + "Options";
     menu.setAttribute("role", "listbox");
-    const label = select.getAttribute("aria-label") || select.labels[0].textContent;
-    menu.setAttribute("aria-label", label);
+    const caption = select.labels[0];
     trigger.setAttribute("aria-haspopup", "listbox");
     trigger.setAttribute("aria-controls", menu.id);
     trigger.setAttribute("aria-expanded", "false");
     this.append(trigger, menu);
     function sync() {
+      const label = select.getAttribute("aria-label") || caption.textContent;
+      menu.setAttribute("aria-label", label);
       trigger.disabled = select.disabled;
       trigger.textContent = select.selectedOptions[0]?.text ?? "";
       trigger.setAttribute("aria-label", label + ": " + trigger.textContent);

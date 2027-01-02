@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-US">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -8,6 +8,8 @@
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/themes.css" />
+    <script defer src="/i18next.min.js"></script>
+    <script defer src="/i18n.js"></script>
     <script defer src="/themes.js"></script>
     <script defer src="/controls.js"></script>
     <script defer src="/history.js"></script>
@@ -496,6 +498,23 @@
                 </div>
                 <span class="theme-sr" role="status" id="themeStatus"></span>
               </div>
+              <label class="formrow">
+                <span class="square">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h12M8 2v3m3 0c0 5-4 10-9 12M5 9c1 3 3 5 6 7m1 6 5-13 5 13m-8-5h6"/></svg>
+                </span>
+                <span>
+                  <b>Language</b>
+                  <span class="hint">Saved in this browser</span>
+                </span>
+                <span class="zonePreview">
+                  <select class="pointer drop" id="language" aria-label="Language" translate="no">
+                    <option lang="en-US" value="en-US">English (US)</option>
+                    <option lang="de-DE" value="de-DE">Deutsch</option>
+                    <option lang="es-ES" value="es-ES">Español</option>
+                    <option lang="fr-FR" value="fr-FR">Français</option>
+                  </select>
+                </span>
+              </label>
               <label class="formrow">
                 <span class="square">
                   <svg aria-hidden="true"><use href="/icons.svg#globe" /></svg>

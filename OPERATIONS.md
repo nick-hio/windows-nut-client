@@ -110,6 +110,10 @@ Change the time zone on **Overview**, or preview it in **Preferences** and selec
 
 ## Manage settings
 
+Select **Preferences → Language**, choose English (US), Deutsch, Español or Français, then select **Save changes**. This changes dashboard text, dates and numbers for the current browser and dashboard address. English (US) is the default. If browser storage is blocked, the choice lasts until reload.
+
+Windows controls and notifications, shutdown reasons supplied by Windows, device data, logs and configuration files keep their original text. Unrecognized server errors appear as received.
+
 In **Devices**, select **Power Hooks** to register programs for power events or edit `hooks.yaml`. For remote editing, use an encrypted tunnel. Run `.\wnc.exe --edit-hooks` on the monitor PC for a temporary code. See [power event commands](CONFIGURATION.md#power-event-commands) before enabling hooks. Service hooks run as SYSTEM.
 
 In **Devices**, select **YAML Configuration** to view the [YAML settings](CONFIGURATION.md). Use **Copy YAML** to copy them or **Edit YAML** to change the full file.
@@ -257,12 +261,15 @@ cargo build --locked --release
 
 To try WNC without UPS hardware, run `python dev/simulate.py` from a source checkout with Python 3.10 or later. Open the printed dashboard URL and type `outage` in the terminal. The [developer simulator](https://github.com/nick-hio/windows-nut-client/blob/dev/dev/README.md) starts in dry run. Add `--record` to write power requests to a temporary file. See the guide for scripted tests and documentation screenshots.
 
+The dashboard bundles [i18next](https://github.com/i18next/i18next) 27.2.17 from the npm package (`dist/umd/i18next.min.js` and `LICENSE`). It needs no CDN or JavaScript build step. See the [translation guide](https://github.com/nick-hio/windows-nut-client/blob/dev/dev/README.md#translate-the-dashboard) to add a locale.
+
 For the full checks, install Node.js for the dashboard tests and Python 3.10 or later for the simulated UPS.
 
 ```powershell
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+node --check client/static/i18n.js
 node --check client/static/controls.js
 node --check client/static/app.js
 node --check client/static/history.js

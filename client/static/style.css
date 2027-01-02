@@ -527,6 +527,7 @@ main {
 }
 .rule span {
   display: flex;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 11px;
   font-size: 16px;
@@ -537,7 +538,7 @@ main {
   display: flex;
   align-items: center;
   gap: 11px;
-  height: 44px;
+  min-height: 44px;
 }
 .change {
   display: flex;
@@ -794,6 +795,7 @@ time {
 }
 .zonePreview {
   display: grid;
+  width: 274px;
   justify-items: end;
   gap: 6px;
   margin-left: auto;
@@ -935,6 +937,7 @@ dialog h3 {
   font-weight: 630;
 }
 .criterion {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 18px;
@@ -1481,6 +1484,8 @@ button:disabled {
   .metric .key {
     font-size: 13px;
     white-space: normal;
+    overflow-wrap: anywhere;
+    hyphens: auto;
     gap: 4px;
     min-height: 32px;
   }
@@ -1537,7 +1542,8 @@ button:disabled {
     flex: none;
   }
   .prefs .settings { padding-block: 0; }
-  #setPassword { flex: none; padding-inline: 9px; }
+  #passwordRow { flex-wrap: wrap; }
+  #setPassword { padding-inline: 9px; }
   #weekday, #updateTime { padding-inline: 7px; }
   .zonePreview {
     width: 100%;
@@ -1812,7 +1818,7 @@ summary:hover { color: var(--accent); }
   aside nav { gap: 2px; }
   aside nav button, .logout { height: 40px; }
   .local { margin-top: 14px; padding-block: 14px; }
-  .local .rule { height: 35px; }
+  .local .rule { min-height: 35px; }
 }
 @media (max-width: 930px) {
   .computer .row { margin-top: 0; }
@@ -1826,6 +1832,7 @@ summary:hover { color: var(--accent); }
 
 .history h2 { flex-wrap: wrap; }
 .powerState {
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -1942,6 +1949,7 @@ summary:hover { color: var(--accent); }
   #devicePicker button { padding: 7px; gap: 3px; }
   #devicePicker .row { gap: 4px; flex-wrap: wrap; }
   #devicePicker .row:first-child { align-items: start; flex-direction: column; }
+  :is(#devicePicker, .upsLink) .upsRole { white-space: normal; max-width: 100%; }
   #devicePicker .powerState { font-size: 14px; }
   #deviceMetrics dd { font-size: 19px; }
   .deviceDetails .facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
@@ -2368,6 +2376,7 @@ wnc-reel span:not(.mid):hover { background: var(--soft); color: var(--accent); o
 #timeline { --state-width: 108px }
 #timeline:has(.forced_shutdown) { --state-width: 154px }
 #timeline:has(.lost,.low_battery):not(:has(.forced_shutdown)) { --state-width: 122px }
+#timeline:lang(de) { --state-width: 136px }
 #timeline .timelineRow {grid-template-columns:128px minmax(0,1fr) var(--state-width);column-gap:24px}
 #timeline .timelineKey > span:last-child {text-align:center;justify-self:stretch}
 #timeline .timelineRow:not(.timelineKey) > span:last-child {

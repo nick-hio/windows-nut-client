@@ -1,6 +1,7 @@
 // Dashboard themes belong to this browser, independently of monitor settings.
 (() => {
-  const labels = { bg: "Background", card: "Cards", ink: "Text", accent: "Accent", line: "Battery", load: "Load" };
+  const colorLabels = () => ({ bg: tr("Background"), card: tr("Cards"), ink: tr("Text"), accent: tr("Accent"), line: tr("Battery"), load: tr("Load") });
+  let labels = colorLabels();
   const keys = Object.keys(labels);
   const presets = [
     {
@@ -247,7 +248,7 @@
     }
     body.style.setProperty("--na", foreground(active.accent));
     trigger.innerHTML = `<span class="theme-current">${palette(active)}${down}</span><span class="theme-dismiss">${icon("x")}</span>`;
-    trigger.setAttribute("aria-label", "Theme, " + active.name);
+    trigger.setAttribute("aria-label", tr("Theme, {{name}}", {name:active.name}));
   }
 
   function storeTheme(t, original) {
@@ -260,30 +261,30 @@
           other.id === original.id && other.name === original.name && keys.every((k) => other[k] === original[k]),
       )
     )
-      return "This theme changed in another tab. Reopen the theme picker.";
+      return tr("This theme changed in another tab. Reopen the theme picker.");
     if (!t.id) {
       let n = 1;
       while (list.some((other) => other.id === "custom-" + n)) n++;
       t = { ...t, id: "custom-" + n };
     }
     if (list.some((other) => other.id !== t.id && other.name.toLowerCase() === t.name.toLowerCase()))
-      return "This name is already in use.";
+      return tr("This name is already in use.");
     const i = list.findIndex((other) => other.id === t.id);
     if (i < 0) list.push(t);
     else list[i] = t;
     try {
       localStorage.setItem(storageKey, JSON.stringify({ active: t.id, saved: list.slice(presets.length) }));
     } catch {
-      return "Could not save the theme in this browser.";
+      return tr("Could not save the theme in this browser.");
     }
     apply({ list, current: t });
-    q("#themeStatus").textContent = t.name + " applied";
+    q("#themeStatus").textContent = tr("{{name}} applied", {name:t.name});
   }
 
   function hide(focus = true) {
     pop.hidden = true;
     trigger.setAttribute("aria-expanded", "false");
-    trigger.setAttribute("aria-label", "Theme, " + active.name);
+    trigger.setAttribute("aria-label", tr("Theme, {{name}}", {name:active.name}));
     if (focus) trigger.focus({ preventScroll: true });
   }
 
@@ -297,18 +298,18 @@
           const rows = matches.map((t) => {
             const selected = t.id === active.id;
             const edit = index
-              ? `<button type="button" class="pointer theme-edit theme-icon" title="Edit ${esc(t.name)}" data-edit="${t.id}">${icon("pencil-line")}</button>`
+              ? `<button type="button" class="pointer theme-edit theme-icon" title="${esc(tr("Edit {{name}}", {name:t.name}))}" data-edit="${t.id}">${icon("pencil-line")}</button>`
               : "";
             return `<div class="theme-saved">
           <button type="button" class="pointer theme-option" data-theme-id="${t.id}" title="${esc(t.name)}"
-            aria-label="Apply ${esc(t.name)}" aria-pressed="${selected}">
+            aria-label="${esc(tr("Apply {{name}}", {name:t.name}))}" aria-pressed="${selected}">
             ${selected ? check : '<span class="theme-check theme-unselected" aria-hidden="true"></span>'}${palette(t)}
           </button>${edit}</div>`;
           });
-          return `<div class="theme-head"><h3>${index ? "My themes" : "Presets"}${search.parentElement.hidden ? "" : `<span>${matches.length}</span>`}</h3></div>
+          return `<div class="theme-head"><h3>${index ? tr("My themes") : tr("Presets")}${search.parentElement.hidden ? "" : `<span>${matches.length}</span>`}</h3></div>
         <div class="theme-list">${rows.join("")}</div>`;
         })
-        .join("") || '<div class="theme-empty" role="status">No matching themes</div>';
+        .join("") || `<div class="theme-empty" role="status">${tr("No matching themes")}</div>`;
     area.scrollTop = 0;
   }
   function choose(restore) {
@@ -320,7 +321,7 @@
     renderList();
     pop.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
-    trigger.setAttribute("aria-label", "Close theme picker");
+    trigger.setAttribute("aria-label", tr("Close theme picker"));
     const target = q(restore || "[aria-pressed=true]", pop) || q("[data-new]", pop);
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: "nearest" });
@@ -422,19 +423,19 @@
       ).join("L");
     return `<div class="ov-side">
       <div class="ov-logo"><img src="/icon.svg" alt=""><b data-r="ink">NUT Client</b></div>
-    <div class="ov-nav"><span class="on" data-r="accent">${icon("layout-dashboard")}<b>Overview</b></span><span data-r="ink">${icon("server")}<b>Devices</b></span><span data-r="ink">${icon("clock")}<b>History</b></span><span data-r="ink">${icon("settings")}<b>Preferences</b></span></div>
-    <div class="ov-rules" data-r="card"><b data-r="ink">Shutdown Rules</b><p data-r="ink">${icon("battery-low")}Battery<em>25%</em></p><p data-r="ink">${icon("timer")}Runtime<em>5 min</em></p><span class="ov-btn" data-r="accent">${icon("pencil-line")}Edit Rules</span></div></div>
+    <div class="ov-nav"><span class="on" data-r="accent">${icon("layout-dashboard")}<b>${tr("Overview")}</b></span><span data-r="ink">${icon("server")}<b>${tr("Devices")}</b></span><span data-r="ink">${icon("clock")}<b>${tr("History")}</b></span><span data-r="ink">${icon("settings")}<b>${tr("Preferences")}</b></span></div>
+    <div class="ov-rules" data-r="card"><b data-r="ink">${tr("Shutdown Rules")}</b><p data-r="ink">${icon("battery-low")}${tr("Battery")}<em>25${percentUnit}</em></p><p data-r="ink">${icon("timer")}${tr("Runtime")}<em>5 min</em></p><span class="ov-btn" data-r="accent">${icon("pencil-line")}${tr("Edit Rules")}</span></div></div>
     <div class="ov-main">
-      <div class="ov-title"><span data-r="ink">Overview</span></div>
+      <div class="ov-title"><span data-r="ink">${tr("Overview")}</span></div>
     <div class="ov-card ov-status" data-r="card">
-      <div class="ov-id"><b data-r="ink">office</b><em data-r="accent">Main UPS</em></div>
+      <div class="ov-id"><b data-r="ink">office</b><em data-r="accent">${tr("Main UPS")}</em></div>
     <div class="ov-nums">
-      <div class="ov-state">${icon("circle-check")}Online</div>
-    <div data-r="line"><small><i class="ov-key"></i>Battery</small><strong>98<u>%</u><span class="ov-cell"><i></i></span></strong></div>
-    <div data-r="ink"><small>Runtime</small><strong>41<u>&nbsp;min</u></strong></div>
-    <div data-r="load"><small><i class="ov-key ld"></i>Load</small><strong>32<u>%</u></strong></div></div></div>
+      <div class="ov-state">${icon("circle-check")}${tr("Online")}</div>
+    <div data-r="line"><small><i class="ov-key"></i>${tr("Battery")}</small><strong>98<u>${percentUnit}</u><span class="ov-cell"><i></i></span></strong></div>
+    <div data-r="ink"><small>${tr("Runtime")}</small><strong>41<u>&nbsp;min</u></strong></div>
+    <div data-r="load"><small><i class="ov-key ld"></i>${tr("Load")}</small><strong>32<u>${percentUnit}</u></strong></div></div></div>
     <div class="ov-card ov-hist" data-r="card">
-      <div class="ov-id"><b data-r="ink"><span class="ov-pw">Power </span>History</b><span class="ov-tab" data-r="accent">1 hour</span></div>
+      <div class="ov-id"><b data-r="ink">${tr("Power History")}</b><span class="ov-tab" data-r="accent">${tr("1 hour")}</span></div>
     <div class="ov-plot"><svg viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">
       <path class="g" d="M0 0H600M0 50H600M0 100H600"/>
       <path class="area" d="${battery}V100H0Z"/>
@@ -449,9 +450,9 @@
 
   const sliders = () =>
     [
-      ["Hue", 359],
-      ["Saturation", 100],
-      ["Lightness", 100],
+      [tr("Hue"), 359],
+      [tr("Saturation"), 100],
+      [tr("Lightness"), 100],
     ]
       .map(
         ([n, max], i) =>
@@ -468,10 +469,10 @@
         draft.name = blueHour.name + " " + ++n;
     }
     const sources = [{ ...draft }, ...themes.filter((t) => t.id !== draft.id)];
-    const sourceList = `<div class="theme-input theme-seed"><span id="theme-start">Start from</span>
+    const sourceList = `<div class="theme-input theme-seed"><span id="theme-start">${tr("Start from")}</span>
   <button data-start class="pointer" type="button" aria-labelledby="theme-start theme-seed-label" aria-expanded="false" aria-controls="theme-bases">
     <span id="theme-seed-label">${palette(draft)}</span>${down}</button>
-  <div id="theme-bases" role="group" aria-label="Starting palettes" hidden>
+  <div id="theme-bases" role="group" aria-label="${tr("Starting palettes")}" hidden>
     ${sources.map((t, i) => `<button type="button" class="pointer" title="${esc(t.name)}" data-source="${i}" aria-pressed="${!i}">${check}${palette(t)}</button>`).join("")}
   </div>
  </div>`;
@@ -479,21 +480,21 @@
       ([key, name]) =>
         `<button type="button" data-role="${key}" aria-label="${name}" class="pointer"><svg class="swatch-base" aria-hidden="true"><path/></svg><span class="swatch-cap"><svg aria-hidden="true"><path/><path class="swatch-focus"/></svg><b>${name}</b></span></button>`,
     );
-    const swatches = `<div class="swatch-keys" role="group" aria-label="Theme colors"><div>${roles.slice(0, 3).join("")}</div><div>${roles.slice(3).join("")}</div></div>`;
-    const sample = `<div class="ov pointer" data-r="bg" tabindex="0" role="group" aria-label="Overview preview">${overview()}</div>`;
+    const swatches = `<div class="swatch-keys" role="group" aria-label="${tr("Theme colors")}"><div>${roles.slice(0, 3).join("")}</div><div>${roles.slice(3).join("")}</div></div>`;
+    const sample = `<div class="ov pointer" data-r="bg" tabindex="0" role="group" aria-label="${tr("Overview preview")}">${overview()}</div>`;
     panel.innerHTML = `<form>
- <div class="theme-row theme-split"><h2 class="theme-title" id="themeHeading" tabindex="-1" autofocus>${original ? "Edit" : "New"} theme</h2><button type="button" class="pointer theme-icon" aria-label="Close" data-close>${icon("x")}</button></div>
- <div class="theme-meta"><label class="theme-input">Theme name<input data-name maxlength="30" name="themeName" value="${esc(draft.name)}" required title="Enter a name for your theme" autocomplete="off"></label>${sourceList}</div>
+ <div class="theme-row theme-split"><h2 class="theme-title" id="themeHeading" tabindex="-1" autofocus>${original ? tr("Edit theme") : tr("New theme")}</h2><button type="button" class="pointer theme-icon" aria-label="${tr("Close")}" data-close>${icon("x")}</button></div>
+ <div class="theme-meta"><label class="theme-input">${tr("Theme name")}<input data-name maxlength="30" name="themeName" value="${esc(draft.name)}" required title="${tr("Enter a name for your theme")}" autocomplete="off"></label>${sourceList}</div>
  <div class="theme-work">${sample}
  <div class="theme-controls">
  ${swatches}
  <div class="theme-tune">
  <div class="theme-read">
- <label class="theme-hex"><span>Hex</span><i class="theme-dot" aria-hidden="true"></i><input data-hex maxlength="7" autocomplete="off" spellcheck="false" required pattern="#?([A-Fa-f0-9]{3}|[A-Fa-f0-9]{6})" title="Use a three or six digit hex color"></label>
+ <label class="theme-hex"><span>Hex</span><i class="theme-dot" aria-hidden="true"></i><input data-hex maxlength="7" autocomplete="off" spellcheck="false" required pattern="#?([A-Fa-f0-9]{3}|[A-Fa-f0-9]{6})" title="${tr("Use a three or six digit hex color")}"></label>
  <div class="theme-rating"><i class="theme-aa" aria-hidden="true">Aa</i><b class="theme-ratio"></b><div role="status" data-verdict></div></div>
  </div>
  <div class="theme-sliders">${sliders()}</div></div></div></div>
- <div role="alert" id="themeError"></div><div class="theme-row theme-footer"><button class="pointer" type="button" data-cancel>Cancel</button><button class="pointer primary" type="submit" data-save>Save and apply</button></div></form>`;
+ <div role="alert" id="themeError"></div><div class="theme-row theme-footer"><button class="pointer" type="button" data-cancel>${tr("Cancel")}</button><button class="pointer primary" type="submit" data-save>${tr("Save and apply")}</button></div></form>`;
     const form = q("form", panel);
     const start = q("[data-start]"),
       list = q("#theme-bases"),
@@ -585,22 +586,23 @@
         range.value = hsl[i];
         range.style.setProperty("--track", tracks[i]);
         range.style.setProperty("--now", draft[role]);
-        range.setAttribute("aria-label", labels[role] + " " + ["hue", "saturation", "lightness"][i]);
+        const component = [tr("Hue"), tr("Saturation"), tr("Lightness")][i];
+        range.setAttribute("aria-label", labels[role] + " · " + component);
         range.nextElementSibling.textContent = hsl[i] + (i ? "%" : "°");
       });
       q("#themeError").textContent = "";
       const { a, b, value, score, selected } = contrast(draft, role);
-      q(".theme-rating", panel).title = labels[a] + " on " + labels[b].toLowerCase();
-      q(".theme-ratio", panel).textContent = (Math.floor(value * 10) / 10).toFixed(1) + ":1";
+      q(".theme-rating", panel).title = tr("{{foreground}} on {{background}}", {foreground:labels[a], background:labels[b]});
+      q(".theme-ratio", panel).textContent = (Math.floor(value * 10) / 10).toLocaleString(locale, {minimumFractionDigits:1}) + ":1";
       q(".theme-aa", panel).style.cssText = `background:${draft[b]};color:${draft[a]}`;
-      const message = score >= 1 ? "Good contrast" : (selected ? "Low" : labels[a]) + " contrast";
+      const message = score >= 1 ? tr("Good contrast") : selected ? tr("Low contrast") : tr("{{color}} contrast", {color:labels[a]});
       if (verdict.dataset.message !== message) {
         verdict.dataset.message = message;
         verdict.innerHTML =
           score >= 1
             ? `<span class="theme-note">${icon("circle-check")}${message}</span>`
             : `<span class="theme-note bad">${icon("triangle-exclamation-point")}${message}</span>
-       <button type="button" class="pointer theme-fix" aria-label="Fix contrast">Fix</button>`;
+       <button type="button" class="pointer theme-fix" aria-label="${tr("Fix contrast")}">${tr("Fix")}</button>`;
       }
     }
     function pick(key) {
@@ -681,12 +683,12 @@
     form.onsubmit = (e) => {
       e.preventDefault();
       if (lowContrast(draft)) {
-        q("#themeError").textContent = "Improve contrast or select Fix before applying this theme.";
+        q("#themeError").textContent = tr("Improve contrast or select Fix before applying this theme.");
         q(".theme-fix", panel).focus();
         return;
       }
       draft.name = name.value.trim();
-      const error = !draft.name ? "Enter a name." : storeTheme(draft, original);
+      const error = !draft.name ? tr("Enter a name.") : storeTheme(draft, original);
       if (error) {
         q("#themeError").textContent = error;
         name.focus();
@@ -714,4 +716,8 @@
     panel.scrollTop = 0;
   }
   apply(read());
+  i18next.on("languageChanged", () => {
+    labels = colorLabels();
+    apply({list:themes, current:active});
+  });
 })();

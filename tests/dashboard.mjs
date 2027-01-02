@@ -5,6 +5,11 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const read = (file) => readFileSync(new URL("../client/static/" + file, import.meta.url), "utf8");
+const languages = [...read("index.html").matchAll(/<option lang="([^"]+)"/g)].map(m => m[1]);
+const catalogs = Object.fromEntries(languages.map(language => [
+  language, language === "en-US" ? {} : JSON.parse(read("locales/" + language + ".json")),
+]));
+const localization = read("i18next.min.js") + "\n" + read("i18n.js") + "\n";
 const submit = { preventDefault() {} };
 const main = { ups: "A", host: "office", port: 3493, authenticate: false };
 const dry = { ...main, rules: {}, history: [], generated_at_ms: 0, dry_run: true, action: "idle", state: { power: "online" } };
@@ -13,7 +18,7 @@ const config = {
   status: { ...dry, dry_run: false, action: "idle", state: { power: "unknown" } },
 };
 
-function dashboard(passwordless = false, confirm, hostname = "localhost") {
+function dashboard(passwordless = false, confirm, hostname = "localhost", local = new Map()) {
   const ui = {};
   for (const [tag, id] of read("index.html").matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
     ui[id] = {
@@ -57,11 +62,13 @@ function dashboard(passwordless = false, confirm, hostname = "localhost") {
   const restart = { marker: "", reloads: 0, logins: 0, logouts: 0 };
   const storage = new Map();
   const replies = [], writes = [], reads = [], document = {};
-  const history = runInNewContext(read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
+  const history = runInNewContext(localization + read("history.js") + "\n" + read("app.js") + "\n;() => lastStatus.history", {
+    catalogs, localStorage: {getItem:k => local.get(k), setItem:(k,v) => local.set(k,v)},
     location: {hostname, reload() { restart.reloads++; }},
     sessionStorage: {getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k)},
     window: { scrollTo() {} }, innerHeight: 400, innerWidth: 900, structuredClone,
     document: Object.assign(document, {
+      documentElement: {}, body: {childNodes: []},
       querySelectorAll(selector) {
         return [info];
       },
@@ -860,6 +867,74 @@ test("history marks confirmed intervals without inferring restoration from gaps 
   assert.equal(afterLoss.intervals[0].partial, true);
 });
 
+test("catalogs cover the dashboard and preserve interpolation variables", () => {
+  const keys = new Set();
+  const html = read("index.html").split("<body>")[1]
+    .replace(/<option lang=.*?<\/option>|<code>.*?<\/code>/g, "<skip>");
+  const fixed = new Set(["Windows NUT Client", "Windows", "i", "config.yaml", "hooks.yaml", "YAML", "C:\\Tools\\notify.exe"]);
+  for (const [, attr, text] of html.matchAll(/(?:aria-label|title|placeholder)="([^"]+)"|>([^<]+)</g)) {
+    const key = (attr || text).trim();
+    if (!fixed.has(key) && /[a-z]/i.test(key) && !/^(\d+ )?(min|h)$/.test(key)) keys.add(key);
+  }
+  for (const file of ["app.js", "history.js", "themes.js", "traversal.js", "i18n.js"]) {
+    for (const [, key] of read(file).matchAll(/\btr\("([^"]+)"/g)) keys.add(key);
+  }
+  const slots = text => (text.match(/{{\w+}}/g) ?? []).sort();
+  const translated = languages.filter(l => l !== "en-US");
+  for (const language of translated) {
+    const catalog = catalogs[language];
+    for (const key of keys) assert.ok(catalog[key], language + ": " + key);
+    assert.deepEqual(Object.keys(catalog).sort(), Object.keys(catalogs[translated[0]]).sort());
+    for (const [key, value] of Object.entries(catalog)) {
+      assert.deepEqual(slots(value), slots(key), language + ": " + key);
+      // Some labels are embedded in generated chart and theme markup.
+      assert.doesNotMatch(value, /[<>&"]/);
+    }
+  }
+});
+
+test("language follows Save and Cancel, survives reopening and stays out of monitor settings", async () => {
+  const local = new Map([["wnc.language", "unsupported"]]);
+  const app = dashboard(false, undefined, "localhost", local);
+  const {ui, document} = app;
+  const status = {...dry, ups:"Online", state:{power:"online", battery_percent:86.5, sampled_at:1000}};
+  await app.login(status);
+  assert.equal(document.documentElement.lang, "en-US");
+  app.replies.push(config);
+  await ui.preferences.onclick();
+  assert.equal(ui.language.value, "en-US");
+  ui.language.value = "es-ES";
+  ui.prefsForm.oninput();
+  assert.equal(ui.prefssave.disabled, false);
+  ui.prefscancel.onclick();
+  assert.equal(ui.language.value, "en-US");
+  assert.equal(ui.prefssave.disabled, true);
+  for (const language of ["de-DE", "fr-FR", "es-ES", "en-US"]) {
+    ui.language.value = language;
+    await ui.prefsForm.onsubmit(submit);
+    assert.equal(local.get("wnc.language"), language);
+    assert.equal(document.documentElement.lang, language);
+    assert.equal(ui.primaryName.textContent, "Online");
+    assert.equal(ui.power.textContent, catalogs[language].Online ?? "Online");
+    assert.equal(ui.battery.textContent, (86.5).toLocaleString(language));
+    assert.equal(ui.prefssave.disabled, true);
+    assert.equal(app.writes.length, 0);
+    const reopened = dashboard(false, undefined, "localhost", local);
+    assert.equal(reopened.ui.loginTitle.textContent, catalogs[language]["Sign in"] ?? "Sign in");
+  }
+});
+
+test("localized countdown preserves the action and remaining time", async () => {
+  const app = dashboard(false, undefined, "localhost", new Map([["wnc.language","es-ES"]]));
+  await app.login({...dry, action:"pending", remaining_seconds:8, controls:{id:1},
+    rules:{action:"hibernate", delay_seconds:60}, state:{power:"on_battery"}});
+  app.advance(1000);
+  assert.equal(app.ui.countdownLabel.textContent, "Simulación · Hibernar en 7 s");
+  assert.equal(app.ui.rulesTitle.textContent, "Reglas de hibernación");
+  assert.equal(app.ui.power.textContent, "Con batería");
+  assert.equal(app.ui.remaining.value, 7);
+});
+
 test("time zone preview can be saved without rewriting server config", async () => {
   const app = dashboard();
   await app.login();
@@ -980,7 +1055,9 @@ test("both Power History guides track scaled plots and clear outside the axes", 
 });
 
 test("the chart keeps the ends of level stretches and every gap", () => {
-  const draw = runInNewContext(read("history.js") + "\nchart");
+  const draw = runInNewContext(localization + read("history.js") + "\nchart", {
+    catalogs, document:{documentElement:{}, body:{childNodes:[]}},
+  });
   const points = [5, 5, 5, 7, 7, 7, 7, null, 7].map((battery, at) => ({ at, battery, load: null, gap: at === 5 }));
   const svg = draw(points, [], 0, 8, 904, String);
   const lines = [...svg.matchAll(/<path d="([^"]+)" stroke="var\(--line\)"/g)].map((m) => m[1].replaceAll(/,[\d.]+/g, ""));
@@ -3355,7 +3432,9 @@ test("Add UPS keeps fetching the selected device's details until the dialog is d
 });
 
 test("dense chart paths preserve peaks and gaps without drawing every sample", () => {
-  const draw = runInNewContext(read("history.js") + "\nchart");
+  const draw = runInNewContext(localization + read("history.js") + "\nchart", {
+    catalogs, document:{documentElement:{}, body:{childNodes:[]}},
+  });
   const points = Array.from({length: 86400}, (_, at) => ({
     at, battery: 50 + at % 2, load: 20 + at % 3,
   }));

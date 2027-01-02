@@ -3,7 +3,7 @@
   const MIN = 60000,
     DAY = 1440 * MIN;
   const modified = (event) => event.altKey || event.ctrlKey || event.metaKey;
-  const fmt = (options) => new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" }).format;
+  const fmt = (options) => (at) => formatter({...options, timeZone:"UTC"}).format(at);
   const month = fmt({ month: "long", year: "numeric" });
   const full = fmt({ weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const dayOf = (at) => Math.floor(at / DAY) * DAY;
@@ -18,13 +18,23 @@
     class extends HTMLElement {
       connectedCallback() {
         if (this.grid) return;
-        this.innerHTML = `<div class="calHead"><button type="button" class="pointer" aria-label="Previous month">${chevron("chevron-left")}</button>
-      <b aria-live="polite"></b><button type="button" class="pointer" aria-label="Next month">${chevron("chevron-right")}</button></div>
-      <div class="calWeek" aria-hidden="true">${["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d) => `<span>${d}</span>`).join("")}</div>
-      <div class="calGrid" role="group" aria-label="Date"></div>`;
+        this.innerHTML = `<div class="calHead"><button type="button" class="pointer">${chevron("chevron-left")}</button>
+      <b aria-live="polite"></b><button type="button" class="pointer">${chevron("chevron-right")}</button></div>
+      <div class="calWeek" aria-hidden="true"></div>
+      <div class="calGrid" role="group"></div>`;
         [this.prev, this.next] = this.querySelectorAll("button");
         this.caption = this.querySelector("b");
         this.grid = this.querySelector(".calGrid");
+        const localize = () => {
+          this.prev.setAttribute("aria-label", tr("Previous month"));
+          this.next.setAttribute("aria-label", tr("Next month"));
+          this.grid.setAttribute("aria-label", tr("Date"));
+          const weekday = fmt({weekday:"short"});
+          this.querySelector(".calWeek").innerHTML = Array.from({length:7}, (_, i) =>
+            `<span>${weekday(Date.UTC(2023, 0, 2 + i)).slice(0, 2)}</span>`).join("");
+        };
+        localize();
+        i18next.on("languageChanged", localize);
         this.prev.onclick = () => this.draw(shiftMonth(this.cursor, -1));
         this.next.onclick = () => this.draw(Math.min(shiftMonth(this.cursor, 1), dayOf(this.max)));
         this.grid.onclick = (event) => {
@@ -195,7 +205,7 @@
   // Use exact daily transitions for the rulers. Only an open calendar
   // needs the rest of the month, in compact, week-long summaries.
   const cache = new Map();
-  const previewError = "Some timeline previews could not load.";
+  const previewError = () => tr("Some timeline previews could not load.");
   let needed = new Set();
   let queue = [],
     requestedFrom, requestedTo, requestedAt, dragRefresh,
@@ -312,7 +322,7 @@
           for (const { key, item } of days) {
             if (cache.get(key) !== item) continue;
             cache.delete(key);
-            if (needed.has(key) && !$("notice").textContent) $("notice").textContent = previewError;
+            if (needed.has(key) && !$("notice").textContent) $("notice").textContent = previewError();
           }
         })
         .finally(() => {
@@ -321,7 +331,7 @@
           else pump();
         });
     }
-    if (!running && $("notice").textContent === previewError && [...needed].every(key => cache.has(key))) {
+    if (!running && $("notice").textContent === previewError() && [...needed].every(key => cache.has(key))) {
       $("notice").textContent = "";
     }
   }
@@ -868,8 +878,8 @@
     const fromZone = time.zoneName(state.start), toZone = time.zoneName(state.end);
     total.textContent = fromZone === toZone ? duration(state.range) : fromZone + " → " + toZone + " · " + duration(state.range);
     // A held grip can zoom the fixed edge out of view.
-    if (busy?.zoom && edge === "start" && b + flag > w) total.textContent += " · Ends " + endClock(state.end);
-    if (busy?.zoom && edge === "end" && a < flag) total.textContent += " · Starts " + stamp(state.start);
+    if (busy?.zoom && edge === "start" && b + flag > w) total.textContent += " · " + tr("Ends {{time}}", {time:endClock(state.end)});
+    if (busy?.zoom && edge === "end" && a < flag) total.textContent += " · " + tr("Starts {{time}}", {time:stamp(state.start)});
     total.classList.toggle("lit", !!edge);
     const half = total.offsetWidth / 2;
     total.style.left = clamp((Math.max(0, a) + Math.min(w, b)) / 2, half, w - half) + "px";
@@ -1002,7 +1012,7 @@
       if (strip.path === path) continue;
       strip.path = path;
       strip.innerHTML = path ? `<svg viewBox="0 0 30 5" preserveAspectRatio="none">${path}</svg>` : "";
-      button.setAttribute("aria-label", full(key) + (path.includes('class="out"') ? ", outage" : ""));
+      button.setAttribute("aria-label", full(key) + (path.includes('class="out"') ? ", " + tr("outage") : ""));
     }
   }
   calendar.mark = (first, after) => {
@@ -1026,9 +1036,9 @@
     $("show").disabled = start == null || start > latest;
     const text =
       start == null
-        ? "This time is skipped by a clock change."
+        ? tr("This time is skipped by a clock change.")
         : start > latest
-          ? "Latest start is " + plain(latest) + ", " + zoned(latest)
+          ? tr("Latest start is {{time}}", {time:plain(latest) + ", " + zoned(latest)})
           : plain(start) +
             ", " +
             (time.zoneName(start) === time.zoneName(end) ? stamp(start) : zoned(start)) +
@@ -1092,10 +1102,7 @@
     const first = time.day(state.start),
       last = time.day(state.end - 1);
     if (first === last) return plain(state.start);
-    const a = new Date(first), b = new Date(last);
-    const start = a.getUTCMonth() === b.getUTCMonth() ? a.getUTCDate() : dayMonth(first);
-    const year = a.getUTCFullYear() === b.getUTCFullYear() ? "" : " " + a.getUTCFullYear();
-    return start + year + " – " + dayMonth(last) + " " + b.getUTCFullYear();
+    return formatter({dateStyle:"medium", timeZone:"UTC"}).formatRange(first, last);
   }
 
   function arrange() {
