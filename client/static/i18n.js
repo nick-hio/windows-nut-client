@@ -94,5 +94,11 @@ function monitorMessage(message) {
   }
   const version = /^Version ([\d.]+) available$/.exec(message);
   if (version) return advice + tr("Version {{version}} available", {version:version[1]});
+  const duplicate = /^Duplicate UPS: (.+)$/.exec(message);
+  if (duplicate) return advice + tr("Duplicate UPS: {{source}}", {source:duplicate[1]});
+  const invalid = /^Invalid NUT host, port or UPS name for device (\d+)$/.exec(message);
+  if (invalid) return advice + tr("Invalid NUT host, port or UPS name for device {{device}}", {device:invalid[1]});
+  const credentials = /^Enter a username and password for device (\d+)$/.exec(message);
+  if (credentials) return advice + tr("Enter a username and password for device {{device}}", {device:credentials[1]});
   return advice + (Object.hasOwn(catalogs[locale], message) ? catalogs[locale][message] : message);
 }

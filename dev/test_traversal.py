@@ -34,6 +34,11 @@ class TraversalTest(unittest.TestCase):
 
     def test_cached_history_follows_language_when_refresh_fails(self):
         page = self.page
+        event_type = page.locator("#eventType")
+        event_type.select_option(label="On battery", force=True)
+        self.assertEqual(event_type.input_value(), "on_battery")
+        count = page.locator("#archiveEvents .entry").count()
+        self.assertGreater(count, 0)
         page.click("#preferences")
         page.select_option("#language", "de-DE")
         page.click("#prefssave")
@@ -43,6 +48,10 @@ class TraversalTest(unittest.TestCase):
         self.assertIn(" von ", page.locator("#eventsPage").text_content())
         self.assertIn(" von ", page.locator("#rowsPage").text_content())
         self.assertEqual(page.locator("#eventType option").first.text_content(), "Alle Ereignisse")
+        self.assertEqual(event_type.input_value(), "")  # Leaving History resets the filters.
+        event_type.select_option(label="Batteriebetrieb", force=True)
+        self.assertEqual(event_type.input_value(), "on_battery")
+        self.assertEqual(page.locator("#archiveEvents .entry").count(), count)
         self.assertRegex(page.locator("#readings td").first.text_content(), r"^\d{2}\.\d{2}\.\d{4}")
         page.click("#retryArchive")
         page.wait_for_selector("#archive:not([aria-busy])")

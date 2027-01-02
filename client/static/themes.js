@@ -444,7 +444,7 @@
       <path class="trace-edge" d="${load}" stroke-dasharray="6 4"/>
       <path class="ld" data-r="load" d="${load}"/>
       <path class="tap" data-r="line" d="${battery}"/>
-      <path class="tap" data-r="load" d="${load}"/></svg>${[100, 50, 0].map((v) => `<span class="ov-y" data-r="ink">${v}%</span>`).join("")}</div>
+      <path class="tap" data-r="load" d="${load}"/></svg>${[100, 50, 0].map((v) => `<span class="ov-y" data-r="ink">${formatPercent(v)}</span>`).join("")}</div>
     <div class="ov-x">${["13:30", "13:45", "14:00", "14:15", "14:30"].map((time) => `<span data-r="ink">${time}</span>`).join("")}</div></div></div>`;
   }
 

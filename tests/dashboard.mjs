@@ -883,7 +883,7 @@ test("catalogs cover the dashboard and preserve interpolation variables", () => 
   }
   const translated = languages.filter(l => l !== "en-US");
   // A fixed server message must still match its Rust source exactly.
-  const server = ["main", "monitor", "secondary", "nut", "updates", "auth", "hooks"]
+  const server = ["main", "monitor", "secondary", "nut", "updates", "auth", "hooks", "config"]
     .map(name => readFileSync(new URL("../src/" + name + ".rs", import.meta.url), "utf8")).join("\n");
   for (const key of Object.keys(catalogs[translated[0]])) {
     if (!keys.has(key)) assert.ok(server.includes(key), "Stale monitor message: " + key);
@@ -1603,6 +1603,27 @@ test("complete replies and late refreshes do not break the history", async () =>
   assert.deepEqual(times(), [1, 2, 3, 5, 6]);
 });
 
+test("Add UPS translates validation errors while preserving device names and numbers", async () => {
+  const app = dashboard(false, () => true, "localhost", new Map([["wnc.language","de-DE"]]));
+  const {ui, replies} = app;
+  await app.login();
+  replies.push(config, dry);
+  await ui.deviceNav.onclick();
+  ui.addUps.onclick();
+  ui.ups.value = "rack";
+  for (const [message, expected] of [
+    ["Duplicate UPS: Online @ office:3493", "USV bereits vorhanden: Online @ office:3493"],
+    ["Invalid NUT host, port or UPS name for device 12", "Ungültiger NUT-Host, Port oder USV-Name für Gerät 12"],
+    ["Enter a username and password for device 2", "Geben Sie für Gerät 2 einen Benutzernamen und ein Passwort ein"],
+    ["Enter a username and password for devices on another NUT server",
+      "Geben Sie für Geräte auf einem anderen NUT-Server einen Benutzernamen und ein Passwort ein"],
+  ]) {
+    replies.push(new Error(message));
+    await ui.connectionForm.onsubmit(submit);
+    assert.equal(ui.connectionProblem.textContent, expected);
+  }
+});
+
 test("Add UPS keeps secondary registration and the PC connection separate", async () => {
   const app = dashboard(false, () => true);
   const { ui, replies, writes } = app;
@@ -1832,7 +1853,7 @@ test("timeline aligns devices, filters events and ignores late replies after dri
   assert.equal(ui.timelineTip.hidden, true);
   assert.match(ui.archiveEvents.innerHTML, /rack&lt;b>/);
   ui.eventDevice.value = "tower @ office:3493";
-  ui.eventType.value = "On battery";
+  ui.eventType.value = "on_battery";
   ui.eventDevice.onchange();
   assert.doesNotMatch(ui.archiveEvents.innerHTML, /rack/);
   let finish;
@@ -1847,7 +1868,7 @@ test("timeline aligns devices, filters events and ignores late replies after dri
   assert.doesNotMatch(reads.at(-2), /end=/);
   assert.equal(ui.sourceFilter.value, "tower @ office:3493");
   assert.equal(ui.eventDevice.value, "tower @ office:3493");
-  assert.equal(ui.eventType.value, "On battery");
+  assert.equal(ui.eventType.value, "on_battery");
   assert.match(ui.archiveEvents.innerHTML, /tower/);
   assert.doesNotMatch(ui.archiveEvents.innerHTML, /rack/);
   assert.equal(ui.readingSection.hidden, false);
@@ -1875,7 +1896,7 @@ test("History pages events and readings independently and resets on filter chang
   assert.equal(ui.nextRows.disabled, true);
   ui.nextEvents.onclick();
   assert.equal(ui.eventsPage.textContent, "11–20 of 30");
-  ui.eventType.value = "Power restored";
+  ui.eventType.value = "restored";
   ui.eventType.onchange();
   assert.equal(ui.eventsPage.textContent, "1–10 of 15");
   assert.equal(ui.rowsPage.textContent, "26–31 of 31");
@@ -3259,6 +3280,28 @@ test("a Connection priority change only applies the final selection", async () =
   replies.push(doc, status);
   await ui.connectionForm.onsubmit(submit);
   assert.deepEqual(writes[0].config.additional.map(n => n.backup_priority), [undefined,2,3]);
+});
+
+test("Overview translates a pending history request without fetching it twice", async () => {
+  const app = dashboard();
+  const {ui, replies} = app;
+  await app.login({...dry, additional:[{...dry, ups:"rack"}]});
+  ui.plotSource.value = "rack @ office:3493";
+  let release;
+  replies.push(new Promise(resolve => { release = resolve; }));
+  const pending = ui.plotSource.onchange();
+  assert.match(ui.plot.innerHTML, /Loading history…/);
+  replies.push(config);
+  await ui.preferences.onclick();
+  ui.language.value = "es-ES";
+  await ui.prefsForm.onsubmit(submit);
+  const reads = app.reads.length;
+  await ui.home.onclick();
+  assert.equal(app.reads.length, reads);
+  assert.match(ui.plot.innerHTML, /Cargando historial…/);
+  release({start:0, end:60000, history:[{at:0, power:"online", load:20, battery:45}]});
+  await pending;
+  assert.match(ui.plot.innerHTML, /45 %/);
 });
 
 test("Overview keeps secondary readings across a language change and a failed refresh", async () => {

@@ -130,6 +130,7 @@ function redrawCharts() {
 function statusLabels() {
   return {
     online: tr("Online"),
+    restored: tr("Power restored"),
     calibrating: tr("Calibrating"),
     on_battery: tr("On battery"),
     low_battery: tr("Low battery"),

@@ -199,6 +199,7 @@ async function renderHistory(data) {
     drawCachedHistory(cached);
     cached.layout = layout;
   }
+  if (!cached) draw("plot", `<p class="empty">${tr("Loading history…")}</p>`);
   if (matches(plotRequest)) {
     // Track transitions while the query runs, without requiring the archive
     // to contain later samples of the same uninterrupted power state.
@@ -214,7 +215,6 @@ async function renderHistory(data) {
     draw("intervals", "");
     draw("events", "");
     setText("dates", "");
-    draw("plot", `<p class="empty">${tr("Loading history…")}</p>`);
   }
   const request = plotRequest = { source, range:minutes, session, state:device.state };
   const active = () => plotRequest === request && request.session === session && page === "overview";
@@ -294,6 +294,10 @@ function drawHistory(data) {
   draw("events", eventRows(events.slice(0, 100), daily.events.length, multipleDays));
 }
 
+function eventKey(event) {
+  return event.restored ? "restored" : event.power;
+}
+
 function eventRows(events, count, multipleDays, names = []) {
   const escaped = names.map(name => name.replaceAll("&", "&amp;").replaceAll("<", "&lt;"));
   const day = formatter({ dateStyle: "medium" }).format;
@@ -302,7 +306,7 @@ function eventRows(events, count, multipleDays, names = []) {
   return events.map((e, index) => {
         const battery = e.battery == null ? "" : icon(e.battery >= 75 ? "battery-full" :
           e.battery >= 35 ? "battery-medium" : e.battery > 0 ? "battery-low" : "battery-empty");
-        const name = e.restored ? tr("Power restored") : labels[e.power];
+        const name = labels[eventKey(e)];
         return `<div class="entry"><span class="square ${e.power === "online" ? "" : "alert"}">${icon(e.power === "online" ? "plug-zap" : "battery-medium")}</span>
       <div><span class="ordinal">${escaped[e.device] ?? "#" + (count-index)}</span><b>${name}</b><time>${multipleDays ? day(e.at) + " · " : ""}${clock(e.at)}</time></div>
       <span class="change">${battery}${formatPercent(e.battery)}</span></div>`;
@@ -513,7 +517,7 @@ function paginate(kind, count, drawPage) {
 
 function archiveEvents(events, names, sources, initialSource) {
   const device = $("eventDevice"), type = $("eventType");
-  const selected = initialSource ?? device.value, label = type.value;
+  const selected = initialSource ?? device.value, selectedType = type.value;
   device.hidden = names.length < 2;
   device.replaceChildren();
   device.add(new Option(tr("All devices"), ""));
@@ -521,14 +525,13 @@ function archiveEvents(events, names, sources, initialSource) {
   device.value = !device.hidden && sources.includes(selected) ? selected : "";
   type.replaceChildren();
   type.add(new Option(tr("All events"), ""));
-  const eventName = e => e.restored ? tr("Power restored") : labels[e.power];
-  const choices = new Set(events.map(eventName));
-  if (label) choices.add(label);
-  for (const choice of choices) type.add(new Option(choice, choice));
-  type.value = label;
+  const choices = new Set(events.map(eventKey));
+  if (selectedType) choices.add(selectedType);
+  for (const choice of choices) type.add(new Option(labels[choice], choice));
+  type.value = selectedType;
   function filter() {
     const matches = events.filter(e =>
-      (!device.value || sources[e.device] === device.value) && (!type.value || eventName(e) === type.value));
+      (!device.value || sources[e.device] === device.value) && (!type.value || eventKey(e) === type.value));
     paginate("events", matches.length, (from, to) => {
       $("archiveEvents").innerHTML = eventRows(matches.slice(from, to), matches.length, true, names);
       $("archiveEvents").scrollTop = 0;

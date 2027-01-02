@@ -231,8 +231,11 @@ pub async fn resume(
         Ok(())
     };
     let storage = || conflict("Cannot confirm saved history. Check storage and retry.");
-    let power =
-        || conflict("Wait for fresh mains power, UPS registration and idle shutdown rules.");
+    let power = || {
+        conflict(
+            "Wait until a recent reading confirms mains power, no power action is pending and any required NUT registration is complete.",
+        )
+    };
     let (config, ack) = {
         let server = app.lock().await;
         verify(&server)?;

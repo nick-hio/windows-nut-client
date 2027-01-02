@@ -534,6 +534,7 @@ body:has(.themeUI dialog[open]) { overflow: hidden }
 }
 @media (min-width:981px) {
   .themeUI:not(:lang(en)) .ov { grid-template-columns: 172px minmax(0,1fr) }
+  .themeUI:not(:lang(en)) .ov-btn { padding: 4px 8px }
 }
 @media (max-width:420px) {
   .themeUI:not(:lang(en)) .theme-read { flex-wrap: wrap }
