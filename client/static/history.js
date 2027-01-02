@@ -124,7 +124,7 @@ function chart(points, intervals, start, end, width, time, fill = "fill") {
       if (key === "battery") svg += `<path d="${path}V${bottom}H${first}Z" fill="url(#${fill})"/>`;
       // Keep each trace against the card color even over shaded outages and battery fill.
       const dash = key === "load" ? 'stroke-dasharray="6 4"' : "";
-      svg += `<path d="${path}" stroke="var(--card)" stroke-width="5" stroke-linejoin="round" ${dash}/>
+      svg += `<path d="${path}" stroke="var(--card)" stroke-width="5" stroke-linecap="butt" stroke-linejoin="round" ${dash}/>
         <path d="${path}" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" ${dash}/>`;
       path = "";
     }

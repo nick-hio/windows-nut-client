@@ -192,7 +192,7 @@
       main,
       muted,
       warnbg: tint(warn, 0.12, warn),
-      successbg: tint(success, 0.13, success),
+      successbg: tint(success, 0.12, success),
     };
   }
 

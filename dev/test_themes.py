@@ -128,6 +128,7 @@ class ThemeTest(unittest.TestCase):
         page.click(".theme-fix")
         page.click("[data-save]")
         self.assertEqual(page.get_attribute("body", "data-palette"), "dark")
+        self.assertEqual(page.evaluate("getComputedStyle(document.documentElement).colorScheme"), "dark")
         page.click("#rules")
         field = page.locator(".numfield:has(:disabled)").first
         self.assert_readable(*field.evaluate("e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]"))
@@ -142,6 +143,11 @@ class ThemeTest(unittest.TestCase):
         day = page.locator(".overDays div:not(.on)").first
         day.hover()
         self.assert_readable(*day.evaluate("e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]"))
+        scale = page.locator(".overScale span").first
+        self.assert_readable(*scale.evaluate("e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]"))
+        page.click("#dayOpen")
+        self.assertTrue(page.locator("wnc-reel span").evaluate_all(
+            "items => items.length > 0 && items.every(e => getComputedStyle(e).opacity === '1')"))
 
     def test_saved_palette_with_unreadable_text(self):
         page = self.page
@@ -216,6 +222,27 @@ class ThemeTest(unittest.TestCase):
                     getComputedStyle(edge).stroke === "rgb(255, 255, 255)" &&
                     parseFloat(getComputedStyle(edge).strokeWidth) > parseFloat(getComputedStyle(e).strokeWidth);
             }"""))
+
+    def test_equal_readings_keep_the_battery_visible_between_dashes(self):
+        page = self.page
+        page.click("#home")
+        # At equal readings the wider edge beneath Load must not fill the dash gaps.
+        gap = page.evaluate("""() => {
+            const data = [0, 1].map(at => ({at, battery: 50, load: 50}));
+            const svg = document.createElement("div");
+            svg.innerHTML = chart(data, [], 0, 1, 904, String, "equalReadings");
+            document.body.append(svg);
+            const load = svg.querySelector('path[stroke="var(--load)"]');
+            const battery = svg.querySelector('path[stroke="var(--line)"]');
+            const gaps = [load, load.previousElementSibling].map(path => {
+                const style = getComputedStyle(path);
+                const space = parseFloat(style.strokeDasharray.split(",")[1]);
+                return space - (style.strokeLinecap === "butt" ? 0 : parseFloat(style.strokeWidth));
+            });
+            svg.remove();
+            return load.getAttribute("d") === battery.getAttribute("d") && Math.min(...gaps);
+        }""")
+        self.assertGreater(gap, 0)
 
     def test_preview_and_contrast_on_phone(self):
         page = self.page
